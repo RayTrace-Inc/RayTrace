@@ -86,9 +86,9 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 3. **Raise a pull request within 24 hours** of claiming: open one (a draft is
    fine) that says `Closes #N` or `Part of #N`. Otherwise the bot drops your
    claim and someone else can take over.
-4. **One claim without a pull request at a time, and at most 2 open pull
+4. **One claim without a pull request at a time, and at most 4 open pull
    requests.** The bot refuses a new claim until you've linked a pull request
-   to your current one or released it.
+   to your current one or released it, and while you have 4 open pull requests.
 5. **Your pull request must link an issue you're assigned to.** The **Points**
    check fails otherwise, and a pull request on an issue you haven't claimed
    scores 0. (A bug you found yourself, or a docs fix with no issue, needs no

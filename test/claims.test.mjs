@@ -8,7 +8,7 @@ import {
 const repo = 'RayTrace-Inc/RayTrace';
 const people = JSON.parse(readFileSync(new URL('../.github/leaderboard.json', import.meta.url), 'utf8'));
 const config = {
-  from: '2026-12-05T00:00:00Z', hours: 24, slots: 3, bigFeaturePoints: 10, bigFeatureSlots: 1, openClaims: 1, openPullRequests: 2,
+  from: '2026-12-05T00:00:00Z', hours: 24, slots: 3, bigFeaturePoints: 10, bigFeatureSlots: 1, openClaims: 1, openPullRequests: 4,
 };
 const NOW = new Date('2026-12-06T12:00:00Z');
 
@@ -64,7 +64,7 @@ test('the checked-in claims config parses and matches the rules in CONTRIBUTING.
   assert.deepEqual({ ...real, from: undefined }, { ...config, from: undefined });
   assert.ok(!Number.isNaN(Date.parse(real.from)));
   const contributing = readFileSync(new URL('../CONTRIBUTING.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
-  for (const text of ['`/claim`', '`/unclaim`', '24 hours', '3 people', '10 points or more']) assert.ok(contributing.includes(text), text);
+  for (const text of ['`/claim`', '`/unclaim`', '24 hours', '3 people', '10 points or more', 'at most 4 open pull requests']) assert.ok(contributing.includes(text), text);
 });
 
 test('only a line that is exactly the command counts', () => {
@@ -165,11 +165,11 @@ test('one claim without a pull request at a time', async () => {
   assert.equal((await run(fake, comment(237, 'alice', '/claim'))).action, 'claimed', 'free again once a PR is linked');
 });
 
-test('at most 2 open pull requests', async () => {
-  const fake = fakeGitHub({ issues: [{ number: 236 }], pulls: [{ number: 1, user: { login: 'alice' } }, { number: 2, user: { login: 'Alice' } }, { number: 3, user: { login: 'bob' } }] });
+test('at most 4 open pull requests', async () => {
+  const fake = fakeGitHub({ issues: [{ number: 236 }], pulls: [{ number: 1, user: { login: 'alice' } }, { number: 2, user: { login: 'Alice' } }, { number: 4, user: { login: 'alice' } }, { number: 5, user: { login: 'alice' } }, { number: 3, user: { login: 'bob' } }] });
   const result = await run(fake, comment(236, 'alice', '/claim'));
   assert.equal(result.action, 'refused');
-  assert.match(result.reply, /2 open pull requests \(#1, #2\)/);
+  assert.match(result.reply, /4 open pull requests \(#1, #2, #4, #5\)/);
   assert.equal((await run(fake, comment(236, 'bob', '/claim'))).action, 'claimed');
 });
 
