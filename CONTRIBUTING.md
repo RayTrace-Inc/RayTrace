@@ -131,13 +131,28 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
 - **−1 if a maintainer has to finish it.** When a maintainer has to make
   changes on top of your pull request before it can merge, it earns 1 point
   less.
-- **Requested changes have 24 hours.** When a maintainer requests changes,
-  push an update or reply within 24 hours, or the pull request is closed. You
-  can reopen it once it's ready, if the issue is still assigned to you.
+- **Pull requests have a 24-hour window to get merged.** Pull requests opened
+  after the cutoff in [`.github/stale-prs.json`](.github/stale-prs.json) that
+  remain open past 24 hours without merging (including unaddressed requested
+  changes or failing checks) are automatically closed. If you think it is a
+  genuine PR, reopen it and reach out to the founders directly on
+  [Discord](https://discord.gg/k7VWV5Gac9).
 - **Quality over quantity.** Pull requests need tests and passing CI. Tiny
   pull requests split up to collect points, or generated changes nobody
   tested, get `points:0`. AI tools are fine; you are responsible for
   understanding and testing what you submit.
+- **Run the sandbox locally and attach before/after `.png` screenshots.**
+  Passing unit tests (or screenshots of `npm test`) are not enough on their
+  own. Every contributor pull request must:
+  1. Explain in the PR description **what was changed and how you solved it**.
+  2. Run a real local sandbox (`raytrace sandbox create --local` /
+     `raytrace connect` / `raytrace open`) and attach **distinct Before and
+     After `.png` screenshots** under `**Before:**` and `**After:**` in the PR
+     description showing the real behavior before and after your change.
+  The automated **PR Evidence** check ([`.github/workflows/pr-evidence.yml`](.github/workflows/pr-evidence.yml))
+  posts a bot comment and fails CI until both the explanation and the before/after
+  `.png` screenshots are attached (maintainers may apply `evidence:skip` for
+  pure docs/typo PRs where screenshots don't apply).
 - A `points:N` label on a pull request always wins. Link the issue with
   `Closes #N` or `Part of #N`.
 - Pull requests merged from December 3, 2026 count. Maintainers' pull
@@ -145,8 +160,12 @@ announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discu
   say on points.
 
 The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
+PR evidence (explanation + before/after `.png` screenshots) is enforced by
+[`.github/workflows/pr-evidence.yml`](.github/workflows/pr-evidence.yml).
 Claims are handled by [`.github/workflows/claims.yml`](.github/workflows/claims.yml)
 (settings in [`.github/claims.json`](.github/claims.json)).
+Stale pull requests are auto-closed by [`.github/workflows/stale-prs.yml`](.github/workflows/stale-prs.yml)
+(settings in [`.github/stale-prs.json`](.github/stale-prs.json)).
 The board is recomputed from GitHub by
 [`.github/workflows/leaderboard.yml`](.github/workflows/leaderboard.yml)
 (scoring in [`.github/scripts/leaderboard.mjs`](.github/scripts/leaderboard.mjs),
@@ -183,12 +202,17 @@ something that isn't listed, open an issue before a large pull request.
 3. Add or update tests when you change behavior. CLI tests live in `test/`,
    proxy tests next to the files they cover in `proxy/`.
 4. Run `npm test`, `npm run typecheck`, and `npm run build`.
-5. Open a pull request that says what changed and why, and links the issue.
-   Screenshots help for dashboard changes.
-6. Fill in the template's **Points** section with the points you claim and
+5. Run the sandbox locally (`raytrace sandbox create --local` /
+   `raytrace connect` / `raytrace open`) and capture **Before** and **After**
+   `.png` screenshots showing the real behavior working end-to-end (unit-test
+   screenshots alone are not enough).
+6. Open a pull request that explains **what changed and how you solved it**,
+   links the issue, and attaches your **Before** and **After** `.png`
+   screenshots under `**Before:**` and `**After:**` (enforced by CI).
+7. Fill in the template's **Points** section with the points you claim and
    why. A pull request without it will be closed (see
    [Internship challenge](#internship-challenge-)).
-7. Reply to review comments within 24 hours, or the pull request is closed.
+8. Reply to review comments within 24 hours, or the pull request is closed.
 
 ## Reporting bugs and proposing features
 

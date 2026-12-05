@@ -217,9 +217,17 @@ function parsePolicyDocument(text) {
 function parseRules(lines, start, baseIndent) {
   const rules = [];
   let index = start;
+  // YAML lets the "-" items sit at the same indent as "rules:" itself
+  // (`rules:\n- pattern: ...`), and many editors and formatters write it that
+  // way. The first item sets the list's indent; every item must use it.
+  const listIndent = lines[start]?.indent;
   while (index < lines.length) {
     const line = lines[index];
-    if (line.indent <= baseIndent) break;
+    if (line.indent < baseIndent) break;
+    if (line.indent === baseIndent && !(listIndent === baseIndent && line.text.startsWith('-'))) break;
+    if (line.indent !== listIndent) {
+      throw new FilePolicyError(`Unexpected indentation on line ${line.lineNo}; rules in one list need the same indent.`);
+    }
     if (!line.text.startsWith('-')) {
       throw new FilePolicyError(`Expected a "-" rule on line ${line.lineNo}.`);
     }
@@ -575,14 +583,14 @@ function ruleMatches(rule, { target, relPath, insideWorkspace, homeDir, caseInse
   if (isAbsoluteLike(expanded)) {
     return matchGlob(posix.normalize(pattern), toPosix(target), options);
   }
-  if (!insideWorkspace || !relPath) return false;
   const normalized = posix.normalize(pattern);
-  if (normalized === '**' || normalized.startsWith('**/')) {
-    if (matchGlob(normalized, relPath, options)) return true;
+  if (normalized.startsWith('**/')) {
+    if (insideWorkspace && relPath && matchGlob(normalized, relPath, options)) return true;
     // `**/.env*` is a project-wide rule, but it should also catch the same
     // name outside the workspace (a home-directory .env, for example).
     return matchGlob(normalized, toPosix(target).replace(/^\/+/, ''), options);
   }
+  if (!insideWorkspace || !relPath) return false;
   return matchGlob(normalized, relPath, options);
 }
 
