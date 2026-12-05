@@ -394,5 +394,17 @@ test('** rules match paths outside the workspace when outside_workspace is allow
   });
   assert.equal(keyOutside.action, 'deny');
   assert.equal(keyOutside.rule, '**/id_rsa');
+
+  const bareGlobAllow = parseFilePolicy('outside_workspace: warn\nrules:\n  - pattern: "**"\n    action: allow\n');
+  const sshOutside = evaluateFileAccess(bareGlobAllow, '/home/node/.ssh/id_rsa', {
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  assert.equal(sshOutside.action, 'deny');
+  assert.equal(sshOutside.rule, '~/.ssh/**');
+  assert.equal(
+    evaluateFileAccess(bareGlobAllow, '/tmp/other.txt', { workspaceRoot: '/workspace', homeDir: '/home/node' }).action,
+    'warn',
+  );
 });
 

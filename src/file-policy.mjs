@@ -576,7 +576,7 @@ function ruleMatches(rule, { target, relPath, insideWorkspace, homeDir, caseInse
     return matchGlob(posix.normalize(pattern), toPosix(target), options);
   }
   const normalized = posix.normalize(pattern);
-  if (normalized === '**' || normalized.startsWith('**/')) {
+  if (normalized.startsWith('**/')) {
     if (insideWorkspace && relPath && matchGlob(normalized, relPath, options)) return true;
     // `**/.env*` is a project-wide rule, but it should also catch the same
     // name outside the workspace (a home-directory .env, for example).
