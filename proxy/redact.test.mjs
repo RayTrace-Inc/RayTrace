@@ -119,11 +119,52 @@ test('.env values are masked exactly, wherever they appear', () => {
     'HOME_DIR=~/projects',
   ].join('\n');
   const values = envSecretValues(env);
-  assert.deepEqual(values, ['postgres://app:hunter2hunter2@localhost/app', 'plainwordsbutsecret', 'production']);
-  const redactor = createRedactor({ envValues: values.filter((value) => value !== 'production') });
-  const { text, counts } = redactor.redact('connecting with plainwordsbutsecret to postgres://app:hunter2hunter2@localhost/app on port 3000');
-  assert.equal(text, `connecting with ${marker('env_value')} to ${marker('env_value')} on port 3000`);
+  assert.deepEqual(values, ['postgres://app:hunter2hunter2@localhost/app', 'plainwordsbutsecret']);
+  const redactor = createRedactor({ envValues: values });
+  const { text, counts } = redactor.redact('connecting with plainwordsbutsecret to postgres://app:hunter2hunter2@localhost/app on port 3000 in production');
+  assert.equal(text, `connecting with ${marker('env_value')} to ${marker('env_value')} on port 3000 in production`);
   assert.deepEqual(counts, { env_value: 2 });
+});
+
+test('ordinary .env settings are not treated as secrets', () => {
+  const env = [
+    'NODE_ENV=production',
+    'ENVIRONMENT=staging',
+    'TZ=America/New_York',
+    'LANG=en_US.UTF-8',
+    'SMTP_HOST=smtp.example.com',
+    'API_URL=https://api.example.com/v1',
+    'LOG_LEVEL=debug',
+  ].join('\n');
+  assert.deepEqual(envSecretValues(env), []);
+  const redactor = createRedactor({ envValues: envSecretValues(env) });
+  assert.equal(redactor.redact('production in America/New_York via smtp.example.com').count, 0);
+});
+
+test('secret-named .env keys are masked even when the value looks like a URL or a word', () => {
+  const env = [
+    'DATABASE_URL=https://db.example.com/app',
+    'REDIS_URL=redis://cache:6379',
+    'SENTRY_DSN=https://abc123@o1.ingest.sentry.io/42',
+    'INTERNAL_TOKEN=plainwordsbutsecret',
+  ].join('\n');
+  assert.deepEqual(envSecretValues(env), [
+    'https://db.example.com/app',
+    'redis://cache:6379',
+    'https://abc123@o1.ingest.sentry.io/42',
+    'plainwordsbutsecret',
+  ]);
+});
+
+test('URLs that carry a password are masked whatever the key is called', () => {
+  const env = [
+    'PUBLIC_ENDPOINT=https://user:hunter2hunter2@db.example.com/app',
+    'WEBSITE=https://example.com/docs',
+  ].join('\n');
+  const values = envSecretValues(env);
+  assert.deepEqual(values, ['https://user:hunter2hunter2@db.example.com/app']);
+  const { text } = createRedactor({ envValues: values }).redact('db https://user:hunter2hunter2@db.example.com/app and site https://example.com/docs');
+  assert.equal(text, `db ${marker('env_value')} and site https://example.com/docs`);
 });
 
 test('a longer .env value containing a shorter one is masked whole', () => {
