@@ -430,18 +430,21 @@ export function runSearch(db, { q = '', fromMs = null, toMs = null, limit = 50, 
 }
 
 /** Top failure clusters (the failures home). */
-export function topFailureSignatures(db, { fromMs = null, toMs = null, limit = 20 } = {}) {
+export function topFailureSignatures(db, { fromMs = null, toMs = null, session = null, limit = 20 } = {}) {
   const clauses = ["outcome = 'failed'", 'failure_signature IS NOT NULL'];
   const params = [];
   if (fromMs != null) { clauses.push('ts_ms >= ?'); params.push(fromMs); }
   if (toMs != null) { clauses.push('ts_ms <= ?'); params.push(toMs); }
+  if (session) { clauses.push('(session_id = ? OR session_external = ?)'); params.push(session, session); }
+  const sampleScope = session ? ' AND (s2.session_id = ? OR s2.session_external = ?)' : '';
+  const sampleParams = session ? [session, session] : [];
   const rows = db.prepare(`SELECT failure_signature AS signature, signature_label AS label,
       COUNT(*) AS count, MIN(ts_ms) AS first_ms, MAX(ts_ms) AS last_ms,
       GROUP_CONCAT(DISTINCT tool_name) AS tools, GROUP_CONCAT(DISTINCT exit_code) AS exit_codes,
-      (SELECT turn_id FROM search_events s2 WHERE s2.failure_signature = se.failure_signature ORDER BY s2.ts_ms DESC LIMIT 1) AS sample_turn,
-      (SELECT external_call_id FROM search_events s2 WHERE s2.failure_signature = se.failure_signature ORDER BY s2.ts_ms DESC LIMIT 1) AS sample_call
+      (SELECT turn_id FROM search_events s2 WHERE s2.failure_signature = se.failure_signature${sampleScope} ORDER BY s2.ts_ms DESC LIMIT 1) AS sample_turn,
+      (SELECT external_call_id FROM search_events s2 WHERE s2.failure_signature = se.failure_signature${sampleScope} ORDER BY s2.ts_ms DESC LIMIT 1) AS sample_call
     FROM search_events se WHERE ${clauses.join(' AND ')} GROUP BY failure_signature ORDER BY count DESC LIMIT ?`)
-    .all(...params, boundedInteger(limit, 20, 1, 100));
+    .all(...sampleParams, ...sampleParams, ...params, boundedInteger(limit, 20, 1, 100));
   return rows.map((row) => ({ ...row,
     tools: (row.tools ?? '').split(',').filter(Boolean).slice(0, 4),
     exit_codes: (row.exit_codes ?? '').split(',').filter(Boolean).slice(0, 4),

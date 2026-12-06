@@ -109,6 +109,11 @@ Use from your editor's agent (VS Code, Cursor, Claude Code, Codex, any MCP clien
   raytrace codex [args...]                  launch Codex routed through your local RayTrace proxy
 
 Traces, sharing & PR reports:
+  raytrace traces [--sandbox <name|id>] [--limit <n>] [--json]
+                                            list recorded local trace IDs with model, calls, failures & cost
+  raytrace search [query...] [--sandbox <name|id>] [--signatures] [--from <date>] [--to <date>]
+      [--limit <n>] [--offset <n>] [--json]
+                                            search recorded events offline (outcome:failed, exit:>=1, file:, | stats)
   raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]
                                             upload a local sandbox's evidence to https://app.raytracer.si
   raytrace upload status                    show cloud evidence storage usage
@@ -513,6 +518,58 @@ if (command === 'report') {
   } catch (error) { console.error(`raytrace report: ${error.message}`); process.exit(1); }
 }
 
+if (command === 'traces') {
+  const usage = 'Usage: raytrace traces [--sandbox <name|id>] [--limit <n>] [--json]';
+  let parsed;
+  try {
+    parsed = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
+      sandbox: { type: 'string' },
+      limit: { type: 'string', short: 'n' },
+      json: { type: 'boolean' },
+    } });
+  } catch (error) { console.error(`${error.message}\n\n${usage}`); process.exit(2); }
+  const { tracesCommand } = await import('../src/traces.mjs');
+  try {
+    tracesCommand({ sandbox: parsed.values.sandbox ?? null, limit: parsed.values.limit, json: Boolean(parsed.values.json) });
+    process.exit(0);
+  } catch (error) {
+    console.error(`raytrace traces: ${error.message}`);
+    process.exit(error?.exitCode === 2 ? 2 : 1);
+  }
+}
+
+if (command === 'search') {
+  const usage = 'Usage: raytrace search [query...] [--sandbox <name|id>] [--signatures] [--from <date|ms>] [--to <date|ms>] [--limit <n>] [--offset <n>] [--json]';
+  let parsed;
+  try {
+    parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
+      sandbox: { type: 'string' },
+      signatures: { type: 'boolean' },
+      from: { type: 'string' },
+      to: { type: 'string' },
+      limit: { type: 'string', short: 'n' },
+      offset: { type: 'string' },
+      json: { type: 'boolean' },
+    } });
+  } catch (error) { console.error(`${error.message}\n\n${usage}`); process.exit(2); }
+  const { searchCommand } = await import('../src/traces.mjs');
+  try {
+    searchCommand(parsed.positionals.join(' '), {
+      sandbox: parsed.values.sandbox ?? null,
+      signatures: Boolean(parsed.values.signatures),
+      from: parsed.values.from ?? null,
+      to: parsed.values.to ?? null,
+      limit: parsed.values.limit,
+      offset: parsed.values.offset,
+      json: Boolean(parsed.values.json),
+    });
+    process.exit(0);
+  } catch (error) {
+    console.error(`raytrace search: ${error.message}`);
+    process.exit(error?.exitCode === 2 ? 2 : 1);
+  }
+}
+
 const commandOptions = {
   setup: {
     yes: { type: 'boolean', short: 'y' },
@@ -545,7 +602,7 @@ const actions = {
 const run = actions[command];
 
 if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'share', 'upload'];
+  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
   console.error(unknownCommand(command, names)); process.exit(2);
 }
 try { await run(); }

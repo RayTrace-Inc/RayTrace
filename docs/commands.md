@@ -127,6 +127,8 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 
 | Command | Description |
 |---|---|
+| `raytrace traces [--sandbox <name\|id>] [--limit <n>] [--json]` | List recorded local trace IDs offline (with sandbox name, model, tool call/failure/mismatch counts, and cost). |
+| `raytrace search [query...] [--sandbox <name\|id>] [--signatures] [--from <date>] [--to <date>] [--limit <n>] [--offset <n>] [--json]` | Search recorded sessions offline using Splunk-style filters (`outcome:failed`, `reported:ok observed:failed`, `exit:>=1`, `file:.env`, `\| stats count by tool`) or cluster failure signatures with `--signatures`. |
 | `raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]` | Compress and upload a local sandbox's recorded evidence to `https://app.raytracer.si`. |
 | `raytrace upload status` | Show your cloud plan's evidence storage usage. |
 | `raytrace export <trace-id> [--format markdown\|json\|html\|otlp] [--output <file>]` | Export a recorded trace to Markdown, JSON,, offline HTML, or [OTLP/JSON](otlp-export.md). |

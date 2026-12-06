@@ -91,6 +91,8 @@ Before the run, `raytrace sandbox files <name> --restrict <path>` locks a file s
 
 The local API requires `Authorization: Bearer` and the token in `~/.raytrace/api-token` (`$RAYTRACE_HOME/api-token` when `RAYTRACE_HOME` is set). Send that token only to this localhost port. Do not print it, and do not send it anywhere else.
 
+- `raytrace traces [--sandbox <name|id>] [--limit <n>] [--json]` lists recorded local trace IDs directly from `~/.raytrace/evidence.db` (works while the proxy is stopped), with model, call/failure/mismatch counts, and cost.
+- `raytrace search [query...] [--sandbox <name|id>] [--signatures] [--json]` runs the same search engine offline (`reported:ok observed:failed`, `exit:>=1`, `file:.env`, `outcome:failed tool:Bash`, `| stats count by tool`) without needing the proxy or `~/.raytrace/api-token`.
 - `GET /raytace/traces` is the latest prompts (not the full history). Each one has `id`, `sandboxId`, `title`, `startedAt`, `model`, and `callVerifications`. `GET /raytace/traces?scope=history` goes further back. `raytrace connect` prints a link to one sandbox's prompts, `http://127.0.0.1:<port>/?box=<id>`.
 - `GET /raytace/traces?trace=<id>` returns one trace. Keep that query string as written.
 - `raytrace export <trace-id> --format json` reads `~/.raytrace/evidence.db`. It works while the proxy is stopped. `--output <file>` writes the file and refuses to overwrite one that exists. Use JSON: the markdown export leaves out exit codes and file diffs. Export does not fetch a trace that exists only in the cloud.
