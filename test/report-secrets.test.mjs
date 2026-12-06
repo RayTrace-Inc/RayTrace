@@ -27,6 +27,7 @@ const LEAKS = [
   ['Hugging Face token', `huggingface-cli login --token ${HF}`, HF, 'huggingface-cli login --token [REDACTED]'],
   ['--password with a space', `mysql -u root --password ${PASSWORD}`, PASSWORD, 'mysql -u root --password [REDACTED]'],
   ['--token with a quoted value', `gh-tool --token "abcdef123456789xyz"`, 'abcdef123456789xyz', 'gh-tool --token "[REDACTED]"'],
+  ['bare Bearer token', 'curl -H "Bearer abcdefghij1234567890abcd"', 'abcdefghij1234567890abcd', 'curl -H "[REDACTED]"'],
 ];
 
 for (const [name, command, secret, readable] of LEAKS) {
@@ -80,4 +81,24 @@ test('formatReport redacts secrets before wrapping in <code> tags and ignores sh
   assert.match(withShortValue, /<code>export API_KEY=abc<\/code>/);
   assert.doesNotMatch(withShortValue, /\[REDACTED\]/);
   assert.doesNotMatch(withShortValue, /hidden\./);
+});
+
+test('reportSecrets preserves ordinary settings, placeholders, and git SHAs next to secret words', () => {
+  for (const safe of [
+    'export token=12345678',
+    'export token=deadbeef1234',
+    'export token=changeme_please',
+    'export secret=production',
+    'token_sha=0123456789abcdef0123456789abcdef01234567',
+  ]) {
+    const { text, count } = redactSecrets(safe);
+    assert.equal(text, safe);
+    assert.equal(count, 0, safe);
+  }
+});
+
+test('report normalizes typed markers to plain [REDACTED] next to new redactions', () => {
+  const { text, count } = redactSecrets('echo [REDACTED:custom] ' + GOOGLE);
+  assert.equal(text, 'echo [REDACTED] [REDACTED]');
+  assert.equal(count, 1);
 });

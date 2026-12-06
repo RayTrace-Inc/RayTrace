@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { redact, redactValue, createRedactor, envSecretValues, compileExtraPatterns, looksLikeSecretValue, shannonEntropy, marker, redactionSettings } from './redact.mjs';
+import { redact, redactValue, createRedactor, envSecretValues, compileExtraPatterns, looksLikeSecretValue, secretAssignmentPattern, shannonEntropy, marker, redactionSettings } from './redact.mjs';
 
 // Test secrets are assembled at runtime from obviously fake parts, so the
 // file itself never contains a string that secret scanners (or people
@@ -284,4 +284,30 @@ test('custom patterns with group preserve uncaptured prefix/suffix and handle na
     extraPatterns: [{ type: 'custom', pattern: '(?<k>token)=(?<v>[a-z0-9]{10,})', group: 2 }],
     assignments: false,
   }).count, 0);
+});
+
+test('canonical redactor masks OpenRouter, Google, GitLab, npm, and Hugging Face tokens', () => {
+  const tokens = [
+    ['openrouter_key', 'sk-' + 'or-' + 'v1-aBcDeFgHiJkLmNoPqRsTuVwXyZ'],
+    ['google_api_key', 'AIza' + 'SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q'],
+    ['gitlab_token', 'glpat-' + 'Ab12Cd34Ef56Gh78Ij90'],
+    ['npm_token', 'npm_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789'],
+    ['huggingface_token', 'hf_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345'],
+    ['stripe_key', 'whsec_' + 'aBcDeFgHiJkLmNoPqRsT'],
+  ];
+  for (const [type, token] of tokens) {
+    const { text, count, counts } = redact(`output: ${token}`);
+    assert.equal(text, `output: ${marker(type)}`);
+    assert.equal(count, 1);
+    assert.deepEqual(counts, { [type]: 1 });
+  }
+});
+
+test('secretAssignmentPattern shares the canonical shape with a different length window', () => {
+  const short = secretAssignmentPattern(12, 15);
+  assert.ok(short.source.includes('{12,15}'));
+  assert.ok(short.test('token=abcdefghijkl123'));
+  short.lastIndex = 0;
+  assert.equal(short.test('token=abc123'), false);
+  assert.ok(secretAssignmentPattern().source.includes('{8,}'));
 });
