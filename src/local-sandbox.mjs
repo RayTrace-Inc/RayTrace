@@ -13,8 +13,9 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, posix } from 'node:path';
+import { basename, join, posix, relative } from 'node:path';
 import { AGENTS } from './agents.mjs';
+import { deriveSandboxGuardrails, loadFilePolicy } from './file-policy.mjs';
 import { paths } from './paths.mjs';
 import { portInUse, runningPid, start as startProxy, stop as stopProxy } from './proxy-process.mjs';
 import { portOf, readConfig } from './config.mjs';
@@ -341,7 +342,17 @@ export function sandboxName(flags, root) {
   return name;
 }
 
+/** Loads `.raytrace/files.yaml` (if present) and computes local sandbox guardrails.
+ * Returns null when no explicit project policy file is configured; throws FilePolicyError
+ * on a malformed policy so sandbox creation fails closed before booting the VM. */
+export function prepareLocalPolicyGuardrails(root, files, { env = process.env } = {}) {
+  const policy = loadFilePolicy({ projectRoot: root, env });
+  if (policy.source !== 'file') return null;
+  return { policy, ...deriveSandboxGuardrails(policy, files, { workspaceRoot: root }) };
+}
+
 export async function create(name, { root, files, skipped, total, archive }) {
+  const policyState = prepareLocalPolicyGuardrails(root, files);
   await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
@@ -350,11 +361,34 @@ export async function create(name, { root, files, skipped, total, archive }) {
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
   save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  if (policyState) {
+    // Set while stopped so restricted files receive OS-level immutable locks
+    // before the sandbox starts, and the hook receives file_policy on start.
+    projects(['set-guardrails', id], {
+      input: JSON.stringify({
+        restricted: policyState.restricted,
+        watched: policyState.watched,
+        file_policy: policyState.file_policy,
+      }),
+    });
+  }
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
   await ensureBridge();
   say(`\nLocal sandbox ${name} (${id}) is running.`);
+  if (policyState) {
+    const policyLabel = relative(root, policyState.policy.policyPath) || policyState.policy.policyPath;
+    const parts = [
+      `${policyState.policy.rules.length} rule${policyState.policy.rules.length === 1 ? '' : 's'}`,
+      policyState.restricted.length ? `${policyState.restricted.length} restricted (locked read-only)` : null,
+      policyState.watched.length ? `${policyState.watched.length} watched` : null,
+    ].filter(Boolean);
+    say(`File policy applied from ${policyLabel}: ${parts.join(', ')}.`);
+    if (policyState.truncated.watched) {
+      say(`Note: watched list capped at ${policyState.watched.length} files (${policyState.truncated.watched} omitted); hook policy rules still apply to all paths.`);
+    }
+  }
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
   say(`Open it:  raytrace connect ${name}`);
 }
@@ -528,6 +562,10 @@ export async function files(ref, change = {}) {
   say(`${name}${changing ? ': lists updated' : ''}\n`);
   show('Restrict (the agent cannot change these):', lists.restricted, 'none');
   show('\nReport (every read and change is recorded):', lists.watched, 'none');
+  if (lists.file_policy) {
+    const count = Array.isArray(lists.file_policy.rules) ? lists.file_policy.rules.length : 0;
+    say(`\nFile policy (.raytrace/files.yaml): active (${count} rule${count === 1 ? '' : 's'}, outside_workspace: ${lists.file_policy.outside_workspace ?? 'warn'}, default_action: ${lists.file_policy.default_action ?? 'allow'})`);
+  }
   const unlocked = lists.restricted.filter((path) => !lists.read_only.includes(path) && !lists.missing.includes(path));
   if (unlocked.length) {
     say(`\nNot locked yet: ${unlocked.join(', ')}\nThe agent's file tools are refused now. To lock ${unlocked.length === 1 ? 'it' : 'them'} against every program: raytrace sandbox stop ${name} && raytrace sandbox start ${name}`);

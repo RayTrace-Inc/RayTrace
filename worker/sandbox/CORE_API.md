@@ -109,7 +109,7 @@ Unless noted, a function raises `ValueError` on bad input and
   - `auth_mode`: `'fresh'` (empty `/home/node`) or `'owner_session'` (copies only `AUTH_ALLOWLIST`:
     `.claude/.credentials.json`, `.claude.json`, `.claude/settings.json`, `.raytace-codex/config.toml`).
   - `copy_sandbox_token`: separate internal opt-in copying `.raytace/sandbox-token` for Playground attribution (never part of `AUTH_ALLOWLIST`).
-  - Carries over parent guardrails (`restricted`, `watched`, `blocked`) whenever `workspace_mode != 'empty'`,
+  - Carries over parent guardrails (`restricted`, `watched`, `blocked`, and optional `file_policy`) whenever `workspace_mode != 'empty'`,
     applied after host-supplied `files`/`delete` overrides.
   - Returns `{container_id, parent_id, child_id, has_env, auth_files, pause_ms}`.
 - `exec_in_sandbox(sid, request, env_file=None)`: generic bounded execution inside `rtp-*` or `rtf-*`
@@ -119,9 +119,9 @@ Unless noted, a function raises `ValueError` on bad input and
 - `collect_snapshots(child_sid, original, parent_sid=None)`: verifies the child's
   `io.raytace.fork-of` (or `io.raytace.parent`) label matches `parent_sid` (when given),
   bundles its `snapshots.git` into the parent under `refs/forks/<child-id>/*`, and returns `{final, changes}`.
-- `guardrails(sid, state, restricted=None, watched=None, blocked=None)` and
-  `set_guardrails(sid, state, request)`: restricted, watched and blocked lists.
-  Returns `{hook, read_only, restricted, watched, missing}`.
+- `guardrails(sid, state, restricted=None, watched=None, blocked=None, file_policy=None)` and
+  `set_guardrails(sid, state, request)`: restricted, watched, blocked lists, and optional serialized `file_policy`.
+  Returns `{hook, read_only, restricted, watched, missing, file_policy?}`.
 - `snapshot_read(project)` and `read_snapshot(project, running)`.
 - `evidence(container, forget=False)` and
   `activity(container, since_ms=0, until_ms=0)`.

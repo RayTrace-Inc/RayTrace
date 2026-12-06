@@ -119,6 +119,14 @@ Traces, sharing & PR reports:
   raytrace report <trace-id> [--pr <number>] [--sandbox <rtp-id>] [--link] [--dry-run]
                                             generate or post a redacted PR summary via gh
 
+File access policy (.raytrace/files.yaml):
+  raytrace policy init [--force] [--path <file>]
+                                            create a starter .raytrace/files.yaml policy
+  raytrace policy validate [--policy <file>] [--json]
+                                            validate the active policy and show its settings
+  raytrace policy check <path> [--op read|write|delete|execute|access] [--policy <file>] [--json]
+                                            test a path against the active policy and local enforcement
+
 AI features in the dashboard (summaries, recaps, Chain of thought), on your own key:
   raytrace key                              which keys are set
   raytrace key openrouter [--remove]        set or remove your OpenRouter key
@@ -513,6 +521,63 @@ if (command === 'report') {
   } catch (error) { console.error(`raytrace report: ${error.message}`); process.exit(1); }
 }
 
+if (command === 'policy') {
+  const usage = 'Usage: raytrace policy init [--force] [--path <file>] | validate [--policy <file>] [--json] | check <path> [--op <op>] [--policy <file>] [--json]';
+  const [sub, ...subRest] = rest;
+  if (!sub) { console.error(usage); process.exit(2); }
+  const policyMod = await import('../src/policy.mjs');
+  try {
+    if (sub === 'init') {
+      let parsed;
+      try {
+        parsed = parseArgs({ args: subRest, strict: true, allowPositionals: false, options: {
+          force: { type: 'boolean', short: 'f' },
+          path: { type: 'string' },
+        } });
+      } catch (error) { console.error(`${error.message}\n\nUsage: raytrace policy init [--force] [--path <file>]`); process.exit(2); }
+      policyMod.initPolicy({ targetPath: parsed.values.path ?? null, force: Boolean(parsed.values.force) });
+      process.exit(0);
+    }
+    if (sub === 'validate') {
+      let parsed;
+      try {
+        parsed = parseArgs({ args: subRest, strict: true, allowPositionals: false, options: {
+          policy: { type: 'string' },
+          json: { type: 'boolean' },
+        } });
+      } catch (error) { console.error(`${error.message}\n\nUsage: raytrace policy validate [--policy <file>] [--json]`); process.exit(2); }
+      const result = policyMod.validatePolicy({ policyPath: parsed.values.policy ?? null, json: Boolean(parsed.values.json) });
+      process.exit(result.valid ? 0 : 1);
+    }
+    if (sub === 'check') {
+      let parsed;
+      try {
+        parsed = parseArgs({ args: subRest, strict: true, allowPositionals: true, options: {
+          op: { type: 'string' },
+          policy: { type: 'string' },
+          json: { type: 'boolean' },
+        } });
+      } catch (error) { console.error(`${error.message}\n\nUsage: raytrace policy check <path> [--op read|write|delete|execute|access] [--policy <file>] [--json]`); process.exit(2); }
+      const [targetPath, ...extra] = parsed.positionals;
+      if (!targetPath || extra.length) {
+        console.error('Usage: raytrace policy check <path> [--op read|write|delete|execute|access] [--policy <file>] [--json]');
+        process.exit(2);
+      }
+      policyMod.checkPolicy(targetPath, {
+        operation: parsed.values.op ?? null,
+        policyPath: parsed.values.policy ?? null,
+        json: Boolean(parsed.values.json),
+      });
+      process.exit(0);
+    }
+    console.error(unknownCommand(sub, ['init', 'validate', 'check'], 'policy'));
+    process.exit(2);
+  } catch (error) {
+    console.error(`raytrace policy ${sub}: ${error.message}`);
+    process.exit(error?.exitCode === 2 ? 2 : 1);
+  }
+}
+
 const commandOptions = {
   setup: {
     yes: { type: 'boolean', short: 'y' },
@@ -545,7 +610,7 @@ const actions = {
 const run = actions[command];
 
 if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'share', 'upload'];
+  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'share', 'upload'];
   console.error(unknownCommand(command, names)); process.exit(2);
 }
 try { await run(); }

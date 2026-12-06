@@ -266,7 +266,7 @@ def present(root, path):
     finally:
         os.close(at)
 
-def guardrails(sid, state, restricted=None, watched=None, blocked=None):
+def guardrails(sid, state, restricted=None, watched=None, blocked=None, file_policy=None):
     """Applies a sandbox's restricted files: the new list, or the stored one
     again. The Claude Code hook gets the list at once and refuses the edit
     with the reason. The lock that holds for every tool is put on only while
@@ -275,9 +275,11 @@ def guardrails(sid, state, restricted=None, watched=None, blocked=None):
     A file no longer restricted is unlocked now. `watched` are the files whose
     owner wants to hear of a read or a change: the hook reports an attempt on
     them and nothing is locked. `blocked` are the programs the hook refuses
-    to start (None keeps the stored list). Returns {hook: the hook has the
-    list, read_only: the files locked, restricted and watched: the lists as
-    they now are, missing: listed paths that are not a file in the project}."""
+    to start (None keeps the stored list). `file_policy` is an optional
+    serialized `.raytrace/files.yaml` policy handed to the hook (None keeps
+    the stored policy). Returns {hook: the hook has the list, read_only: the
+    files locked, restricted and watched: the lists as they now are, missing:
+    listed paths that are not a file in the project, file_policy?: active policy}."""
     GUARDRAILS.mkdir(parents=True, exist_ok=True, mode=0o700)
     stored = GUARDRAILS / (sid+'.json')
     kept = json.loads(stored.read_text()) if stored.exists() else {}
@@ -288,17 +290,25 @@ def guardrails(sid, state, restricted=None, watched=None, blocked=None):
         watched = kept.get('watched', [])
     if blocked is None:
         blocked = kept.get('blocked', [])
+    if file_policy is None:
+        file_policy = kept.get('file_policy')
     root = subprocess.check_output(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', sid+'-workspace'], text=True).strip()
     running = state['State']['Running']
     for path in set(before) - set(restricted):
         lock(root, path, False)
     read_only = [path for path in restricted if lock(root, path, None if running else True)]
-    lists = json.dumps({'restricted': restricted, 'watched': watched, 'blocked': blocked})
+    payload = {'restricted': restricted, 'watched': watched, 'blocked': blocked}
+    if file_policy is not None:
+        payload['file_policy'] = file_policy
+    lists = json.dumps(payload)
     stored.write_text(lists)
-    if running and (restricted or before or watched or kept.get('watched') or blocked or kept.get('blocked')):
+    if running and (restricted or before or watched or kept.get('watched') or blocked or kept.get('blocked') or file_policy or kept.get('file_policy')):
         write_as_root(sid, GUARDRAILS_IN_SANDBOX, lists.encode())
-    return {'hook': bool(running), 'read_only': read_only, 'restricted': restricted, 'watched': watched,
-            'missing': [path for path in [*restricted, *watched] if not present(root, path)]}
+    result = {'hook': bool(running), 'read_only': read_only, 'restricted': restricted, 'watched': watched,
+              'missing': [path for path in [*restricted, *watched] if not present(root, path)]}
+    if file_policy is not None:
+        result['file_policy'] = file_policy
+    return result
 
 def as_node(container, *command, data=None, check=True):
     """Runs a command in a sandbox as its agent user, never root."""
@@ -725,11 +735,14 @@ def _read_stored_guardrails(sid):
     try:
         data = json.loads(stored.read_text())
         if isinstance(data, dict):
-            return {
+            result = {
                 'restricted': list(data.get('restricted') or []),
                 'watched': list(data.get('watched') or []),
                 'blocked': list(data.get('blocked') or []),
             }
+            if isinstance(data.get('file_policy'), dict):
+                result['file_policy'] = data['file_policy']
+            return result
     except (OSError, ValueError):
         pass
     return None
@@ -906,30 +919,32 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
     if hook_bytes is not None:
         enable_claude(child_sid, bytes(hook_bytes))
 
-    # Carry over parent guardrails (restricted, watched, blocked) when inheriting workspace.
+    # Carry over parent guardrails (restricted, watched, blocked, file_policy) when inheriting workspace.
     if workspace_mode in ('live', 'snapshot'):
         inherited_guardrails = guardrails_data if guardrails_data is not None else _read_stored_guardrails(parent_sid)
         if inherited_guardrails and (
             inherited_guardrails.get('restricted')
             or inherited_guardrails.get('watched')
             or inherited_guardrails.get('blocked')
+            or inherited_guardrails.get('file_policy')
         ):
             restricted = list(inherited_guardrails.get('restricted') or [])
             watched = list(inherited_guardrails.get('watched') or [])
             blocked = list(inherited_guardrails.get('blocked') or [])
+            extra = {'file_policy': inherited_guardrails['file_policy']} if isinstance(inherited_guardrails.get('file_policy'), dict) else {}
             if child_running:
                 if restricted:
                     # Stop briefly so restricted files get OS-level immutable lock before the agent runs.
                     run('docker', 'stop', '-t', '3', child_sid, stdout=subprocess.DEVNULL)
-                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked, **extra)
                     if want_started:
                         start(child_sid)
                     else:
                         child_running = False
                 else:
-                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked, **extra)
             else:
-                guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked, **extra)
 
     if want_started and not child_running:
         start(child_sid)
@@ -1175,8 +1190,58 @@ def listing():
             'release': labels.get(release.LABEL), 'image': d['Config'].get('Image')})
     return result
 
+_POLICY_ACTIONS = frozenset(('allow', 'warn', 'deny'))
+_POLICY_OPERATIONS = frozenset(('read', 'write', 'delete', 'execute', 'access'))
+
+
+def _validate_file_policy(policy):
+    """Checks an optional serialized `.raytrace/files.yaml` policy before persisting it."""
+    if policy is None:
+        return None
+    if not isinstance(policy, dict) or policy.get('version') != 1:
+        raise ValueError('Invalid file_policy')
+    default_action = policy.get('default_action', 'allow')
+    outside_workspace = policy.get('outside_workspace', 'warn')
+    use_defaults = policy.get('use_defaults', True)
+    rules = policy.get('rules')
+    if (default_action not in _POLICY_ACTIONS
+            or outside_workspace not in _POLICY_ACTIONS
+            or not isinstance(use_defaults, bool)
+            or not isinstance(rules, list) or len(rules) > 500):
+        raise ValueError('Invalid file_policy')
+    clean_rules = []
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise ValueError('Invalid file_policy rule')
+        pattern = rule.get('pattern')
+        action = rule.get('action')
+        if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > 1024 or '\x00' in pattern:
+            raise ValueError('Invalid file_policy rule')
+        if action not in _POLICY_ACTIONS:
+            raise ValueError('Invalid file_policy rule')
+        entry = {'pattern': pattern.strip(), 'action': action}
+        if 'operations' in rule and rule['operations'] is not None:
+            ops = rule['operations']
+            if not isinstance(ops, list) or not ops or not all(isinstance(op, str) and op in _POLICY_OPERATIONS for op in ops):
+                raise ValueError('Invalid file_policy rule')
+            entry['operations'] = ops
+        if 'reason' in rule and rule['reason'] is not None:
+            reason = rule['reason']
+            if not isinstance(reason, str) or len(reason) > 500 or '\x00' in reason:
+                raise ValueError('Invalid file_policy rule')
+            entry['reason'] = reason
+        clean_rules.append(entry)
+    return {
+        'version': 1,
+        'default_action': default_action,
+        'outside_workspace': outside_workspace,
+        'use_defaults': use_defaults,
+        'rules': clean_rules,
+    }
+
+
 def set_guardrails(sid, state, sent):
-    """set-guardrails' request checked: {restricted, watched?, blocked?}, the whole lists each time."""
+    """set-guardrails' request checked: {restricted, watched?, blocked?, file_policy?}, the whole lists each time."""
     lists = {}
     for key, cap in (('restricted', 20000), ('watched', 2000)):
         if key == 'watched' and key not in sent:
@@ -1190,7 +1255,8 @@ def set_guardrails(sid, state, sent):
     if blocked is not None and not (isinstance(blocked, list) and len(blocked) <= 200 and all(
             isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._+-]{1,64}', name) and name not in ('.', '..') for name in blocked)):
         raise ValueError('Invalid blocked list')
-    return guardrails(sid, state, lists['restricted'], lists['watched'], blocked)
+    file_policy = _validate_file_policy(sent.get('file_policy')) if 'file_policy' in sent else None
+    return guardrails(sid, state, lists['restricted'], lists['watched'], blocked, file_policy)
 
 ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
            'set-token', 'enable-claude', 'evidence', 'activity', 'snapshot',

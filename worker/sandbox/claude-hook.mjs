@@ -36,9 +36,9 @@
  *
  * Never blocks or fails Claude Code: RayTrace being down means no capture.
  */
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, realpathSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 
 // The RayTrace CLI's sandbox bridge on the host, as projects.py set it on this
 // sandbox (Lima's address for the host when unset).
@@ -83,12 +83,173 @@ let restricted = [];
 let watched = [];
 // `blocked`: programs the owner forbids; a command that starts one is refused.
 let blocked = [];
+// `file_policy`: serialized `.raytrace/files.yaml` policy, when configured.
+let filePolicy = null;
 try {
   const lists = JSON.parse(readFileSync(new URL('./guardrails.json', import.meta.url), 'utf8'));
   restricted = listed(lists.restricted);
   watched = listed(lists.watched);
   blocked = listed(lists.blocked);
+  if (lists.file_policy && typeof lists.file_policy === 'object' && Array.isArray(lists.file_policy.rules)) {
+    filePolicy = lists.file_policy;
+  }
 } catch { /* nothing is restricted or watched */ }
+
+// ------------------------------------------------------------ file policy
+const DEFAULT_POLICY_RULES = [
+  { pattern: '~/.ssh/**', action: 'deny', reason: 'SSH keys and configuration are denied by default' },
+  { pattern: '~/.aws/**', action: 'deny', reason: 'AWS credentials and configuration are denied by default' },
+  { pattern: '**/.env*', action: 'warn', reason: 'Environment files can hold secrets' },
+];
+const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
+
+function expandHome(value, homeDir) {
+  let out = String(value ?? '').replace(/\$\{HOME\}|\$HOME/g, homeDir);
+  if (out === '~') out = homeDir;
+  else if (out.startsWith('~/') || out.startsWith('~\\')) out = join(homeDir, out.slice(2));
+  return out;
+}
+
+function resolveDangling(pathValue) {
+  let current = pathValue;
+  const seen = new Set();
+  for (let depth = 0; depth < 40; depth += 1) {
+    if (seen.has(current)) return current;
+    seen.add(current);
+    try {
+      const info = lstatSync(current);
+      if (!info.isSymbolicLink()) return realpathSync(current);
+      const target = readlinkSync(current);
+      current = isAbsolute(target) ? target : resolve(dirname(current), target);
+    } catch { break; }
+  }
+  let cursor = pathValue;
+  const tail = [];
+  for (;;) {
+    try {
+      const info = lstatSync(cursor);
+      if (info.isSymbolicLink()) {
+        const target = readlinkSync(cursor);
+        const resolved = isAbsolute(target) ? target : resolve(dirname(cursor), target);
+        return resolveDangling(tail.length ? join(resolved, ...tail) : resolved);
+      }
+      const real = realpathSync(cursor);
+      return tail.length ? join(real, ...tail) : real;
+    } catch {
+      const parent = dirname(cursor);
+      if (parent === cursor) return pathValue;
+      tail.unshift(basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function canonicalize(candidate, cwd, homeDir) {
+  const expanded = expandHome(candidate, homeDir);
+  if (!expanded) return '';
+  const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(cwd || workspace, expanded);
+  try { return resolveDangling(abs); } catch { return abs; }
+}
+
+function expandBraces(pattern) {
+  const open = pattern.indexOf('{');
+  if (open === -1) return [pattern];
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < pattern.length; i += 1) {
+    if (pattern[i] === '{') depth += 1;
+    else if (pattern[i] === '}' && --depth === 0) { close = i; break; }
+  }
+  if (close === -1) return [pattern];
+  const parts = [];
+  let start = open + 1;
+  for (let i = open + 1; i < close; i += 1) {
+    if (pattern[i] === '{') depth += 1;
+    else if (pattern[i] === '}') depth -= 1;
+    else if (pattern[i] === ',' && depth === 0) { parts.push(pattern.slice(start, i)); start = i + 1; }
+  }
+  parts.push(pattern.slice(start, close));
+  if (parts.length < 2) return [pattern];
+  const out = [];
+  for (const part of parts) {
+    for (const item of expandBraces(`${pattern.slice(0, open)}${part}${pattern.slice(close + 1)}`)) {
+      out.push(item);
+      if (out.length >= 64) return out;
+    }
+  }
+  return out;
+}
+
+function globToRegExp(pattern, caseInsensitive) {
+  let src = '^';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '\\') { if (i + 1 < pattern.length) src += pattern[++i].replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'); continue; }
+    if (ch === '*') {
+      let stars = 0;
+      while (pattern[i] === '*') { stars += 1; i += 1; }
+      i -= 1;
+      if (stars >= 2) { if (pattern[i + 1] === '/') { src += '(?:.*/)?'; i += 1; } else src += '.*'; }
+      else src += '[^/]*';
+      continue;
+    }
+    if (ch === '?') { src += '[^/]'; continue; }
+    if (ch === '[') {
+      let end = i + 1; let cls = '';
+      if (pattern[end] === '!' || pattern[end] === '^') { cls += '^'; end += 1; }
+      if (pattern[end] === ']') { cls += '\\]'; end += 1; }
+      while (end < pattern.length && pattern[end] !== ']') { const item = pattern[end++]; cls += item === '\\' ? '\\\\' : item; }
+      if (end >= pattern.length) { src += '\\['; continue; }
+      src += `[${cls}]`; i = end; continue;
+    }
+    src += ch === '/' ? '/' : ch.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+  }
+  return new RegExp(`${src}$`, caseInsensitive ? 'i' : '');
+}
+
+const matchGlob = (pattern, value, ci) => Boolean(pattern && value != null)
+  && expandBraces(pattern).some((expanded) => globToRegExp(expanded, ci).test(value));
+
+function matchPolicyRule(rule, ctx) {
+  if (Array.isArray(rule.operations) && !rule.operations.includes(ctx.operation)) return false;
+  const raw = String(rule.pattern ?? '').trim();
+  if (!raw) return false;
+  const expanded = expandHome(raw, ctx.homeDir);
+  const pat = toPosix(expanded).replace(/^\.\//, '');
+  if (isAbsolute(expanded)) return matchGlob(posix.normalize(pat), toPosix(ctx.target), ctx.ci);
+  const norm = posix.normalize(pat);
+  if (norm.startsWith('**/')) {
+    if (ctx.insideWorkspace && ctx.relPath && matchGlob(norm, ctx.relPath, ctx.ci)) return true;
+    return matchGlob(norm, toPosix(ctx.target).replace(/^\/+/, ''), ctx.ci);
+  }
+  return Boolean(ctx.insideWorkspace && ctx.relPath) && matchGlob(norm, ctx.relPath, ctx.ci);
+}
+
+function evaluatePolicy(policy, candidate, operation) {
+  const canonHome = canonicalize(home, workspace, home);
+  const canonWorkspace = canonicalize(workspace, workspace, canonHome);
+  const target = canonicalize(candidate, input.cwd || workspace, canonHome);
+  if (!target) return null;
+  const relPath = toPosix(relative(canonWorkspace, target));
+  const insideWorkspace = relPath === '' || (relPath !== '..' && !relPath.startsWith('../') && !isAbsolute(relPath));
+  const displayPath = insideWorkspace && relPath ? relPath : target;
+  const ctx = {
+    target, relPath: insideWorkspace ? relPath : null, insideWorkspace, homeDir: canonHome,
+    ci: process.platform === 'win32' || process.platform === 'darwin', operation,
+  };
+  for (const rule of policy.rules ?? []) {
+    if (matchPolicyRule(rule, ctx)) return { action: rule.action, rule: rule.pattern, reason: rule.reason ?? null, displayPath, insideWorkspace };
+  }
+  if (policy.use_defaults !== false) {
+    for (const rule of DEFAULT_POLICY_RULES) {
+      if (matchPolicyRule(rule, ctx)) return { action: rule.action, rule: rule.pattern, reason: rule.reason ?? null, displayPath, insideWorkspace };
+    }
+  }
+  if (!insideWorkspace) {
+    return { action: policy.outside_workspace || 'warn', rule: 'outside_workspace', reason: 'The path resolves outside the project workspace', displayPath, insideWorkspace };
+  }
+  return { action: policy.default_action || 'allow', rule: 'default_action', reason: null, displayPath, insideWorkspace };
+}
 
 // Prefixes that start the program after them rather than being the program.
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'nice', 'exec', 'command', 'builtin', 'stdbuf']);
@@ -154,6 +315,16 @@ if (input.hook_event_name === 'PreToolUse') {
   const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
   if (input.tool_name !== 'Bash' && typeof named === 'string') {
     const path = inside(named);
+    const op = input.tool_name === 'Read' ? 'read' : 'write';
+    const policyHit = filePolicy ? evaluatePolicy(filePolicy, named, op) : null;
+    if (policyHit?.action === 'deny') {
+      queue({ kind: 'blocked', path: policyHit.displayPath, rule: policyHit.rule });
+      const why = policyHit.reason ? ` (${policyHit.reason})` : '';
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+        permissionDecisionReason: `RayTrace: ${policyHit.displayPath} is denied for ${op} by .raytrace/files.yaml rule "${policyHit.rule}"${why}. `
+          + 'Do not try another way to access it; ask the user to update .raytrace/files.yaml if access is required.' } }));
+      process.exit(0);
+    }
     // A read is never refused here: the file lock on the host decides that.
     const refused = path && input.tool_name !== 'Read' && restricted.includes(path);
     if (path && !refused) announce('begin', path);
@@ -358,8 +529,11 @@ if (input.hook_event_name === 'PostToolUse' && input.tool_name !== 'Bash') {
 // A read of a file the owner restricted or watches. A write that went through
 // is in the snapshot below, with its size; a refused one was queued above.
 if (input.hook_event_name === 'PostToolUse' && READ_ONLY.has(input.tool_name)) {
-  const path = inside(input.tool_input?.file_path ?? input.tool_input?.notebook_path);
+  const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+  const path = inside(named);
+  const warned = filePolicy && typeof named === 'string' ? evaluatePolicy(filePolicy, named, 'read') : null;
   if (path && (restricted.includes(path) || watched.includes(path))) queue({ kind: 'read', path });
+  else if (warned?.action === 'warn') queue({ kind: 'read', path: warned.displayPath, rule: warned.rule });
 }
 const snap = input.hook_event_name === 'UserPromptSubmit' ? snapshot('prompt', null)
   : input.hook_event_name === 'PostToolUse' && !READ_ONLY.has(input.tool_name) ? snapshot('tool', callId) : null;

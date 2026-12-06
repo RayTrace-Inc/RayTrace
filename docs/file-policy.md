@@ -3,9 +3,14 @@
 The file access policy lets a project say which paths an agent should not
 touch. It is the file-system counterpart of the egress firewall.
 
-**This build is warn-only.** A matching `deny` rule is shown in the dashboard
-and in `raytrace report`, but it does not block the operation. Enforcement in
-local sandboxes (mounts, hooks, gVisor checks) is a separate piece of work.
+When a project has a `.raytrace/files.yaml` (or `.raytrace/files.yml`, or
+`RAYTRACE_FILES_POLICY`), **local sandboxes enforce it automatically** on
+`raytrace sandbox create --local` and carry it across `sandbox create --from`.
+Existing workspace files denied for `write` or `delete` are locked read-only
+and immutable on the VM host before the sandbox starts, and the root-owned
+Claude Code hook enforces all `deny` rules (including `read`, newly created
+files matching a glob, symlink targets, and `outside_workspace`). Recorded
+operations are also flagged in the dashboard and `raytrace report`.
 
 ## Discovery
 
@@ -129,10 +134,35 @@ The proxy resolves the policy from the local sandbox's project root and
 evaluates recorded sandbox paths (`/workspace/...`) against it. It does not
 use the proxy's own working directory.
 
+## CLI (`raytrace policy`)
+
+Manage and test a project policy before starting a sandbox:
+
+```sh
+raytrace policy init [--force] [--path <file>]
+raytrace policy validate [--policy <file>] [--json]
+raytrace policy check <path> [--op read|write|delete|execute|access] [--policy <file>] [--json]
+```
+
+- `init` writes a starter `.raytrace/files.yaml` (refuses to overwrite without `--force`).
+- `validate` parses and validates the active policy (exits `1` on syntax or schema errors, naming the file and line).
+- `check` evaluates a path (either for a single `--op` or across `read`, `write`, `delete`, `execute`) and prints the matched rule, canonical path, and local sandbox enforcement mode.
+
+## Local sandbox enforcement
+
+On `raytrace sandbox create --local`, if an explicit policy file exists
+(`.raytrace/files.yaml`, `.raytrace/files.yml`, or `RAYTRACE_FILES_POLICY`):
+
+1. The policy is parsed and validated before the sandbox is created (malformed policies fail closed).
+2. Existing workspace files denied for `write` or `delete` are added to `restricted` and locked read-only and immutable (`chattr +i`, owned by `root`) while the container is stopped, blocking writes, renames, and deletes from every process.
+3. Remaining workspace files matched by `warn` (or `read`-only `deny`) are added to `watched` so gVisor and the hook record accesses.
+4. The serialized policy is written to root-owned `/opt/raytace-claude/guardrails.json`, so the Claude Code `PreToolUse` hook enforces `deny` rules for `Read`, `Write`, `Edit`, `MultiEdit`, and `NotebookEdit` — including files that did not exist when the sandbox was created, symlink targets, and `outside_workspace` rules.
+5. `raytrace sandbox create --from <parent> --local` inherits the parent's guardrails and file policy automatically, and `raytrace sandbox files <name>` shows when a policy is active.
+
 ## Limits
 
-- **Warn-only.** No operation is blocked in this build.
-- **Recorded operations only.** A violation needs a recorded file target, a
+- **OS-level lock covers writes/deletes on existing workspace files.** `restricted` locks prevent write, rename, and delete from any program (`bash`, `python`, `rm`, agents) while leaving files readable. `read`-deny, newly created files under a `deny` glob, and `outside_workspace: deny` are enforced in the Claude Code hook; shell reads or non-Claude writes to new paths are still recorded by gVisor and flagged in the dashboard and `raytrace report`.
+- **Recorded operations only (reporting).** A dashboard/report violation needs a recorded file target, a
   tool argument that names a path, a snapshot change, or a command that names
   a path. A program that builds a path at runtime and never exposes it to
   those witnesses may not be reported.
@@ -142,8 +172,5 @@ use the proxy's own working directory.
   (`curl -d @~/.ssh/id_rsa`, `-F file=@...`) and an option or variable value
   (`--git-dir=/path`, `KUBECONFIG=~/.kube/config`). It is a reporting aid,
   not a sandbox.
-- **Cloud sandboxes.** The hosted runtime may apply its own policy checks. This
-  build's dashboard/report path reads the local policy for local sandboxes;
-  it does not send the policy to a cloud sandbox for runtime enforcement.
-- **Deny is a label here.** `deny` means "this is a violation worth showing
-  prominently", not "the sandbox refused it".
+- **Cloud sandboxes.** Hosted sandboxes apply their own server-side guardrails;
+  `.raytrace/files.yaml` automatic runtime enforcement currently applies to local sandboxes.

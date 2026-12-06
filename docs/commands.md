@@ -137,6 +137,18 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 
 ---
 
+## File Access Policy (`raytrace policy`)
+
+Manage and test [`.raytrace/files.yaml`](file-policy.md) rules (enforced automatically in local sandboxes and reported in the dashboard and `raytrace report`).
+
+| Command | Description |
+|---|---|
+| `raytrace policy init [--force] [--path <file>]` | Create a starter `.raytrace/files.yaml` policy in the current project. |
+| `raytrace policy validate [--policy <file>] [--json]` | Validate the active policy and print its effective settings (exits `1` on errors). |
+| `raytrace policy check <path> [--op read\|write\|delete\|execute\|access] [--policy <file>] [--json]` | Evaluate a path against the active policy and show how local sandboxes enforce it. |
+
+---
+
 ## Editor MCP, Codex & Model Keys
 
 | Command | Description |

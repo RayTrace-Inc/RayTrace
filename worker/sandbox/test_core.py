@@ -398,6 +398,73 @@ class CommandLineTests(unittest.TestCase):
             mechanics.delete(SID)
         self.assertEqual(cleaned, [SID])
 
+    def test_set_guardrails_persists_validates_and_preserves_file_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gdir = root / 'guardrails'
+            ws = root / 'workspace'
+            ws.mkdir()
+            (ws / 'secret.txt').write_text('top-secret')
+            policy = {
+                'version': 1,
+                'default_action': 'allow',
+                'outside_workspace': 'deny',
+                'use_defaults': True,
+                'rules': [
+                    {'pattern': 'secrets/**', 'action': 'deny', 'reason': 'no secrets'},
+                    {'pattern': 'migrations/**', 'action': 'deny', 'operations': ['write', 'delete']},
+                ],
+            }
+            written = []
+            with mock.patch.object(mechanics, 'GUARDRAILS', gdir), \
+                    mock.patch('subprocess.check_output', return_value=str(ws) + '\n'), \
+                    mock.patch.object(mechanics, 'lock', return_value=True), \
+                    mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written.append((path, json.loads(data)))):
+                stopped = {'State': {'Running': False}}
+                res = mechanics.set_guardrails(SID, stopped, {'restricted': ['secret.txt'], 'watched': [], 'file_policy': policy})
+                self.assertEqual(res['file_policy'], policy)
+                stored = json.loads((gdir / f'{SID}.json').read_text())
+                self.assertEqual(stored['file_policy'], policy)
+
+                # Updating lists later without file_policy preserves the stored file_policy and syncs to running hook.
+                running = {'State': {'Running': True}}
+                res2 = mechanics.set_guardrails(SID, running, {'restricted': ['secret.txt'], 'watched': ['README.md']})
+                self.assertEqual(res2['file_policy'], policy)
+                self.assertEqual(written[-1][0], mechanics.GUARDRAILS_IN_SANDBOX)
+                self.assertEqual(written[-1][1]['file_policy'], policy)
+
+                # Malformed file_policy is rejected before persisting.
+                for bad in (
+                    {'version': 2, 'rules': []},
+                    {'version': 1, 'default_action': 'block', 'rules': []},
+                    {'version': 1, 'rules': [{'pattern': 'a', 'action': 'deny', 'operations': ['invalid']}]},
+                    {'version': 1, 'rules': 'not-a-list'},
+                ):
+                    with self.assertRaises(ValueError):
+                        mechanics.set_guardrails(SID, stopped, {'restricted': [], 'watched': [], 'file_policy': bad})
+
+    def test_branch_inherits_stored_file_policy(self):
+        child = 'rtp-' + 'e' * 32
+        policy = {'version': 1, 'default_action': 'allow', 'outside_workspace': 'warn', 'use_defaults': True,
+                  'rules': [{'pattern': 'secrets/**', 'action': 'deny'}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gdir = root / 'guardrails'
+            gdir.mkdir()
+            (gdir / f'{SID}.json').write_text(json.dumps({
+                'restricted': [], 'watched': [], 'blocked': [], 'file_policy': policy,
+            }))
+            applied = []
+            with mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}, 'State': {'Running': False}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'create_container', return_value='cid'), \
+                    mock.patch.object(mechanics, '_volume_mount_optional', return_value=None), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', gdir), \
+                    mock.patch.object(mechanics, 'guardrails', side_effect=lambda sid, st, restricted=None, watched=None, blocked=None, file_policy=None: applied.append((sid, file_policy))):
+                mechanics.branch(SID, child, workspace_mode='live', inherit_env=False)
+            self.assertEqual(applied, [(child, policy)])
+
 
 class BridgeFrontTests(unittest.TestCase):
     def setUp(self):
