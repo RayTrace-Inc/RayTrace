@@ -813,12 +813,13 @@ function shellTokens(command) {
 }
 
 const COMMANDS = new Set([
-  'cd', 'echo', 'printf', 'export', 'set', 'unset', 'source', '.', 'true', 'false', 'exit', 'return',
+  'cd', 'echo', 'printf', 'export', 'set', 'unset', 'source', '.', 'eval', 'true', 'false', 'exit', 'return',
+  'sh', 'bash', 'zsh', 'dash', 'ksh',
   'sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs',
   'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'python', 'python3', 'pip', 'pip3', 'uv', 'cargo', 'go',
   'git', 'gh', 'docker', 'kubectl', 'make', 'cmake', 'gradle', 'mvn', 'java', 'javac', 'deno',
-  'ls', 'find', 'grep', 'rg', 'sed', 'awk', 'head', 'tail', 'less', 'more', 'wc', 'sort', 'uniq',
-  'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'chmod', 'chown', 'ln', 'stat', 'file', 'readlink',
+  'ls', 'find', 'grep', 'rg', 'sed', 'awk', 'cat', 'head', 'tail', 'less', 'more', 'wc', 'sort', 'uniq',
+  'cp', 'mv', 'rm', 'mkdir', 'rmdir', 'touch', 'chmod', 'chown', 'ln', 'stat', 'file', 'readlink', 'tee', 'dd', 'base64',
   'test', '[', 'if', 'then', 'else', 'fi', 'for', 'while', 'do', 'done', 'case', 'esac',
   'curl', 'wget', 'ssh', 'scp', 'rsync', 'tar', 'zip', 'unzip', 'gzip', 'gunzip',
 ]);
@@ -845,7 +846,7 @@ function isWrappedShellCommand(token, prevToken) {
 
 function expandShellTokens(command, depth = 0) {
   const tokens = shellTokens(command);
-  if (depth >= 2) return tokens;
+  if (depth >= 4) return tokens;
   const expanded = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];

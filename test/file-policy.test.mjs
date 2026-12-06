@@ -543,3 +543,27 @@ test('** rules match paths outside the workspace when outside_workspace is allow
   );
 });
 
+test('wrapped shell and inline script commands catch cat and eval file accesses', () => {
+  const filePolicy = parseFilePolicy('');
+
+  const pyViolations = evaluateCallFileViolations({
+    filePolicy,
+    command: 'python3 -c \'os.system("cat ~/.ssh/id_rsa")\'',
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  assert.equal(pyViolations.length, 1);
+  assert.equal(pyViolations[0].action, 'deny');
+  assert.equal(pyViolations[0].rule, '~/.ssh/**');
+
+  const evalViolations = evaluateCallFileViolations({
+    filePolicy,
+    command: 'eval "cat .env"',
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  assert.equal(evalViolations.length, 1);
+  assert.equal(evalViolations[0].action, 'warn');
+  assert.equal(evalViolations[0].rule, '**/.env*');
+});
+
