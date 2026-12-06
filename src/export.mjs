@@ -16,6 +16,19 @@ function escapeHtml(str) {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** Text as one Markdown code span, shown exactly as recorded. A code span
+ * shows `&amp;` literally (entities aren't decoded inside it), so it gets no
+ * HTML escaping. Line breaks become spaces, so a multi-line command or error
+ * stays inside its list item, and the backtick fence is made longer than any
+ * backtick run in the text, so `date` inside a command can't close it. */
+function inlineCode(content) {
+  const text = String(content ?? '').replace(/\r?\n|\r/g, ' ');
+  const longest = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length));
+  const fence = '`'.repeat(longest + 1);
+  const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
 function safeCodeBlock(content, lang = '') {
   const text = content !== null && typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content ?? '');
   const matches = text.match(/`+/g) || [];
@@ -139,7 +152,7 @@ export function formatTraceMarkdown(trace) {
       }
 
       if (rawObj?.call_id) {
-        lines.push(`- **Call ID:** \`${rawObj.call_id}\``);
+        lines.push(`- **Call ID:** ${inlineCode(rawObj.call_id)}`);
       }
       if (rawObj?.output !== undefined) {
         lines.push('');
@@ -158,10 +171,10 @@ export function formatTraceMarkdown(trace) {
     lines.push('## Observed Execution');
     lines.push('');
     for (const v of trace.callVerifications) {
-      lines.push(`- **${escapeHtml(v.name || 'tool')}** (\`${v.call_id}\`): ` +
+      lines.push(`- **${escapeHtml(v.name || 'tool')}** (${inlineCode(v.call_id)}): ` +
         `status=\`${v.status || (v.verified ? 'verified' : 'unverified')}\`` +
-        `${v.proposed ? ` · proposed: \`${escapeHtml(v.proposed)}\`` : ''}` +
-        `${v.error ? ` · error: \`${escapeHtml(v.error)}\`` : ''}`);
+        `${v.proposed ? ` · proposed: ${inlineCode(v.proposed)}` : ''}` +
+        `${v.error ? ` · error: ${inlineCode(v.error)}` : ''}`);
     }
     lines.push('');
   }
