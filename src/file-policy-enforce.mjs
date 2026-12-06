@@ -19,10 +19,18 @@
  */
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
-import { canonicalizePath, evaluateFileAccess, loadFilePolicy } from './file-policy.mjs';
+import {
+  SANDBOX_HOME_PATH,
+  SANDBOX_WORKSPACE_PATH,
+  canonicalizePath,
+  evaluateFileAccess,
+  loadFilePolicy,
+} from './file-policy.mjs';
 
 /** Where a local sandbox's home volume is mounted; `~/.ssh/**` resolves here. */
-export const SANDBOX_HOME = '/home/node';
+export const SANDBOX_HOME = SANDBOX_HOME_PATH;
+/** The sandbox's project mount; `/workspace/...` rules stay lexical too. */
+export const SANDBOX_WORKSPACE = SANDBOX_WORKSPACE_PATH;
 
 /** Every operation the matcher understands; a deny for all of them is a lock. */
 export const ENFORCED_OPERATIONS = Object.freeze(['access', 'read', 'write', 'delete', 'execute']);
@@ -48,9 +56,10 @@ export function literalPatternBase(pattern) {
 }
 
 /** A literal pattern as a workspace-relative path or an absolute sandbox path. */
-function literalPathFor(base, { workspaceRoot, homeDir }) {
-  const canonicalRoot = canonicalizePath(workspaceRoot, { workspaceRoot, homeDir });
-  const canonical = canonicalizePath(base, { workspaceRoot: canonicalRoot, homeDir });
+function literalPathFor(base, options) {
+  const { workspaceRoot, homeDir } = options;
+  const canonicalRoot = canonicalizePath(workspaceRoot, options);
+  const canonical = canonicalizePath(base, { ...options, workspaceRoot: canonicalRoot });
   if (!canonical) return null;
   if (inside(canonicalRoot, canonical)) {
     const rel = toPosix(relative(canonicalRoot, canonical));
@@ -58,10 +67,12 @@ function literalPathFor(base, { workspaceRoot, homeDir }) {
   }
   // The hook and the guardrail validator know the project and the sandbox
   // home; a rule about some other absolute path (`/etc/**`) is reported by the
-  // matcher but cannot be enforced from inside these two places.
-  const sandboxHome = canonicalizePath(homeDir || '/home/node', { workspaceRoot: canonicalRoot, homeDir });
+  // matcher but cannot be enforced from inside these two places. The sandbox
+  // roots are virtual: they stay `/home/node` and `/workspace` even on macOS,
+  // where resolving `/home` through the host would rewrite it.
+  const sandboxHome = canonicalizePath(homeDir || SANDBOX_HOME, { ...options, workspaceRoot: canonicalRoot });
   if (sandboxHome && inside(sandboxHome, canonical)) return { absolute: canonical, workspaceRelative: null };
-  if (inside('/workspace', canonical)) return { absolute: canonical, workspaceRelative: null };
+  if (inside(SANDBOX_WORKSPACE, canonical)) return { absolute: canonical, workspaceRelative: null };
   return null;
 }
 
@@ -133,7 +144,14 @@ export function planFilePolicyEnforcement({
 } = {}) {
   if (!policy) return { denied: [], deniedOperations: [], excludedFiles: [], lockFiles: [], outsideDenied: false };
   if (!workspaceRoot) throw new Error('planFilePolicyEnforcement needs a workspaceRoot');
-  const options = { workspaceRoot, homeDir: homeDir ?? null };
+  // This plan is always for a sandbox: `~` is the sandbox home, not this
+  // machine's, and the sandbox roots are canonicalized without host realpath.
+  const sandboxHome = homeDir ?? SANDBOX_HOME;
+  const options = {
+    workspaceRoot,
+    homeDir: sandboxHome,
+    virtualRoots: [sandboxHome, SANDBOX_WORKSPACE],
+  };
 
   const prefixes = [];
   const collect = (rule) => {
@@ -184,8 +202,10 @@ export function planFilePolicyEnforcement({
     const decision = decisionsFor(policy, absolute, options);
     if (!decision.allDenied && !decision.deniedOperations.length) continue;
     const key = pathKey('workspace', file);
-    if (decision.allDenied) denied.set(key, { path: file, scope: 'workspace', operations: null, source: 'file' });
-    else deniedOperations.set(key, { path: file, scope: 'workspace', operations: decision.deniedOperations, source: 'file' });
+    if (decision.allDenied) {
+      denied.set(key, { path: file, scope: 'workspace', operations: null, source: 'file' });
+      lockFiles.push(file);
+    } else deniedOperations.set(key, { path: file, scope: 'workspace', operations: decision.deniedOperations, source: 'file' });
   }
 
   for (const prefix of prefixes) {
@@ -231,6 +251,9 @@ export function guardrailsForPlan(plan) {
   return {
     denied: plan.denied.map((entry) => entry.path),
     deniedOperations: plan.deniedOperations.map((entry) => ({ path: entry.path, operations: entry.operations })),
+    // Directory denies are expanded here, once: a prefix such as `secrets` is
+    // not a regular file, and the host can lock only the files under it.
+    lockFiles: [...new Set(plan.lockFiles ?? [])],
     allowed,
     denyOutsideWorkspace: plan.outsideDenied === true,
   };

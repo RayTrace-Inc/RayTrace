@@ -187,7 +187,15 @@ export function policyProject(root, project) {
   }
   const shown = applied.excluded.slice(0, 8).join(', ');
   say(`${applied.excluded.length} file(s) not packed, denied by .raytrace/files.yaml: ${shown}${applied.excluded.length > 8 ? ', ...' : ''}`);
-  return { ...project, files: applied.files, total: Math.max(0, project.total - dropped), excludedByPolicy: applied.excluded };
+  // `allFiles` is what local enforcement plans from: a glob-denied file that
+  // is not packed still needs a hook entry (and, on the host, a lock).
+  return {
+    ...project,
+    files: applied.files,
+    allFiles: project.files,
+    total: Math.max(0, project.total - dropped),
+    excludedByPolicy: applied.excluded,
+  };
 }
 
 /** Pack listed files into the gzip archive a sandbox is created from. */

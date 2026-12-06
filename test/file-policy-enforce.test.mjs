@@ -63,6 +63,9 @@ rules:
 `, ['certs/a.pem', 'certs/a.txt']);
   assert.deepEqual(workspaceDenied(result).map((entry) => entry.path), ['certs/a.pem']);
   assert.deepEqual(result.excludedFiles, ['certs/a.pem']);
+  // The host lock is expanded to the file, not left as a glob.
+  assert.deepEqual(result.lockFiles, ['certs/a.pem']);
+  assert.deepEqual(guardrailsForPlan(result).lockFiles, ['certs/a.pem']);
 });
 
 test('an allow above a deny wins in the matcher and in the plan', (t) => {
@@ -112,6 +115,31 @@ test('the built-in home denies become absolute sandbox entries', (t) => {
   assert.equal(ssh?.scope, 'absolute');
   assert.equal(aws?.scope, 'absolute');
   assert.ok(!result.excludedFiles.length);
+});
+
+test('sandbox roots stay lexical even when the host resolves them elsewhere', (t) => {
+  const parent = project(t);
+  const root = join(parent, 'workspace');
+  const realHome = join(parent, 'real-home');
+  const sandboxHome = join(parent, 'sandbox-home');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(join(realHome, '.ssh'), { recursive: true });
+  try {
+    symlinkSync(realHome, sandboxHome, 'dir');
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'EACCES') { t.skip('symlinks are not permitted here'); return; }
+    throw error;
+  }
+  const result = plan(root, `
+rules:
+  - pattern: "~/.ssh/**"
+    action: deny
+`, [], { homeDir: sandboxHome });
+  const entry = entryFor(result, join(sandboxHome, '.ssh').replaceAll('\\', '/'));
+  assert.equal(entry?.scope, 'absolute');
+  // The host would resolve the symlink to real-home, but the sandbox path is
+  // virtual: it must stay the name the hook and the guardrail validator see.
+  assert.ok(!entry.path.includes('real-home'));
 });
 
 test('an allow above a home default adds an exception, and a deny above it does not', (t) => {
@@ -166,6 +194,26 @@ test('the pack filter drops denied files and keeps the rest', (t) => {
   assert.deepEqual(applied.files, ['src/app.js']);
   assert.deepEqual(applied.excluded, ['secrets/prod.env']);
   assert.equal(applied.guardrails.denied.includes('secrets'), true);
+});
+
+test('a packed project keeps the full list for enforcement', async (t) => {
+  const root = project(t);
+  write(root, '.env');
+  write(root, 'src/app.js');
+  mkdirSync(join(root, '.raytrace'), { recursive: true });
+  write(root, '.raytrace/files.yaml', 'rules:\n  - pattern: "**/.env*"\n    action: deny\n');
+  const { policyProject } = await import('../src/sandbox.mjs');
+  const listing = policyProject(root, { files: ['.env', 'src/app.js'], skipped: [], total: 10 });
+  // The pack leaves the denied file out, but local enforcement still receives
+  // it, so the hook and the host lock cover the glob.
+  assert.deepEqual(listing.files, ['src/app.js']);
+  assert.deepEqual(listing.allFiles, ['.env', 'src/app.js']);
+  assert.deepEqual(listing.excludedByPolicy, ['.env']);
+  const planned = guardrailsForPlan(plan(root, 'rules:\n  - pattern: "**/.env*"\n    action: deny\n',
+    listing.allFiles));
+  // The two built-in home denies are always present; the project file is here.
+  assert.deepEqual(planned.denied.filter((path) => !path.startsWith('/')), ['.env']);
+  assert.deepEqual(planned.lockFiles, ['.env']);
 });
 
 test('a symlink inside the project cannot smuggle a denied file into the pack', (t) => {

@@ -427,6 +427,9 @@ export async function readTraces(db, {
         filePolicy: activeFilePolicy,
         workspaceRoot: policyWorkspaceRoot,
         homeDir: policyHomeDir,
+        // Sandbox paths are virtual: on macOS `/home` is a firmlink and must
+        // not turn `/home/node/.ssh` into `/System/Volumes/Data/home/node/.ssh`.
+        virtualRoots: isSandboxTrace ? [policyHomeDir, policyWorkspaceRoot].filter(Boolean) : undefined,
       });
       return {
         call_id: origin.call_id,

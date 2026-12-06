@@ -149,8 +149,18 @@ function underEntry(entry, absolute) {
   return absolute === full || absolute.startsWith(full.endsWith('/') ? full : `${full}/`);
 }
 
+/** `~`, `$HOME`, `${HOME}` as the sandbox's home, before a path is resolved.
+ * Without this, `~/.ssh/id_rsa` becomes `/workspace/~/.ssh/id_rsa` and misses
+ * the `/home/node/.ssh` entry. */
+function expandHome(named) {
+  let value = String(named ?? '');
+  if (value === '~') value = home;
+  else if (value.startsWith('~/') || value.startsWith('~\\')) value = `${home.replace(/\/+$/, '')}/${value.slice(2)}`;
+  return value.replace(/\$\{HOME\}|\$HOME/g, home);
+}
+
 function absoluteNamed(named) {
-  return typeof named === 'string' && named ? resolve(input.cwd || workspace, named) : null;
+  return typeof named === 'string' && named ? resolve(input.cwd || workspace, expandHome(named)) : null;
 }
 
 /** The policy entry that refuses `absolute` for `operation`, or null. An
@@ -169,18 +179,56 @@ function policyRefusal(absolute, operation) {
   return null;
 }
 
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const COMMAND_START = `(?:^|[\\s'"=;|&(\`$:])`;
+const COMMAND_END = `(?=[/\\s'"&;|)\`<>]|$)`;
+
+/** The spellings a policy entry can have in a shell command: the entry, its
+ * project-relative `/workspace/...` form, and, for the sandbox home, `~`,
+ * `$HOME`, and `${HOME}`. */
+function commandPathForms(entry) {
+  const value = String(entry ?? '');
+  const forms = new Set([value]);
+  if (value.startsWith('/')) {
+    const sandboxHome = home.replace(/\/+$/, '');
+    if (value === sandboxHome || value.startsWith(`${sandboxHome}/`)) {
+      const suffix = value.slice(sandboxHome.length);
+      forms.add(`~${suffix}`);
+      forms.add(`$HOME${suffix}`);
+      forms.add(`\${HOME}${suffix}`);
+    }
+  } else {
+    forms.add(`./${value}`);
+    forms.add(resolve(workspace, value));
+  }
+  return [...forms];
+}
+
+/** Blanks out allowed spellings before looking for a denied one, so
+ * `cat secrets/public.txt` is not refused because `secrets` matches first.
+ * `allowed` is built from allow rules that sit above a deny in the matcher. */
+function maskAllowedInCommand(text) {
+  let masked = text;
+  for (const entry of allowed) {
+    for (const form of commandPathForms(entry)) {
+      const pattern = new RegExp(`${COMMAND_START}(${escapeRegExp(form)})${COMMAND_END}`, 'gm');
+      masked = masked.replace(pattern, (hit, path) => hit.slice(0, hit.length - path.length) + 'x'.repeat(path.length));
+    }
+  }
+  return masked;
+}
+
 /** The policy entry a shell command names, by path segment. Text only: a path
  * built at runtime (`p=~; cat $p/.ssh/id_rsa`) is not caught here, and the
  * docs say so. */
 function policyRefusalInCommand(command) {
-  const text = String(command ?? '');
-  const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const text = maskAllowedInCommand(String(command ?? ''));
   for (const entry of [...denied, ...deniedOperations.map((item) => item.path)]) {
-    const forms = entry.startsWith('/') ? [entry] : [entry, resolve(workspace, entry)];
-    const pattern = new RegExp(
-      `(?:^|[\\s'"=;|&(\`$:])(${forms.map(escape).join('|')})(?=[/\\s'"&;|)\`<>]|$)`, 'm');
-    const hit = pattern.exec(text);
-    if (hit) return hit[1];
+    for (const form of commandPathForms(entry)) {
+      const pattern = new RegExp(`${COMMAND_START}(${escapeRegExp(form)})${COMMAND_END}`, 'm');
+      const hit = pattern.exec(text);
+      if (hit) return hit[1];
+    }
   }
   return null;
 }

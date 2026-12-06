@@ -266,9 +266,17 @@ def present(root, path):
     finally:
         os.close(at)
 
+def _policy_lock_paths(restricted, denied, lock_files):
+    """The project files the hook must find locked, without duplicates.
+    `denied` may name a directory; `lock_files` carries the files under it."""
+    paths = [*list(restricted or [])]
+    paths += [path for path in (denied or []) if not str(path).startswith('/')]
+    paths += [path for path in (lock_files or []) if not str(path).startswith('/')]
+    return list(dict.fromkeys(paths))
+
 def guardrails(sid, state, restricted=None, watched=None, blocked=None,
                denied=None, allowed=None, denied_operations=None,
-               deny_outside_workspace=None):
+               deny_outside_workspace=None, lock_files=None):
     """Applies a sandbox's restricted files: the new list, or the stored one
     again. The Claude Code hook gets the list at once and refuses the edit
     with the reason. The lock that holds for every tool is put on only while
@@ -280,10 +288,11 @@ def guardrails(sid, state, restricted=None, watched=None, blocked=None,
     to start (None keeps the stored list).
 
     `denied` are the project file policy's paths where every operation is
-    denied: project-relative files (locked like `restricted`) and absolute
+    denied: project-relative paths (locked like `restricted`) and absolute
     sandbox paths such as `/home/node/.ssh` (refused by the hook; the home
-    volume is not a project file to lock). `denied_operations` are paths
-    denied for some operations only. `allowed` are the policy's exceptions.
+    volume is not a project file to lock). `lock_files` are the regular files
+    a directory deny expands to. `denied_operations` are paths denied for some
+    operations only. `allowed` are the policy's exceptions.
     `deny_outside_workspace` refuses file tools outside `/workspace`.
 
     Returns {hook: the hook has the list, read_only: the files locked,
@@ -307,26 +316,34 @@ def guardrails(sid, state, restricted=None, watched=None, blocked=None,
         denied_operations = kept.get('deniedOperations', [])
     if deny_outside_workspace is None:
         deny_outside_workspace = kept.get('denyOutsideWorkspace', False)
+    if lock_files is None:
+        lock_files = kept.get('lockFiles', [])
     root = subprocess.check_output(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', sid+'-workspace'], text=True).strip()
     running = state['State']['Running']
     # Policy denies that name a project file are locked exactly like restricted
     # files; an absolute path (the sandbox home) is the hook's to refuse.
     denied_project = [path for path in denied if not str(path).startswith('/')]
-    before_locked = set(before) | {path for path in kept.get('denied', []) if not str(path).startswith('/')}
-    after_locked = [*restricted, *[path for path in denied_project if path not in restricted]]
+    before_locked = set(_policy_lock_paths(
+        before, kept.get('denied', []), kept.get('lockFiles', [])))
+    after_locked = _policy_lock_paths(restricted, denied, lock_files)
     for path in before_locked - set(after_locked):
         lock(root, path, False)
     read_only = [path for path in after_locked if lock(root, path, None if running else True)]
     lists = json.dumps({'restricted': restricted, 'watched': watched, 'blocked': blocked,
                         'denied': denied, 'deniedOperations': denied_operations,
-                        'allowed': allowed, 'denyOutsideWorkspace': bool(deny_outside_workspace)})
+                        'lockFiles': lock_files, 'allowed': allowed,
+                        'denyOutsideWorkspace': bool(deny_outside_workspace)})
     stored.write_text(lists)
     if running and (restricted or before or watched or kept.get('watched') or blocked or kept.get('blocked')
-                    or denied or kept.get('denied') or denied_operations or kept.get('deniedOperations')):
+                    or denied or kept.get('denied') or denied_operations or kept.get('deniedOperations')
+                    or lock_files or kept.get('lockFiles')
+                    or deny_outside_workspace or kept.get('denyOutsideWorkspace')):
         write_as_root(sid, GUARDRAILS_IN_SANDBOX, lists.encode())
     return {'hook': bool(running), 'read_only': read_only, 'restricted': restricted, 'watched': watched,
-            'denied': denied, 'deniedOperations': denied_operations, 'allowed': allowed,
-            'missing': [path for path in [*restricted, *watched, *denied_project] if not present(root, path)]}
+            'denied': denied, 'deniedOperations': denied_operations, 'lockFiles': lock_files,
+            'allowed': allowed,
+            'missing': [path for path in dict.fromkeys([*restricted, *watched, *denied_project, *lock_files])
+                        if not present(root, path)]}
 
 def as_node(container, *command, data=None, check=True):
     """Runs a command in a sandbox as its agent user, never root."""
@@ -759,6 +776,7 @@ def _read_stored_guardrails(sid):
                 'blocked': list(data.get('blocked') or []),
                 'denied': list(data.get('denied') or []),
                 'deniedOperations': list(data.get('deniedOperations') or []),
+                'lockFiles': list(data.get('lockFiles') or []),
                 'allowed': list(data.get('allowed') or []),
                 'denyOutsideWorkspace': bool(data.get('denyOutsideWorkspace', False)),
             }
@@ -948,19 +966,22 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
             or inherited_guardrails.get('blocked')
             or inherited_guardrails.get('denied')
             or inherited_guardrails.get('deniedOperations')
+            or inherited_guardrails.get('lockFiles')
+            or inherited_guardrails.get('denyOutsideWorkspace')
         ):
             restricted = list(inherited_guardrails.get('restricted') or [])
             watched = list(inherited_guardrails.get('watched') or [])
             blocked = list(inherited_guardrails.get('blocked') or [])
             denied = list(inherited_guardrails.get('denied') or [])
             denied_operations = list(inherited_guardrails.get('deniedOperations') or [])
+            lock_files = list(inherited_guardrails.get('lockFiles') or [])
             allowed = list(inherited_guardrails.get('allowed') or [])
             deny_outside = bool(inherited_guardrails.get('denyOutsideWorkspace', False))
             applied = dict(restricted=restricted, watched=watched, blocked=blocked,
-                           denied=denied, denied_operations=denied_operations, allowed=allowed,
-                           deny_outside_workspace=deny_outside)
+                           denied=denied, denied_operations=denied_operations, lock_files=lock_files,
+                           allowed=allowed, deny_outside_workspace=deny_outside)
             if child_running:
-                if restricted:
+                if _policy_lock_paths(restricted, denied, lock_files):
                     # Stop briefly so restricted files get OS-level immutable lock before the agent runs.
                     run('docker', 'stop', '-t', '3', child_sid, stdout=subprocess.DEVNULL)
                     guardrails(child_sid, inspect(child_sid), **applied)
@@ -1235,8 +1256,8 @@ def _safe_policy_path(path):
 
 def set_guardrails(sid, state, sent):
     """set-guardrails' request checked: {restricted, watched?, blocked?,
-    denied?, deniedOperations?, allowed?, denyOutsideWorkspace?}, the whole
-    lists each time."""
+    denied?, deniedOperations?, lockFiles?, allowed?, denyOutsideWorkspace?},
+    the whole lists each time."""
     lists = {}
     for key, cap in (('restricted', 20000), ('watched', 2000)):
         if key == 'watched' and key not in sent:
@@ -1278,8 +1299,15 @@ def set_guardrails(sid, state, sent):
     deny_outside_workspace = sent.get('denyOutsideWorkspace')
     if deny_outside_workspace is not None and not isinstance(deny_outside_workspace, bool):
         raise ValueError('Invalid denyOutsideWorkspace')
+    # lockFiles: the project files a directory deny expanded to. They are
+    # project-relative; an absolute sandbox path is never a host file to lock.
+    lock_files = sent.get('lockFiles')
+    if lock_files is not None:
+        if not isinstance(lock_files, list) or len(lock_files) > 20000:
+            raise ValueError('Invalid lockFiles list')
+        lock_files = [safe_path(path)[len('/workspace/'):] for path in lock_files]
     return guardrails(sid, state, lists['restricted'], lists['watched'], blocked,
-                      denied, allowed, denied_operations, deny_outside_workspace)
+                      denied, allowed, denied_operations, deny_outside_workspace, lock_files)
 
 ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
            'set-token', 'enable-claude', 'evidence', 'activity', 'snapshot',

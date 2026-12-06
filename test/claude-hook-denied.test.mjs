@@ -19,13 +19,13 @@ writeFileSync(join(dir, 'guardrails.json'), JSON.stringify({
   blocked: [],
   denied: ['secrets', '/home/node/.ssh'],
   deniedOperations: [{ path: 'config/prod.json', operations: ['read'] }],
-  allowed: ['/home/node/.ssh/known_hosts'],
+  allowed: ['secrets/public', 'secrets/public.txt', '/home/node/.ssh/known_hosts'],
   denyOutsideWorkspace: false,
 }));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 const AMBIENT = ['CI', 'GITHUB_ACTIONS', 'HEADLESS', 'RAYTRACE_HEADLESS', 'RAYTRACE_ALLOW_ALL'];
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !AMBIENT.includes(name)));
+const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !AMBIENT.includes(name))), HOME: '/home/node' };
 
 function before(payload) {
   return new Promise((resolve, reject) => {
@@ -61,6 +61,12 @@ test('an allow above the deny is an exception for the hook too', async () => {
   assert.equal(await fileTool('Write', '/home/node/.ssh/known_hosts'), null);
 });
 
+test('expands ~ and $HOME for a file tool', async () => {
+  assert.equal((await fileTool('Read', '~/.ssh/id_rsa')).permissionDecision, 'deny');
+  assert.equal((await fileTool('Read', '$HOME/.ssh/id_rsa')).permissionDecision, 'deny');
+  assert.equal(await fileTool('Read', '~/.ssh/known_hosts'), null);
+});
+
 test('an operation-scoped deny refuses only that operation', async () => {
   assert.equal((await fileTool('Read', 'config/prod.json')).permissionDecision, 'deny');
   assert.equal(await fileTool('Write', 'config/prod.json'), null);
@@ -85,6 +91,32 @@ test('refuses the absolute spelling of a denied path in Bash', async () => {
     tool_input: { command: 'cat /workspace/secrets/prod.env' }, permission_mode: 'bypassPermissions',
   });
   assert.equal(answer.permissionDecision, 'deny');
+});
+
+test('expands ~ and $HOME in a Bash command', async () => {
+  for (const command of ['cat ~/.ssh/id_rsa', 'cat $HOME/.ssh/id_rsa', 'cat ${HOME}/.ssh/id_rsa']) {
+    const answer = await before({
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_policy_home',
+      tool_input: { command }, permission_mode: 'bypassPermissions',
+    });
+    assert.equal(answer.permissionDecision, 'deny', command);
+  }
+});
+
+test('an allow above a deny is an exception for a Bash command too', async () => {
+  for (const command of ['cat secrets/public.txt', 'cat secrets/public/key.txt', 'cat ~/.ssh/known_hosts', 'cat $HOME/.ssh/known_hosts']) {
+    const answer = await before({
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_policy_allow',
+      tool_input: { command }, permission_mode: 'bypassPermissions',
+    });
+    assert.notEqual(answer?.permissionDecision, 'deny', command);
+  }
+  // The exception does not cover its siblings.
+  const sibling = await before({
+    hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_policy_allow_sibling',
+    tool_input: { command: 'cat secrets/public.txt secrets/prod.env' }, permission_mode: 'bypassPermissions',
+  });
+  assert.equal(sibling.permissionDecision, 'deny');
 });
 
 test('does not refuse a command that merely contains the word', async () => {
