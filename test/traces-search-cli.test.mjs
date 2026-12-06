@@ -1,0 +1,158 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openEvidenceStore } from '../proxy/evidence-store.mjs';
+import { resolveSandboxRef } from '../src/traces.mjs';
+
+const CLI = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+const BOX_A = `rtp-${'a'.repeat(32)}`;
+const BOX_B = `rtp-${'b'.repeat(32)}`;
+const CONTAINER = 'c'.repeat(64);
+const SECRET = 'sk-proj-1234567890abcdef1234567890abcdef';
+
+const runCli = (home, args) => {
+  const res = spawnSync(process.execPath, [CLI, ...args], {
+    encoding: 'utf8',
+    timeout: 10_000,
+    env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
+  });
+  assert.ifError(res.error);
+  return res;
+};
+
+function makeFixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-traces-cli-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  writeFileSync(join(home, 'sandboxes.json'), JSON.stringify({
+    [BOX_A]: { name: 'my-app', root: '/tmp/my-app', created: '2026-12-01T00:00:00Z' },
+    [BOX_B]: { name: 'other-box', root: '/tmp/other', created: '2026-12-02T00:00:00Z' },
+  }));
+
+  const store = openEvidenceStore(join(home, 'evidence.db'), { redaction: { enabled: false } });
+  try {
+    let clock = 1_796_000_000_000;
+    const mk = (id, session, input, output, cost = 0.002) => ({
+      event_type: 'model.exchange', span_id: id, trace_id: id, session_id: session,
+      session_started_at: new Date(1_796_000_000_000).toISOString(),
+      provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      timestamp: new Date((clock += 5000)).toISOString(),
+      completed_at: new Date(clock + 400).toISOString(),
+      metrics: { cost },
+      request: { headers: {}, bytes: 10, sha256: `req-${id}`, payload: { model: 'claude-sonnet-4-5', tools: [], input } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: `res-${id}`, payload: { output } },
+    });
+
+    // Turn 1 in my-app: failing command + secret in prompt (stored unredacted to test CLI redaction pass)
+    const p1 = { role: 'user', type: 'message', content: `Fix tests with token ${SECRET}` };
+    const c1 = { type: 'function_call', call_id: 'call_fail', name: 'Bash', arguments: '{"command":"npm test"}' };
+    const r1 = { type: 'function_call_output', call_id: 'call_fail', output: "Wall time: 0.4 seconds\nProcess exited with code 1\nOutput:\nError: Cannot find module './missing.js'" };
+    store.recordExchange(mk('ex1', BOX_A, [p1], [c1], 0.003));
+    store.recordExchange(mk('ex2', BOX_A, [p1, c1, r1], [{ type: 'message', content: [{ type: 'output_text', text: 'Failed.' }] }], 0.002));
+
+    // Turn 2 in my-app: reported ok, observed failed mismatch
+    const p2 = { role: 'user', type: 'message', content: 'Run lint check on src/app.js' };
+    const c2 = { type: 'function_call', call_id: 'call_mis', name: 'Bash', arguments: '{"command":"npm run lint src/app.js"}' };
+    const r2 = { type: 'function_call_output', call_id: 'call_mis', output: 'Process exited with code 0\nAll clean!' };
+    store.recordExchange(mk('ex3', BOX_A, [p2], [c2], 0.001));
+    store.recordExchange(mk('ex4', BOX_A, [p2, c2, r2], [{ type: 'message', content: [{ type: 'output_text', text: 'Lint passed.' }] }], 0.001));
+    const callRow = store.db.prepare('SELECT id FROM agent_tool_calls WHERE external_call_id = ?').get('call_mis');
+    const started = store.recordProcessStart({
+      containerId: CONTAINER, projectId: BOX_A, startedMs: clock,
+      raw: { event_id: 1, kind: 'exec_succeeded', pid: 42, process_start_ns: '100', timestamp_ns: '100', argv: ['npm', 'run', 'lint'] },
+    });
+    store.attribute({ toolCallId: callRow.id, eventId: started.eventId, method: 'marker', confidence: 'exact' });
+    store.recordProcessExit({
+      containerId: CONTAINER, projectId: BOX_A, endedMs: clock + 200, exit_code: 2,
+      raw: { event_id: 2, kind: 'process_exit', pid: 42, process_start_ns: '100', timestamp_ns: '200' },
+    });
+
+    // Turn 3 in other-box: clean pass
+    const p3 = { role: 'user', type: 'message', content: 'Summarize README.md' };
+    store.recordExchange(mk('ex5', BOX_B, [p3], [{ type: 'message', content: [{ type: 'output_text', text: 'Summary.' }] }], 0.001));
+  } finally {
+    store.close();
+  }
+  return home;
+}
+
+test('resolveSandboxRef maps local sandbox names to ids and passes raw ids through', () => {
+  const boxes = { [BOX_A]: { name: 'my-app' } };
+  assert.equal(resolveSandboxRef('my-app', boxes), BOX_A);
+  assert.equal(resolveSandboxRef(BOX_A, boxes), BOX_A);
+  assert.equal(resolveSandboxRef('raw-session', boxes), 'raw-session');
+  assert.equal(resolveSandboxRef(null, boxes), null);
+});
+
+test('raytrace traces lists local traces, filters by sandbox name, redacts secrets, and supports --json', (t) => {
+  const home = makeFixture(t);
+  const all = runCli(home, ['traces', '--json']);
+  assert.equal(all.status, 0, all.stderr);
+  const data = JSON.parse(all.stdout);
+  assert.equal(data.total, 3);
+  assert.equal(data.traces.length, 3);
+  assert.equal(data.traces[0].sandbox_name, 'other-box');
+  assert.equal(data.traces[1].mismatches, 1);
+  assert.equal(data.traces[2].failed_calls, 1);
+  assert.doesNotMatch(all.stdout, new RegExp(SECRET));
+
+  const filtered = runCli(home, ['traces', '--sandbox', 'my-app', '--limit', '1']);
+  assert.equal(filtered.status, 0, filtered.stderr);
+  assert.match(filtered.stdout, /Traces \(showing 1 of 2\)/);
+  assert.match(filtered.stdout, /my-app/);
+  assert.match(filtered.stdout, /1 mismatch/);
+  assert.doesNotMatch(filtered.stdout, /other-box/);
+});
+
+test('raytrace search supports offline queries, mismatches, pipes with --sandbox, and --signatures', (t) => {
+  const home = makeFixture(t);
+
+  // Unquoted multi-token mismatch query
+  const mis = runCli(home, ['search', 'reported:ok', 'observed:failed']);
+  assert.equal(mis.status, 0, mis.stderr);
+  assert.match(mis.stdout, /Matches: 1/);
+  assert.match(mis.stdout, /MISMATCH\(ok\/failed\)/);
+  assert.match(mis.stdout, /exit=2/);
+
+  // Pipe aggregation combined with --sandbox name resolution
+  const stats = runCli(home, ['search', 'outcome:failed kind:call | stats count by tool', '--sandbox', 'my-app', '--json']);
+  assert.equal(stats.status, 0, stats.stderr);
+  const statsData = JSON.parse(stats.stdout);
+  assert.equal(statsData.mode, 'stats');
+  assert.deepEqual(statsData.rows, [{ key: 'Bash', value: 2, count: 2 }]);
+
+  // Failure signatures scoped to sandbox
+  const sigs = runCli(home, ['search', '--signatures', '--sandbox', 'my-app']);
+  assert.equal(sigs.status, 0, sigs.stderr);
+  assert.match(sigs.stdout, /Failure signatures/);
+  assert.match(sigs.stdout, /cannot find module/i);
+
+  const otherSigs = runCli(home, ['search', '--signatures', '--sandbox', 'other-box', '--json']);
+  assert.equal(otherSigs.status, 0, otherSigs.stderr);
+  assert.deepEqual(JSON.parse(otherSigs.stdout).signatures, []);
+});
+
+test('raytrace traces and search validate arguments, handle missing DB, and suggest typos', (t) => {
+  const emptyHome = mkdtempSync(join(tmpdir(), 'raytrace-traces-empty-'));
+  t.after(() => rmSync(emptyHome, { recursive: true, force: true }));
+
+  assert.equal(runCli(emptyHome, ['traces']).status, 1);
+  assert.equal(runCli(emptyHome, ['search', 'failed']).status, 1);
+
+  assert.equal(runCli(emptyHome, ['traces', '--limit', '0']).status, 2);
+  assert.equal(runCli(emptyHome, ['traces', 'extra']).status, 2);
+  assert.equal(runCli(emptyHome, ['search', 'failed', '--signatures']).status, 2);
+  assert.equal(runCli(emptyHome, ['search', '--from', 'not-a-date']).status, 2);
+  assert.equal(runCli(emptyHome, ['search', '--limit', 'abc']).status, 2);
+
+  const typo1 = runCli(emptyHome, ['trces']);
+  assert.equal(typo1.status, 2);
+  assert.match(typo1.stderr, /Did you mean: raytrace traces\?/);
+
+  const typo2 = runCli(emptyHome, ['serch']);
+  assert.equal(typo2.status, 2);
+  assert.match(typo2.stderr, /Did you mean: raytrace search\?/);
+});
