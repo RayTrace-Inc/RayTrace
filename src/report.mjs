@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { paths } from './paths.mjs';
 import { call } from './api.mjs';
+import { createRedactor, secretAssignmentPattern, looksLikeSecretValue } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -22,39 +23,34 @@ const MAX_VIOLATIONS = 40;
 const COMMAND_CHARS = 120;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
-// What a key or token looks like. A `name=value` match keeps the name.
-const SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-or-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
-  /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe secret and restricted keys
-  /\bwhsec_[A-Za-z0-9]{16,}/g, // Stripe webhook signing secret
-  /\bAIza[0-9A-Za-z_-]{35}/g, // Google API key
-  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g, // Slack webhook URL
-  /\bglpat-[A-Za-z0-9_-]{20,}/g, // GitLab personal access token
-  /\bnpm_[A-Za-z0-9]{36}\b/g, // npm access token
-  /\bhf_[A-Za-z0-9]{30,}\b/g, // Hugging Face token
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
-];
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED\])[^\s"'&]{8,}/gi;
-// The same names as a command-line flag with a space: `--token VALUE`. A
-// `$VAR` or `${VAR}` is a reference, not a secret, so it stays readable.
+// Report-specific rules layered around the canonical `redact()` function:
+// bare Bearer tokens, 12-15 char high-entropy assignments, CLI flag secrets
+// (`--token VALUE`), and passwords inside URLs (`scheme://user:PASSWORD@host`).
+const BEARER_TOKEN = /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g;
+const SHORT_NAMED_SECRET = secretAssignmentPattern(12, 15);
+// A CLI flag with a space: `--token VALUE`. A `$VAR` or `${VAR}` is a
+// reference, not a secret, so it stays readable.
 const FLAG_SECRET = /(--?(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd)\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\s@/]+(?=@)/gi;
 
+// Built once: redact(text, { extraPatterns }) would compile a fresh
+// redactor per call. Default canonical rules on purpose (not
+// redactionSettings): traces were already masked at write time, and
+// text posted to a public PR comment should stay masked even with
+// RAYTACE_REDACT=off locally.
+const reportRedactor = createRedactor({ extraPatterns: [BEARER_TOKEN] });
+
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
-  let count = 0;
-  let out = String(text ?? '');
-  for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
-  out = out.replace(NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  const first = reportRedactor.redact(String(text ?? ''));
+  let count = first.count;
+  let out = count > 0 ? first.text.replace(/\[REDACTED:[a-z0-9_]+\]/g, '[REDACTED]') : first.text;
+  out = out.replace(SHORT_NAMED_SECRET, (match, name, value) => {
+    if (!looksLikeSecretValue(value, { minLength: 12 })) return match;
+    count += 1;
+    return `${name}[REDACTED]`;
+  });
   out = out.replace(FLAG_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   return { text: out, count };

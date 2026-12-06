@@ -53,11 +53,12 @@ export const DEFAULT_RULES = [
   { type: 'github_token', pattern: /\bgh[pousr]_[A-Za-z0-9]{36,255}\b/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
+  { type: 'openrouter_key', pattern: /\bsk-or-[A-Za-z0-9_-]{16,}/g },
   // Real keys always mix in digits; requiring one keeps kebab-case slugs
   // that happen to start with `sk-` readable.
   { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
-  { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{24,}\b/g },
+  { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{16,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
   { type: 'slack_webhook', pattern: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
@@ -67,6 +68,10 @@ export const DEFAULT_RULES = [
     group: 2,
   },
   { type: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
+  { type: 'google_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}/g },
+  { type: 'gitlab_token', pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
+  { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
   {
     type: 'authorization',
     pattern: /(\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
@@ -79,10 +84,22 @@ export const DEFAULT_RULES = [
 // around them: `NAME=value`, `name: value`, `"name": "value"`, including
 // JSON-escaped quotes when values live inside serialized payloads.
 const SECRET_WORDS = '(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pwd|credentials?|auth[_-]?key)';
-const ASSIGNMENT = new RegExp(
-  `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*(?:\\\\*["'])?\\s*(?::|=|:=|=>)\\s*(?:\\\\*["'])?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]{8,})`,
-  'gi',
-);
+function assignmentPattern(length) {
+  return new RegExp(
+    `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*(?:\\\\*["'])?\\s*(?::|=|:=|=>)\\s*(?:\\\\*["'])?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]${length})`,
+    'gi',
+  );
+}
+
+const ASSIGNMENT = assignmentPattern('{8,}');
+
+/**
+ * The canonical assignment pattern with a custom value-length window, so
+ * callers overlaying a shorter check do not copy the pattern.
+ */
+export function secretAssignmentPattern(minLength = 8, maxLength = null) {
+  return assignmentPattern(maxLength == null ? `{${minLength},}` : `{${minLength},${maxLength}}`);
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
