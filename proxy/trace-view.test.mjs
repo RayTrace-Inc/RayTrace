@@ -119,3 +119,36 @@ test('selected-run detail keeps full prompt/settings and signals the 2000-exchan
  assert.equal(trace.captureComplete,false);assert.equal(trace.requests.length,2000);assert.equal(trace.promptRaw,'full prompt');
  assert.equal(trace.comparisonRequests[0].instructions,'system');assert.equal(trace.comparisonRequests[0].tools[0].name,'tool');
 });
+
+test('readTraces awaits async db.toolCallContexts without crashing on Promise', async () => {
+  const db = {
+    turnExchanges: async () => [{
+      span_id: 'ex_async_1',
+      trace_id: 'turn_async_1',
+      session_id: 'host',
+      provider: 'test',
+      timestamp: '2026-12-06T00:00:00.000Z',
+      promptTitle: 'check',
+      request: { payload: { input: [] } },
+      response: { payload: { output: [{ type: 'function_call', call_id: 'toolu_1', name: 'Bash', arguments: '{"command":"ls"}' }] } },
+    }],
+    exchangeRows: async () => [],
+    divergence: async () => [{
+      span_id: 'ex_async_1',
+      output_index: 0,
+      call_id: 'toolu_1',
+      outcome: 'executed',
+      pid: 11,
+      kernel_confirmed: 1,
+      status: 'completed',
+    }],
+    descendants: async () => [],
+    snapshotsForCalls: async () => new Map(),
+    toolCallContexts: async () => new Map([['toolu_1', { call_id: 'toolu_1', cwd: '/workspace' }]]),
+  };
+
+  const traces = await readTraces(db, { turnId: 'turn_async_1', includeHistory: true, evidence: true });
+  assert.equal(traces.length, 1);
+  assert.equal(traces[0].callVerifications.length, 1);
+  assert.equal(traces[0].callVerifications[0].call_id, 'toolu_1');
+});
