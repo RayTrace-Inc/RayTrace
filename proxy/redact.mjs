@@ -90,6 +90,17 @@ const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
 const PATHLIKE = /^(?:\.{0,2}\/|~\/|[A-Za-z]:\\|https?:\/\/)/;
 const PLACEHOLDER = /^(?:x+|\*+|\.+|-+|your[_-]|my[_-]|example|placeholder|changeme|redacted|dummy|test|null|none|undefined|true|false)/i;
 
+// A .env key that names a credential, even when the value has no known
+// shape: `API_KEY`, `GITHUB_TOKEN`, `DATABASE_URL`, `SENTRY_DSN`, ...
+const SECRET_KEY = /(?:^|[_.-])(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pwd|credentials?|auth[_-]?key|dsn|(?:encryption|signing|master)[_-]?key|(?:database|db|postgres(?:ql)?|mysql|mongo(?:db)?|redis|amqp|rabbitmq|broker|smtp|mail|sentry|ldap)[_-]?(?:url|uri|string|connection))(?:$|[_.-])/i;
+// A URL that carries its own user name and password.
+const URL_CREDENTIALS = /^[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i;
+
+/** Values that look generated (not a word, host or setting) even when the
+ * key does not say "secret": a digit plus the usual mixed shape. */
+const looksGenerated = (value, minLength) => /\d/.test(value)
+  && looksLikeSecretValue(value, { minLength: Math.max(12, minLength) });
+
 /** Shannon entropy in bits per character. */
 export function shannonEntropy(value) {
   const text = String(value ?? '');
@@ -123,9 +134,14 @@ export function looksLikeSecretValue(value, { minLength = 16, minEntropy = 3.5 }
 }
 
 /**
- * Values worth masking from a .env file's text. Short values, booleans,
- * numbers and references are left out: matching them exactly everywhere
- * would redact ordinary words ("true", "3000", "production").
+ * Values worth masking from a .env file's text.
+ *
+ * A value is masked when its key names a credential (`API_KEY`, `*_TOKEN`,
+ * `DATABASE_URL`), when it is a URL carrying a user name and password
+ * (`postgres://user:pass@host`), or when it looks generated. Ordinary
+ * settings (`NODE_ENV=production`, `TZ=America/New_York`,
+ * `SMTP_HOST=smtp.example.com`) are left out: matching them exactly would
+ * hide ordinary words everywhere in a trace.
  */
 export function envSecretValues(content, { minLength = 8 } = {}) {
   const values = new Set();
@@ -140,7 +156,10 @@ export function envSecretValues(content, { minLength = 8 } = {}) {
     else value = value.replace(/\s+#.*$/, '');
     if (value.length < minLength) continue;
     if (/^(?:true|false|yes|no|on|off|null|none)$/i.test(value) || /^-?\d+(?:\.\d+)?$/.test(value)) continue;
-    if (REFERENCE.test(value) || PATHLIKE.test(value)) continue;
+    if (REFERENCE.test(value)) continue;
+    const secretKey = SECRET_KEY.test(match[1]);
+    const credentialUrl = URL_CREDENTIALS.test(value);
+    if (!secretKey && !credentialUrl && (PATHLIKE.test(value) || !looksGenerated(value, minLength))) continue;
     values.add(value);
   }
   return [...values];
