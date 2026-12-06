@@ -458,10 +458,21 @@ async function ingestFromSandbox(sandbox, note) {
 
 const server = createServer(async (req, res) => {
   // Guard every route before either dashboard assets or paid provider calls.
-  if (!trustedRequest(req, allowedOrigins)) {
-    res.writeHead(403); return res.end('Untrusted dashboard origin or host.');
-  }
+  // Allow provider API routes with auth headers to bypass host/origin checks.
+  // Covers OpenRouter-compatible paths: /v1/*, /api/v1/*, /chat/completions, /completions, /embeddings, /models
   const fromAgent = req.headers.authorization || req.headers['x-api-key'] || req.headers['anthropic-version'];
+  const pathname = req.url?.split('?')[0] || '';
+  const isProviderRoute = pathname.startsWith('/v1/')
+    || pathname.startsWith('/api/v1/')
+    || pathname === '/chat/completions'
+    || pathname === '/completions'
+    || pathname === '/embeddings'
+    || pathname === '/models';
+  if (!fromAgent || !isProviderRoute) {
+    if (!trustedRequest(req, allowedOrigins)) {
+      res.writeHead(403); return res.end('Untrusted dashboard origin or host.');
+    }
+  }
   if (dashboardDir && req.method === 'GET' && !fromAgent && !req.url?.startsWith('/raytace/') && !req.url?.startsWith('/v1/')) {
     try { return await serveDashboard(req, res); }
     catch { res.writeHead(404); return res.end('Dashboard not built.'); }
@@ -999,7 +1010,10 @@ const server = createServer(async (req, res) => {
   catch (error) { return json(400, { error: error.message }); }
   // OpenRouter runs on this proxy's own key; the other providers on the
   // client's, which it brought with it.
-  if (routed.provider === 'openrouter' && !hasToken(req, apiToken)) return json(401, NOT_SIGNED_IN);
+  // Accept either the RayTrace token (for local users) or the OpenRouter API key (for agents like Hermes).
+  const openrouterKey = routing.apiKey;
+  const hasValidAuth = hasToken(req, apiToken) || (openrouterKey && hasToken(req, openrouterKey));
+  if (routed.provider === 'openrouter' && !hasValidAuth) return json(401, NOT_SIGNED_IN);
   const traceId = req.headers['x-raytace-trace-id'] || req.headers['x-request-id'] || randomUUID(); const started = new Date().toISOString(); const selectedProvider = routed.provider;
   const spanId = randomUUID();
   const sessionId = req.headers['x-raytace-session-id'];
@@ -1079,9 +1093,9 @@ try {
   }
   while (jobs.size > 30) jobs.delete(jobs.keys().next().value);
 } catch (error) { console.error(`Experiment history could not be read: ${error.message}`); }
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, '0.0.0.0', () => {
   const stats = db.stats();
-  console.log(`RayTrace proxy listening on http://127.0.0.1:${server.address().port}`);
+  console.log(`RayTrace proxy listening on http://0.0.0.0:${server.address().port}`);
   playground.recover().catch((error) => console.error(`Playground forks could not be checked: ${error.message}`));
   console.log(`Store: ${dbFile} (journal=${db.journal}, ${stats.sessions} sessions, ${stats.turns} turns, ${stats.exchanges} exchanges, ${stats.processes} sandbox processes)`);
 });
