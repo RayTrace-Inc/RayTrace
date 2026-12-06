@@ -37,6 +37,34 @@ test('the comment is marked, puts failures first and keeps pipes inside the cell
   assert.doesNotMatch(body, /Open this run/);
 });
 
+test('commands and paths reach GitHub as written: Markdown inside a cell is not applied', () => {
+  // GitHub still reads Markdown inside an HTML <code> tag, so these used to
+  // show as bold, italic, a second code span, strike-through or a link.
+  const commands = ['python -c "print(2*3*4)"', 'grep -r __init__ src/__pycache__', 'echo `date` > out.txt', 'ls *_test_*.py',
+    'echo [docs](https://example.test/login)', 'echo a\\*b ~~x~~'];
+  const body = formatReport(trace({ callVerifications: [
+    ...commands.map((proposed) => ({ kind: 'command', name: 'Bash', proposed, verified: true, exit_code: 0 })),
+    { kind: 'file', name: 'Edit', proposed: 'pkg/__init__.py', verified: true, snapshot: { changes: [{ path: 'pkg/__init__.py', status: 'M', added: 1, removed: 0 }] } },
+  ] }));
+  const cells = [...body.matchAll(/<code>([^]*?)<\/code>/g)].map((match) => match[1]);
+  assert.equal(cells.length, commands.length + 1);
+  for (const cell of cells) {
+    assert.doesNotMatch(cell, /[`*_~\\|<>]|\]\(/, cell);   // nothing left for Markdown to act on
+  }
+  // Decoding the entities gives back exactly what was recorded.
+  const decode = (text) => text.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  assert.deepEqual(cells.map(decode).sort(), [...commands, 'pkg/__init__.py'].sort());
+  assert.match(body, /pkg\/&#95;&#95;init&#95;&#95;\.py<\/code> M \+1 −0/);
+});
+
+test('an underscore inside a word stays as it is, so the raw comment stays readable', () => {
+  const body = formatReport(trace({ callVerifications: [
+    { kind: 'command', name: 'Bash', proposed: 'cat ~/.ssh/id_rsa my_file.py', verified: true, exit_code: 0 },
+  ] }));
+  assert.match(body, /<code>cat &#126;\/\.ssh\/id_rsa my_file\.py<\/code>/);
+});
+
 test('secrets in command text are hidden and counted', () => {
   const key = 'sk-ant-' + 'x'.repeat(40);
   const body = formatReport(trace({ callVerifications: [

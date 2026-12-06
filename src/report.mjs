@@ -64,8 +64,24 @@ const oneLine = (text, max) => {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
-// Inside a table cell: no pipes or backticks can end the cell or the code.
-const cell = (text) => `<code>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '&#124;')}</code>`;
+// Text inside an HTML <code> tag is still read as Markdown on GitHub, so
+// `__init__.py` turned bold, `2*3*4` italic, a backtick opened a second code
+// span and `[text](url)` became a link. Characters that could do that become
+// entities. An `_` between two letters or digits (`id_rsa`, `my_file.py`)
+// never starts emphasis, so it stays as it is and the raw comment stays
+// readable. A `](` is enough to stop a link, so `[REDACTED]` stays too. Pipes
+// are escaped so they can't end a table cell. Callers redact before this, so
+// the escaping can't hide a secret from the patterns.
+const ENTITY = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '|': '&#124;', '`': '&#96;', '\\': '&#92;', '*': '&#42;', '_': '&#95;', '~': '&#126;' };
+const WORD = /[\p{L}\p{N}]/u;
+const cell = (text) => {
+  const escaped = text.replace(/[&<>|`\\*_~]|\]\(/g, (match, offset) => {
+    if (match === '](') return ']&#40;';
+    if (match === '_' && WORD.test(text[offset - 1] ?? '') && WORD.test(text[offset + 1] ?? '')) return match;
+    return ENTITY[match];
+  });
+  return `<code>${escaped}</code>`;
+};
 
 function outcome(call) {
   if (typeof call.exit_code === 'number') return { label: call.exit_code === 0 ? '✅ 0' : `❌ ${call.exit_code}`, failed: call.exit_code !== 0 };
