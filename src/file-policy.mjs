@@ -1017,7 +1017,7 @@ export function evaluateCallFileViolations({
   return violations;
 }
 
-/** A JSON-safe policy document, for a future sandbox/hook handoff. */
+/** A JSON-safe policy document, for a sandbox/hook handoff. */
 export function serializeFilePolicy(policy) {
   const active = policy || defaultPolicy();
   return {
@@ -1031,6 +1031,74 @@ export function serializeFilePolicy(policy) {
       ...(rule.operations ? { operations: rule.operations } : {}),
       ...(rule.reason ? { reason: rule.reason } : {}),
     })),
+  };
+}
+
+export const MAX_RESTRICTED_GUARDRAILS = 20_000;
+export const MAX_WATCHED_GUARDRAILS = 2_000;
+
+function workspaceAction(policy, baseContext, operation) {
+  const context = { ...baseContext, operation };
+  const userRule = firstRule(policy.rules, context);
+  if (userRule) return userRule.action;
+  if (policy.useDefaults !== false) {
+    const builtIn = firstRule(policy.defaults ?? DEFAULT_RULES, context);
+    if (builtIn) return builtIn.action;
+  }
+  return policy.defaultAction ?? DEFAULT_ACTION;
+}
+
+/**
+ * Translates a file policy and a project's packed workspace files into local
+ * sandbox guardrails:
+ * - `restricted`: files where write or delete is denied (locked immutable on host).
+ * - `watched`: remaining files where read/execute/access is denied or any op warns.
+ * - `file_policy`: serialized policy document for in-sandbox hook enforcement.
+ */
+export function deriveSandboxGuardrails(policy, files = [], {
+  workspaceRoot = process.cwd(),
+  homeDir = null,
+} = {}) {
+  const active = policy || defaultPolicy();
+  const rawHome = homeDir || process.env.HOME || homedir();
+  const home = rawHome ? canonicalizePath(rawHome, { cwd: workspaceRoot, workspaceRoot, homeDir: rawHome }) : rawHome;
+  const workspace = canonicalizePath(workspaceRoot, { cwd: workspaceRoot, workspaceRoot, homeDir: home });
+  const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+  const restricted = [];
+  const watched = [];
+  const seen = new Set();
+  let truncatedRestricted = 0;
+  let truncatedWatched = 0;
+
+  for (const raw of files ?? []) {
+    const clean = posix.normalize(toPosix(String(raw ?? '').trim())).replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!clean || clean === '.' || clean === '..' || clean.startsWith('../') || isAbsolute(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    const base = { target: join(workspace, clean), relPath: clean, insideWorkspace: true, homeDir: home, caseInsensitive };
+    const writeAction = workspaceAction(active, base, 'write');
+    const deleteAction = workspaceAction(active, base, 'delete');
+    if (writeAction === 'deny' || deleteAction === 'deny') {
+      if (restricted.length < MAX_RESTRICTED_GUARDRAILS) restricted.push(clean);
+      else truncatedRestricted += 1;
+      continue;
+    }
+    const readAction = workspaceAction(active, base, 'read');
+    const execAction = workspaceAction(active, base, 'execute');
+    const accessAction = workspaceAction(active, base, 'access');
+    const flagged = readAction === 'deny' || execAction === 'deny' || accessAction === 'deny'
+      || [readAction, writeAction, deleteAction, execAction, accessAction].includes('warn');
+    if (flagged) {
+      if (watched.length < MAX_WATCHED_GUARDRAILS) watched.push(clean);
+      else truncatedWatched += 1;
+    }
+  }
+  restricted.sort();
+  watched.sort();
+  return {
+    restricted,
+    watched,
+    file_policy: serializeFilePolicy(active),
+    truncated: { restricted: truncatedRestricted, watched: truncatedWatched },
   };
 }
 
