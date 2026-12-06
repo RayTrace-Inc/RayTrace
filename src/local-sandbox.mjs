@@ -22,6 +22,7 @@ import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
+import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 
 const say = (line = '') => console.log(line);
 const VM = 'raytrace';
@@ -319,6 +320,41 @@ export async function preflight(flags, { confirm, interactive }) {
 export const missingLocalSandboxMessage = (ref) => `No local sandbox named "${ref}". List them with: raytrace sandbox list --local`;
 export const ambiguousLocalSandboxMessage = () => 'More than one local sandbox. Name one with: raytrace sandbox list --local';
 
+/**
+ * Applies the project's `.raytrace/files.yaml` to a sandbox: the hook refuses
+ * the denied paths (reads included), the host locks the project files among
+ * them, and the next start keeps the lock. A policy that cannot be read is
+ * reported, never silently ignored.
+ */
+async function applyFilePolicy(id, root, files) {
+  if (!root) return null;
+  let prepared;
+  try {
+    prepared = filePolicyForProject({ projectRoot: root, files, homeDir: SANDBOX_HOME });
+  } catch (error) {
+    say(`File policy not applied: ${error.message}`);
+    return null;
+  }
+  const readJson = (text) => {
+    try { return JSON.parse(String(text ?? '').trim().split('\n').at(-1) || '{}'); } catch { return {}; }
+  };
+  const current = readJson(projects(['guardrails', id]).stdout);
+  // `restricted` is the owner's list. Policy locks travel as `lockFiles`, so
+  // removing a directory deny rule unlocks what it expanded to without ever
+  // leaving those files on the owner's list.
+  const restrictedNow = (current.restricted ?? []).filter((path) => typeof path === 'string');
+  const applied = projects(['set-guardrails', id], {
+    input: JSON.stringify({ ...prepared.guardrails, restricted: restrictedNow }),
+  });
+  const result = readJson(applied.stdout);
+  if (prepared.plan.denied.length || prepared.plan.deniedOperations.length) {
+    const locked = result.read_only?.length ?? 0;
+    say(`File policy: ${prepared.plan.denied.length + prepared.plan.deniedOperations.length} path(s) refused`
+      + `${locked ? `, ${locked} locked read-only` : ''}${prepared.plan.outsideDenied ? ', outside the project denied' : ''}.`);
+  }
+  return prepared;
+}
+
 /** A local sandbox's id, from its id or name; with neither, the only one there is. */
 function pickId(ref) {
   const boxes = registry();
@@ -341,7 +377,7 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, allFiles = files, skipped, total, archive }) {
   await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
@@ -350,6 +386,10 @@ export async function create(name, { root, files, skipped, total, archive }) {
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
   save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  // Before the sandbox starts: that is when the host can make denied project
+  // files immutable. `allFiles` includes files the pack left out, so a
+  // glob-denied file still reaches the hook and the lock.
+  await applyFilePolicy(id, root, allFiles);
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
@@ -466,12 +506,24 @@ function startWithHook(id) {
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
 }
 
+/** The project's tracked files, for re-applying its policy on start. */
+function projectFileList(root) {
+  if (!root) return [];
+  const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { maxBuffer: 256 * 1024 * 1024 });
+  if (listed.status !== 0) return [];
+  return [...new Set(listed.stdout.toString().split('\0').filter(Boolean))].sort();
+}
+
 export async function start(id) {
   id = pickId(id);
   await ensureVm();
+  const box = registry()[id];
+  // While it is still stopped: this is when a denied project file can be
+  // made immutable. The core also applies the stored locks before it starts.
+  await applyFilePolicy(id, box.root, projectFileList(box.root));
   startWithHook(id);
   await ensureBridge();
-  say(`${registry()[id].name} running`);
+  say(`${box.name} running`);
 }
 
 /**

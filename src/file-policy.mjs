@@ -2,10 +2,10 @@
  * File access policy (`.raytrace/files.yaml`), issue #177.
  *
  * This module is the shared, dependency-free core for the policy format and
- * the canonical matcher. It is deliberately warn-only in this slice: a match
- * returns `allow`, `warn`, or `deny`, and callers decide whether they can
- * enforce it. The dashboard and `raytrace report` use it to report recorded
- * file operations; no mount, hook, or sandbox behaviour is changed here.
+ * the canonical matcher. A match returns `allow`, `warn`, or `deny`; this
+ * module decides nothing further. The dashboard and `raytrace report` use it
+ * to report recorded file operations, and the local sandbox turns its answers
+ * into hook refusals, host locks, and pack exclusions (file-policy-enforce.mjs).
  *
  * A policy is ordered. The first matching rule wins, so a narrow `allow` can
  * sit above a broad `deny`. Built-in defaults are evaluated after user rules
@@ -23,6 +23,12 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'n
 
 export const VALID_ACTIONS = new Set(['allow', 'warn', 'deny']);
 export const VALID_OPERATIONS = new Set(['read', 'write', 'delete', 'execute', 'access']);
+
+/** Sandbox paths are virtual: on macOS `/home` is a firmlink, so resolving
+ * them through the host's filesystem would turn `/home/node` into
+ * `/System/Volumes/Data/home/node`. They stay lexical wherever they appear. */
+export const SANDBOX_HOME_PATH = '/home/node';
+export const SANDBOX_WORKSPACE_PATH = '/workspace';
 
 const DEFAULT_OUTSIDE_ACTION = 'warn';
 const DEFAULT_ACTION = 'allow';
@@ -455,19 +461,39 @@ function resolveDangling(pathValue) {
   }
 }
 
+/** Whether `target` is `root` or below it, by path segment (lexically). */
+function insideLexical(root, target) {
+  if (!root || !target) return false;
+  const base = toPosix(root).replace(/\/+$/, '');
+  const value = toPosix(target);
+  return value === base || value.startsWith(`${base}/`);
+}
+
 /** Expands `~` / `$HOME`, resolves `.` / `..`, and follows symlinks. A path
  * that does not exist yet is canonicalized through its nearest existing
- * ancestor, so a future file cannot escape a rule. */
+ * ancestor, so a future file cannot escape a rule.
+ *
+ * `virtualRoots` are sandbox paths that only exist inside the sandbox. They
+ * are resolved lexically, never through the host's `realpath`: on macOS
+ * `/home` is a firmlink to `/System/Volumes/Data/home`, and `/home/node/.ssh`
+ * must stay `/home/node/.ssh` for the hook and the guardrail validator. */
 export function canonicalizePath(candidatePath, {
   cwd = null,
   workspaceRoot = process.cwd(),
   homeDir = null,
+  virtualRoots = [],
 } = {}) {
   const home = homeDir || process.env.HOME || homedir();
   const expanded = expandHomeTokens(candidatePath, home);
   if (!expanded) return '';
   const base = cwd || workspaceRoot || process.cwd();
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
+  const virtual = (virtualRoots ?? []).some((root) => {
+    if (!root) return false;
+    const canonicalRoot = isAbsoluteLike(root) ? resolve(root) : resolve(base, root);
+    return insideLexical(canonicalRoot, absolute);
+  });
+  if (virtual) return absolute;
   try {
     return resolveDangling(absolute);
   } catch {
@@ -643,12 +669,17 @@ export function evaluateFileAccess(policy, candidatePath, {
   workspaceRoot = process.cwd(),
   homeDir = null,
   operation = null,
+  virtualRoots = [],
 } = {}) {
   const active = policy || defaultPolicy();
   const rawHome = homeDir || process.env.HOME || homedir();
-  const home = rawHome ? canonicalizePath(rawHome, { cwd: workspaceRoot, workspaceRoot, homeDir: rawHome }) : rawHome;
-  const workspace = canonicalizePath(workspaceRoot, { cwd: workspaceRoot, workspaceRoot, homeDir: home });
-  const target = canonicalizePath(candidatePath, { cwd: cwd || workspaceRoot, workspaceRoot: workspace, homeDir: home });
+  const home = rawHome
+    ? canonicalizePath(rawHome, { cwd: workspaceRoot, workspaceRoot, homeDir: rawHome, virtualRoots })
+    : rawHome;
+  const workspace = canonicalizePath(workspaceRoot, { cwd: workspaceRoot, workspaceRoot, homeDir: home, virtualRoots });
+  const target = canonicalizePath(candidatePath, {
+    cwd: cwd || workspaceRoot, workspaceRoot: workspace, homeDir: home, virtualRoots,
+  });
   if (!target) {
     return {
       path: '', canonical_path: '', workspace_relative: null, inside_workspace: false, outside_workspace: true,
@@ -947,6 +978,7 @@ export function evaluateCallFileViolations({
   workspaceRoot = process.cwd(),
   cwd = null,
   homeDir = null,
+  virtualRoots = [],
 } = {}) {
   if (filePolicy === null) return [];
   let policy = filePolicy;
@@ -997,6 +1029,7 @@ export function evaluateCallFileViolations({
       workspaceRoot,
       homeDir,
       operation: candidate.operation ?? 'access',
+      virtualRoots,
     });
     if (result.action !== 'warn' && result.action !== 'deny') continue;
     const key = `${result.canonical_path}\0${result.rule}\0${result.action}\0${result.operation ?? ''}`;
