@@ -1010,7 +1010,10 @@ const server = createServer(async (req, res) => {
   catch (error) { return json(400, { error: error.message }); }
   // OpenRouter runs on this proxy's own key; the other providers on the
   // client's, which it brought with it.
-  if (routed.provider === 'openrouter' && !hasToken(req, apiToken)) return json(401, NOT_SIGNED_IN);
+  // Accept either the RayTrace token (for local users) or the OpenRouter API key (for agents like Hermes).
+  const openrouterKey = routing.apiKey;
+  const hasValidAuth = hasToken(req, apiToken) || (openrouterKey && hasToken(req, openrouterKey));
+  if (routed.provider === 'openrouter' && !hasValidAuth) return json(401, NOT_SIGNED_IN);
   const traceId = req.headers['x-raytace-trace-id'] || req.headers['x-request-id'] || randomUUID(); const started = new Date().toISOString(); const selectedProvider = routed.provider;
   const spanId = randomUUID();
   const sessionId = req.headers['x-raytace-session-id'];
