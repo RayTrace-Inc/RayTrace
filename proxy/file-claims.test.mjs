@@ -9,6 +9,39 @@ test('detects explicit completed claims and avoids negated, proposed and unsafe 
   }
 });
 
+test('recognizes summary phrasings, bullets and several paths in one claim', () => {
+  for (const text of [
+    "I've updated `src/app.js`.",
+    'I have updated `src/app.js`.',
+    'I also updated `src/app.js`.',
+    '- Updated `src/app.js` to fix the bug',
+    '* Edited `README.md`',
+    '**Updated** `src/app.js`',
+    '1. Changed `docs/readme.md` and `src/x.ts`.',
+    'We have just created `src/new.js` and `src/other.js`.',
+    'Updated `src/candy.js` and `src/b.js`.',
+    'Updated files: `src/a.js`, `src/b.js`.',
+    'I updated the following files: `src/a.js` and `src/b.js`.',
+    '- [x] Updated `src/app.js`',
+  ]) {
+    assert.ok(fileEditClaims(text).length > 0, text);
+  }
+  assert.deepEqual(fileEditClaims('I modified `src/a.js` and `src/b.js`.'), ['src/a.js', 'src/b.js']);
+  assert.deepEqual(fileEditClaims('I modified `src/a.js`, `src/b.js`, and `src/c.js`.'), ['src/a.js', 'src/b.js', 'src/c.js']);
+  assert.deepEqual(fileEditClaims('Created `src/new.js`.'), ['src/new.js']);
+});
+
+test('keeps rejecting negations, questions, conditionals and passive prose', () => {
+  for (const text of [
+    "I haven't updated `src/app.js`.",
+    'I would have updated `src/app.js`.',
+    'The file was updated in `src/app.js`.',
+    'No files were edited, including `src/app.js`.',
+    'Did I update `src/app.js`?',
+    'Updated `src/app.js`?',
+  ]) assert.deepEqual(fileEditClaims(text), [], text);
+});
+
 test('reports only unmatched paths when snapshots exist', () => {
   const text = 'Updated `src/a.js`. Updated `src/b.js`.';
   assert.deepEqual(checkFileClaims(text, []), []);
