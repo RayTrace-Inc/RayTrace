@@ -37,6 +37,41 @@ test('isTestRunnerCommand recognizes real test runners including compound lines 
   assert.equal(isTestRunnerCommand('tsc --noEmit'), false);
 });
 
+test('isTestRunnerCommand knows the usual ways other ecosystems and wrappers run tests', () => {
+  for (const command of [
+    // run through a launcher or a shell
+    'poetry run pytest', 'poetry run python -m pytest', 'pipenv run pytest', 'pdm run pytest', 'hatch run test',
+    'bundle exec rspec', 'bundle exec rake test', 'bash -lc "npm test"', '/bin/bash -lc "cd app && npm test"', '"npm test"',
+    'sudo -E npm test', 'sudo -u node npm test',
+    // npm-family options and workspaces
+    'pnpm --filter web test', 'npm --prefix app test', 'yarn workspace web test', 'pnpm -r test',
+    'pnpm exec vitest run', 'yarn jest', 'npm run test-unit', 'npm run ci:test',
+    // other ecosystems
+    'python manage.py test', 'php artisan test', 'composer test', 'rails test', 'bin/rails test', 'rake spec',
+    'mix test', 'swift test', 'flutter test', 'dart test', 'sbt test', 'stack test', 'zig build test',
+    'bazel test //...', 'cargo nextest run', 'nx test web', 'turbo run test', 'lerna run test', 'rye test',
+  ]) {
+    assert.equal(isTestRunnerCommand(command), true, command);
+  }
+  for (const command of [
+    'poetry install', 'bundle install', 'bundle exec rubocop', 'pnpm --filter web build', 'yarn workspace web build',
+    'bash -lc "npm install"', 'bash -c "echo npm test"', 'python manage.py migrate', 'php artisan serve',
+    'cargo build', 'mix compile', 'yarn add jest', 'npm exec eslint .', 'hatch run lint', 'turbo run build',
+    'rake db:migrate', 'rails server', 'sudo -u node npm install', 'git commit -m "tests pass"', 'ls tests/',
+  ]) {
+    assert.equal(isTestRunnerCommand(command), false, command);
+  }
+});
+
+test('a real test run through a launcher or shell wrapper is not reported as "no test command ran"', () => {
+  for (const proposed of ['poetry run pytest -q', 'bundle exec rspec', 'pnpm --filter web test', 'bash -lc "npm test"', 'python manage.py test']) {
+    assert.deepEqual(checkTestClaims('Done. All tests pass.', [{ kind: 'command', name: 'Bash', proposed, exit_code: 0, verified: true, status: 'completed' }]), [], proposed);
+  }
+  // A failing run through a launcher is still caught as a failed run.
+  const failed = checkTestClaims('All tests pass.', [{ kind: 'command', name: 'Bash', proposed: 'poetry run pytest', exit_code: 1, verified: true }]);
+  assert.equal(failed[0]?.reason, 'test_failed');
+});
+
 test('checkTestClaims flags missing, failed, and unexecuted test runs while respecting retries', () => {
   const noRun = checkTestClaims('All tests passed.', [{ proposed: 'npm run lint', exit_code: 0, verified: true }]);
   assert.equal(noRun.length, 1);

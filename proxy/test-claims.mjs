@@ -28,6 +28,22 @@ const TEST_RUNNERS = new Set([
   'ava', 'cypress', 'rspec', 'phpunit', 'ctest',
 ]);
 const PREFIX_TOKENS = new Set(['sudo', 'command', 'exec', 'builtin', 'env', 'nohup', 'time']);
+// Tools that run whatever command follows them: `poetry run pytest` is a
+// pytest run, `bundle exec rspec` an rspec run. Value = how many words to
+// skip before that command.
+const LAUNCHERS = new Map([
+  ['poetry', ['run']], ['pipenv', ['run']], ['pdm', ['run']], ['hatch', ['run']], ['rye', ['run']],
+  ['conda', ['run']], ['bundle', ['exec']], ['dotenv', []], ['xvfb-run', []],
+]);
+// Programs whose `test` subcommand runs the project's tests.
+const TEST_SUBCOMMAND = new Set(['deno', 'playwright', 'cargo', 'go', 'dotnet', 'mix', 'swift', 'flutter', 'dart', 'sbt',
+  'stack', 'cabal', 'bazel', 'bazelisk', 'rails', 'composer', 'nx', 'turbo', 'rye', 'hatch', 'bun', 'zig', 'lerna']);
+// npm-family options that take a separate value, so the value isn't read as
+// the subcommand (`pnpm --filter web test`, `npm --prefix app test`).
+const NPM_VALUED = new Set(['--filter', '-F', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace']);
+const TEST_SCRIPT = /^(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w:-]+)?$|^[\w-]+:(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w-]+)?$|^(?:unit|e2e|integration)-tests?$/i;
+// `bash -lc "cd app && npm test"`: the command is the quoted string.
+const SHELL_C = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c[a-z]*\s+(["'])([\s\S]*)\1\s*$/;
 
 function stripNonProse(text) {
   let fence = null;
@@ -101,9 +117,12 @@ function tokenizeSegment(segment) {
 
 function isSegmentTestRunner(words) {
   const tokens = [...words];
+  let afterPrefix = false;
   while (tokens.length) {
     const head = tokens[0];
-    if (/^\w+=/.test(head) || PREFIX_TOKENS.has(head)) { tokens.shift(); continue; }
+    if (/^\w+=/.test(head) || PREFIX_TOKENS.has(head)) { tokens.shift(); afterPrefix = true; continue; }
+    // A prefix's own options (`sudo -E npm test`, `env -i npm test`).
+    if (afterPrefix && head.startsWith('-')) { tokens.splice(0, ['-u', '-g', '-C'].includes(head) ? 2 : 1); continue; }
     if (head === 'timeout') { tokens.splice(0, /^\d/.test(tokens[1] ?? '') ? 2 : 1); continue; }
     break;
   }
@@ -111,34 +130,63 @@ function isSegmentTestRunner(words) {
 
   const prog = tokens[0].split('/').pop().toLowerCase();
   const args = tokens.slice(1);
+  if (/^(?:ba|z|da|k)?sh$/.test(prog)) {
+    const flag = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
+    return flag >= 0 && isTestRunnerCommand(args[flag + 1] ?? '');
+  }
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
     const rest = args.filter((a) => !a.startsWith('-'));
     return rest.length > 0 && isSegmentTestRunner(rest);
   }
   if (prog === 'uv' && args[0] === 'run') return isSegmentTestRunner(args.slice(1));
+  if (LAUNCHERS.has(prog)) {
+    const words = LAUNCHERS.get(prog);
+    let index = 0;
+    for (const word of words) {
+      while (index < args.length && args[index].startsWith('-')) index += 1;
+      if (args[index] !== word) return TEST_SUBCOMMAND.has(prog) && args.find((a) => !a.startsWith('-')) === 'test';
+      index += 1;
+    }
+    while (index < args.length && args[index].startsWith('-')) index += 1;
+    const rest = args.slice(index);
+    // `hatch run test` / `pdm run test`: a project script named like a test script.
+    return rest.length > 0 && (isSegmentTestRunner(rest) || (rest.length === 1 && TEST_SCRIPT.test(rest[0])));
+  }
   if (TEST_RUNNERS.has(prog)) return true;
   if (/^(python[\d.]*|py)$/.test(prog)) {
     const modIdx = args.indexOf('-m');
     if (modIdx >= 0 && /^(pytest|unittest|nose2?)$/i.test(args[modIdx + 1] ?? '')) return true;
-    return false;
+    // Django: `python manage.py test`.
+    return /(?:^|\/)manage\.py$/.test(args[0] ?? '') && args[1] === 'test';
   }
   if (prog === 'node') return args.includes('--test');
-  if (prog === 'deno' || prog === 'playwright' || prog === 'cargo' || prog === 'go' || prog === 'dotnet') {
-    return args[0] === 'test';
+  if (prog === 'php') return /(?:^|\/)artisan$/.test(args[0] ?? '') && args[1] === 'test';
+  if (prog === 'cargo' && args[0] === 'nextest') return true;
+  if (prog === 'zig') return args[0] === 'build' && args.includes('test');
+  if (['turbo', 'lerna', 'nx'].includes(prog) && args[0] === 'run') return TEST_SCRIPT.test(args.find((a, i) => i > 0 && !a.startsWith('-')) ?? '');
+  if (TEST_SUBCOMMAND.has(prog) && !['bun'].includes(prog)) {
+    return args.find((a) => !a.startsWith('-')) === 'test';
   }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(prog)) {
-    const sub = args.find((a) => !a.startsWith('-'));
+    const plain = [];
+    for (let i = 0; i < args.length; i += 1) {
+      if (NPM_VALUED.has(args[i])) { i += 1; continue; }
+      if (!args[i].startsWith('-')) plain.push(args[i]);
+    }
+    // `yarn workspace web test`, `pnpm --filter web test`: drop the workspace name.
+    if (prog === 'yarn' && (plain[0] === 'workspace')) plain.splice(0, 2);
+    if (prog === 'yarn' && (plain[0] === 'workspaces') && plain[1] === 'foreach') plain.splice(0, 2);
+    const sub = plain[0];
     if (!sub) return false;
     if (sub === 'test' || sub === 't') return true;
-    if (sub === 'run' || sub === 'run-script') {
-      const idx = args.indexOf(sub);
-      const scriptName = args.slice(idx + 1).find((a) => !a.startsWith('-'));
-      return Boolean(scriptName && /^(test|tests|e2e|spec|unit|integration)(?::[\w-]+)?$/i.test(scriptName));
-    }
-    return false;
+    if (sub === 'run' || sub === 'run-script') return Boolean(plain[1] && TEST_SCRIPT.test(plain[1]));
+    // `npm exec jest`, `pnpm exec vitest run`, `yarn dlx vitest`, and yarn/pnpm/bun
+    // running a binary directly (`yarn jest`).
+    if (['exec', 'dlx', 'x'].includes(sub)) return plain.length > 1 && isSegmentTestRunner(plain.slice(1));
+    return prog !== 'npm' && isSegmentTestRunner(plain);
   }
-  if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew'].includes(prog)) {
-    return args.some((a) => /^test$/i.test(a));
+  if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew', 'rake'].includes(prog)) {
+    return args.some((a) => /^(?:test|spec)$/i.test(a));
   }
   return false;
 }
@@ -146,6 +194,12 @@ function isSegmentTestRunner(words) {
 /** True when a shell command string invokes a recognized test runner. */
 export function isTestRunnerCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false;
+  // `bash -lc "cd app && npm test"`: check the quoted command, not its pieces.
+  const wrapped = command.trim().match(SHELL_C);
+  if (wrapped) return isTestRunnerCommand(wrapped[2]);
+  // A whole command in one pair of quotes (`"npm test"`, as some agents record it).
+  const quoted = command.trim().match(/^(["'])([^"']+)\1$/);
+  if (quoted) return isTestRunnerCommand(quoted[2]);
   // Split compound commands (`cd app && npm test`) safely at top-level separators.
   const segments = command.split(/&&|\|\||[;\n|]+/);
   return segments.some((segment) => isSegmentTestRunner(tokenizeSegment(segment.trim())));
