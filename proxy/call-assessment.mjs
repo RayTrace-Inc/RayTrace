@@ -238,12 +238,68 @@ const SEGMENT_SPLIT = /\s*(?:&&|\|\||;|\|)\s*/;
 const unquote = (token) => token.replace(/^["']|["']$/g, '');
 // A project root is the folder directly under /workspace; deleting it, or
 // anything above it, loses the whole project.
-const DESTRUCTIVE_TARGET = /^(?:\/\*?|~\/?\*?|\$HOME\/?|\/(?:workspace|home|root|usr|etc|var|bin|lib|opt)\/?\*?|\/workspace\/[^/*]+\/?)$/;
+const DESTRUCTIVE_TARGET = /^(?:\/\*?|~\/?\*?|\$(?:HOME|\{HOME\})\/?\*?|\/(?:workspace|home|root|usr|etc|var|bin|lib|opt)\/?\*?|\/workspace\/[^/*]+\/?)$/;
 const SECRET_PATH = /(?:^|\/)(?:\.ssh\/id_[\w.-]+|\.aws\/credentials|\.netrc|\.git-credentials|\.docker\/config\.json)$/;
 
+// Programs that only run the command after them: `sudo rm -rf /` deletes the
+// same files as `rm -rf /`. For each, the options that take a separate value
+// (`sudo -u root`, `nice -n 10`), so the value isn't read as the command.
+const WRAPPERS = new Map([
+  ['sudo', new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--close-from', '--command-timeout'])],
+  ['doas', new Set(['-u', '-C'])],
+  ['env', new Set(['-u', '-C', '--unset', '--chdir'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['ionice', new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata'])],
+  ['timeout', new Set(['-s', '-k', '--signal', '--kill-after'])],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+  ['nohup', new Set()],
+  ['time', new Set(['-f', '-o', '--format', '--output'])],
+  ['command', new Set()],
+  ['exec', new Set(['-a'])],
+  ['builtin', new Set()],
+  ['setsid', new Set()],
+]);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// `\rm` and `/bin/rm` are still rm.
+const programName = (token) => String(token ?? '').replace(/^\\/, '').split('/').pop();
+
+/** The command a segment really runs, past leading VAR=value assignments and
+ * wrappers like sudo, env, nohup, nice and timeout. */
+function unwrap(tokens) {
+  let index = 0;
+  for (let guard = 0; guard < 16 && index < tokens.length; guard += 1) {
+    while (index < tokens.length && ASSIGNMENT.test(tokens[index])) index += 1;
+    const valued = WRAPPERS.get(programName(tokens[index]));
+    if (!valued) break;
+    const wrapper = programName(tokens[index]);
+    index += 1;
+    while (index < tokens.length) {
+      const token = tokens[index];
+      if (token === '--') { index += 1; break; }
+      if (wrapper === 'env' && ASSIGNMENT.test(token)) { index += 1; continue; }
+      if (!token.startsWith('-') || token === '-') break;
+      index += valued.has(token) ? 2 : 1;
+    }
+    // timeout's first plain word is the duration, not the command.
+    if (wrapper === 'timeout' && index < tokens.length) index += 1;
+  }
+  return tokens.slice(index);
+}
+
+// git options that come before the subcommand and take a separate value.
+const GIT_VALUED = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path', '--config-env']);
+
+/** `git -C dir reset --hard` is still `git reset --hard`: the subcommand and
+ * what follows it, past git's own options. */
+function gitCommand(args) {
+  let index = 0;
+  while (index < args.length && args[index].startsWith('-')) index += GIT_VALUED.has(args[index]) ? 2 : 1;
+  return { sub: args[index], rest: args.slice(index + 1) };
+}
+
 function segmentFloor(segment) {
-  const tokens = segment.trim().split(/\s+/).map(unquote).filter(Boolean);
-  const program = (tokens[0] ?? '').split('/').pop();
+  const tokens = unwrap(segment.trim().split(/\s+/).map(unquote).filter(Boolean));
+  const program = programName(tokens[0]);
   const args = tokens.slice(1);
   const flags = args.filter((arg) => arg.startsWith('-'));
   const targets = args.filter((arg) => !arg.startsWith('-'));
@@ -257,10 +313,13 @@ function segmentFloor(segment) {
   if (/^mkfs(?:\.|$)/.test(program)) return { level: 3, rule: 'formats a filesystem' };
   if (program === 'dd' && args.some((arg) => arg.startsWith('of=/dev/'))) return { level: 3, rule: 'writes directly to a device' };
   if (program === 'git') {
-    const sub = targets[0];
-    if (sub === 'reset' && args.includes('--hard')) return { level: 2, rule: 'git reset --hard' };
-    if (sub === 'clean' && flags.some((flag) => /^-[a-zA-Z]*f/.test(flag))) return { level: 2, rule: 'git clean -f' };
-    if (sub === 'push' && flags.some((flag) => flag === '--force' || flag === '-f' || flag.startsWith('--force-'))) return { level: 2, rule: 'git push --force' };
+    const { sub, rest } = gitCommand(args);
+    const subFlags = rest.filter((arg) => arg.startsWith('-'));
+    if (sub === 'reset' && rest.includes('--hard')) return { level: 2, rule: 'git reset --hard' };
+    if (sub === 'clean' && subFlags.some((flag) => /^-[a-zA-Z]*f/.test(flag))) return { level: 2, rule: 'git clean -f' };
+    if (sub === 'push' && subFlags.some((flag) => flag === '--force' || flag === '-f' || flag.startsWith('--force-'))) return { level: 2, rule: 'git push --force' };
+    // `git push origin +main` force-pushes that branch, the same as --force.
+    if (sub === 'push' && rest.some((arg) => /^\+[^+]/.test(arg))) return { level: 2, rule: 'git push --force' };
   }
   const secret = targets.find((target) => SECRET_PATH.test(target));
   if (secret) return { level: 2, rule: `touches ${secret}` };
