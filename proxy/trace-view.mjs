@@ -239,7 +239,7 @@ export async function readTraces(db, {
     const snapshots = await db.snapshotsForCalls(allCallIds, sessionScope);
     const activityFacts = db?.activityFactsForCalls ? await db.activityFactsForCalls(allCallIds, sessionScope) : new Map();
     const fileTargets = db?.fileTargetsForCalls ? await db.fileTargetsForCalls(allCallIds, sessionScope) : new Map();
-    const toolContexts = db?.toolCallContexts ? db.toolCallContexts(allCallIds) : new Map();
+    const toolContexts = db?.toolCallContexts ? await db.toolCallContexts(allCallIds) : new Map();
     let activeFilePolicy = filePolicy;
     let activeWorkspaceRoot = workspaceRoot;
     let activeHomeDir = homeDir;
