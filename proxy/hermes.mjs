@@ -11,11 +11,11 @@ const port = process.env.RAYTACE_PORT || '8797';
  */
 const env = {
   ...process.env,
-  // Use RayTrace's token as the OpenRouter API key
-  OPENROUTER_API_KEY: readToken() ?? '',
   // Point OpenRouter to RayTrace's proxy
+  // User must set OPENROUTER_API_KEY in ~/.raytrace/config.env with a real OpenRouter API key
   OPENROUTER_BASE_URL: `http://127.0.0.1:${port}`,
-  // Use the default model from RayTrace's config
+  // Tell the proxy to use OpenRouter mode
+  RAYTACE_PROVIDER: 'openrouter',
 };
 
 const child = spawn('hermes', ['chat', '--provider', 'openrouter'], { stdio: 'inherit', env });

@@ -120,3 +120,13 @@ if __name__ == '__main__':
     front = write_bridge(direct)
     if front:
         rule('INPUT', '-i', 'br-raytace', '-d', GATEWAY, '-p', 'tcp', '--dport', str(front), '-j', 'ACCEPT')
+
+    # Allow sandboxes to reach the RayTrace proxy API (port 8797) and sandbox bridge (port 8799)
+    # on the gateway for agents like Hermes that use OpenRouter-compatible API.
+    # These must be in DOCKER-USER (processed before REJECT rules for private ranges).
+    rule('DOCKER-USER', '-i', 'br-raytace', '-d', GATEWAY, '-p', 'tcp', '--dport', '8797', '-j', 'ACCEPT')
+    rule('DOCKER-USER', '-i', 'br-raytace', '-d', GATEWAY, '-p', 'tcp', '--dport', '8799', '-j', 'ACCEPT')
+    # Also allow the Lima host IP (where the RayTrace proxy runs) for local development.
+    # The proxy runs on the host machine at LIMA_HOST (192.168.5.2).
+    rule('DOCKER-USER', '-i', 'br-raytace', '-d', LIMA_HOST, '-p', 'tcp', '--dport', '8797', '-j', 'ACCEPT')
+    rule('DOCKER-USER', '-i', 'br-raytace', '-d', LIMA_HOST, '-p', 'tcp', '--dport', '8799', '-j', 'ACCEPT')
