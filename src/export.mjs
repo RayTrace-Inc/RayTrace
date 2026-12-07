@@ -40,6 +40,14 @@ function safeCodeBlock(content, lang = '') {
   return `${fence}${lang}\n${text}\n${fence}`;
 }
 
+// The dashboard's "agent said vs. sandbox saw" verdict (migration 007).
+// 'agrees' and a missing verdict say nothing worth printing.
+function reportedDivergence(reportedCheck) {
+  if (reportedCheck === 'exit_code_differs') return 'the agent reported a different exit code than the sandbox observed';
+  if (reportedCheck === 'duration_differs') return 'the agent reported a different run time than the sandbox observed';
+  return null;
+}
+
 export function formatTraceJson(trace) {
   const exported = {
     version: VERSION,
@@ -171,10 +179,15 @@ export function formatTraceMarkdown(trace) {
     lines.push('## Observed Execution');
     lines.push('');
     for (const v of trace.callVerifications) {
+      // The dashboard warns when the agent's own report of the result
+      // disagrees with what the sandbox observed (migration 007); keep that
+      // warning in the export too, next to the observation it contradicts.
+      const divergence = reportedDivergence(v.reported_check);
       lines.push(`- **${escapeHtml(v.name || 'tool')}** (${inlineCode(v.call_id)}): ` +
         `status=\`${v.status || (v.verified ? 'verified' : 'unverified')}\`` +
         `${v.proposed ? ` · proposed: ${inlineCode(v.proposed)}` : ''}` +
-        `${v.error ? ` · error: ${inlineCode(v.error)}` : ''}`);
+        `${v.error ? ` · error: ${inlineCode(v.error)}` : ''}` +
+        `${divergence ? ` · **${divergence}**` : ''}`);
     }
     lines.push('');
   }
