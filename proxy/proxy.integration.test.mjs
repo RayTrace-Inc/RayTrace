@@ -11,7 +11,6 @@ import { join } from 'node:path';
 
 for (const mode of ['native', 'openrouter']) test(`${mode}: HTTP capture → async trials → persistence; streams/settings preserved and writes origin-gated`, { timeout: 20000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(),'raytace-trials-'));
-  t.after(() => rm(directory,{recursive:true,force:true}));
   const received = [];
   const upstream = createServer(async (req,res) => {
     let body = ''; for await (const part of req) body += part;
@@ -26,11 +25,23 @@ for (const mode of ['native', 'openrouter']) test(`${mode}: HTTP capture → asy
     res.end(gzipSync(`event: response.completed\ndata: ${JSON.stringify({type:'response.completed',response:result})}\n\n`));
   });
   upstream.listen(0,'127.0.0.1'); await once(upstream,'listening');
-  t.after(()=>{upstream.closeAllConnections();upstream.close();});
+  let activeChild = null;
+  let activeExited = null;
+  t.after(async () => {
+    try {
+      if (activeChild && activeChild.exitCode === null) activeChild.kill('SIGTERM');
+      if (activeExited) await activeExited;
+    } finally {
+      upstream.closeAllConnections();
+      upstream.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
   async function launch() {
     const child = spawn(process.execPath,['--disable-warning=ExperimentalWarning','proxy/raytace-proxy.mjs'],{env:{...process.env,RAYTACE_PORT:'0',RAYTACE_PROVIDER:mode,OPENROUTER_API_KEY:'router-secret',RAYTACE_OPENROUTER_MODEL:'coder',RAYTACE_OPENROUTER_UPSTREAM:`http://127.0.0.1:${upstream.address().port}/api`,RAYTACE_DATA_DIR:directory,RAYTACE_STORE:join(directory,'events.jsonl'),RAYTACE_OPENAI_UPSTREAM:`http://127.0.0.1:${upstream.address().port}`},stdio:['ignore','pipe','pipe']});
     const exited = once(child,'exit');
-    t.after(async()=>{ if(child.exitCode===null)child.kill('SIGTERM'); await exited; });
+    activeChild = child;
+    activeExited = exited;
     const url = await new Promise((resolve,reject)=>{
       child.stdout.on('data',(data)=>{const match=String(data).match(/http:\/\/127\.0\.0\.1:\d+/);if(match)resolve(match[0]);});
       child.stderr.on('data',(data)=>reject(new Error(String(data))));
@@ -47,8 +58,10 @@ for (const mode of ['native', 'openrouter']) test(`${mode}: HTTP capture → asy
     assert.equal((await fetch(`${first.url}${path}`,{headers:outsider})).status,401,path);
   }
   assert.equal((await fetch(`${first.url}/raytace/version`,{headers:outsider})).status,200);
-  assert.equal((await stat(join(directory,'api-token'))).mode & 0o777,0o600);
-  assert.equal((await stat(directory)).mode & 0o777,0o700);
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(join(directory,'api-token'))).mode & 0o777,0o600);
+    assert.equal((await stat(directory)).mode & 0o777,0o700);
+  }
   const {ticket} = await (await fetch(`${first.url}/raytace/session`,{method:'POST'})).json();
   const signIn = await globalThis.fetch(`${first.url}/raytace/session?ticket=${ticket}`,{redirect:'manual'});
   assert.equal(signIn.status,302);

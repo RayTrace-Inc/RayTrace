@@ -347,8 +347,10 @@ function snapshot(takenOn, callId) {
 
 const session = input.session_id;
 const transcript = input.transcript_path;
+const projectsDir = join(home, '.claude', 'projects').replace(/\\/g, '/');
+const normalizedTranscript = typeof transcript === 'string' ? transcript.replace(/\\/g, '/') : '';
 if (!/^[0-9a-f-]{36}$/.test(session ?? '') || typeof transcript !== 'string'
-  || !transcript.startsWith(join(home, '.claude', 'projects') + '/')) process.exit(0);
+  || !normalizedTranscript.startsWith(projectsDir + '/')) process.exit(0);
 
 const callId = /^[A-Za-z0-9_-]{1,128}$/.test(input.tool_use_id ?? '') ? input.tool_use_id : null;
 // The file tool is done: what the agent does to the file after this is not this call's.

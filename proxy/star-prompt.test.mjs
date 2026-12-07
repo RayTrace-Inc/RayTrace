@@ -11,7 +11,6 @@ import { readStarPromptState, STAR_URL, WEBSITE_URL } from './star-prompt.mjs';
 
 test('proxy /raytace/star-prompt: enforces auth, checks 3-prompt threshold, and persists choice', { timeout: 20000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'raytace-star-proxy-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
 
   const dbFile = join(directory, 'evidence.db');
   const seed = (count) => {
@@ -68,7 +67,14 @@ test('proxy /raytace/star-prompt: enforces auth, checks 3-prompt threshold, and 
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
-  t.after(async () => { if (child.exitCode === null) child.kill('SIGTERM'); await exited; });
+  t.after(async () => {
+    try {
+      if (child.exitCode === null) child.kill('SIGTERM');
+      await exited;
+    } finally {
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/);
