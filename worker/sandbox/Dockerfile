@@ -11,7 +11,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 RUN mkdir -p /workspace /opt/env/bin /opt/env/npm /opt/env/pnpm /opt/env/cargo /opt/env/rustup /opt/env/go /opt/env/playwright /opt/env/cache/uv /opt/env/cache/pip \
     && python3 -m venv /opt/env/venv \
-    && /opt/env/venv/bin/pip install --no-cache-dir "hermes-agent==${HERMES_VERSION}" \
+    && python3 -m venv /opt/env/hermes \
+    && /opt/env/hermes/bin/pip install --no-cache-dir "hermes-agent==${HERMES_VERSION}" \
+    && ln -s /opt/env/hermes/bin/hermes /opt/env/venv/bin/hermes \
     && chown -R node:node /workspace /opt/env
 USER node
 WORKDIR /workspace
