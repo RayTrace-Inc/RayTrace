@@ -19,11 +19,12 @@ export function parseEnvFile(text) {
     const eq = stripped.indexOf('=');
     if (eq <= 0) throw new Error(`Invalid env line (expected KEY=VALUE): ${line.slice(0, 60)}`);
     const key = stripped.slice(0, eq).trim();
-    let value = stripped.slice(eq + 1);
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-    vars[key] = value;
+    // KEY = value, KEY="value" # note and KEY=value # note all store just the value,
+    // as dotenv does. A # glued to the value (pa#ss) is part of it, and so is
+    // anything inside quotes.
+    const rest = stripped.slice(eq + 1).trim();
+    const quoted = /^(["'])(.*?)\1(?:\s+#.*)?$/.exec(rest);
+    vars[key] = quoted ? quoted[2] : rest.replace(/\s+#.*$/, '');
   }
   return vars;
 }
