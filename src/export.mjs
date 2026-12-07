@@ -76,6 +76,9 @@ export function formatTraceJson(trace) {
           status: e.status,
           timestamp: e.time ?? e.timestamp,
           raw,
+          // The injection signs the dashboard and the HTML export already show
+          // on this tool result (proxy/injection-check.mjs).
+          ...(Array.isArray(e.injection) && e.injection.length ? { injection: e.injection } : {}),
         };
       }),
       evidence: trace.evidence ?? [],
@@ -151,6 +154,12 @@ export function formatTraceMarkdown(trace) {
         try { rawObj = typeof ev.raw === 'string' ? JSON.parse(ev.raw) : ev.raw; } catch { rawObj = ev.raw; }
       }
 
+      if (Array.isArray(ev.injection) && ev.injection.length) {
+        lines.push(`- **Possible prompt injection:** ${ev.injection.map((sign) => {
+          const label = `${escapeHtml(sign.label)}${sign.count > 1 ? ` (${sign.count}×)` : ''}`;
+          return `${label}: ${escapeHtml(sign.excerpt).replace(/[\\`*_\[\]]/g, '\\$&')}`;
+        }).join('; ')}`);
+      }
       if (rawObj?.call_id) {
         lines.push(`- **Call ID:** ${inlineCode(rawObj.call_id)}`);
       }
