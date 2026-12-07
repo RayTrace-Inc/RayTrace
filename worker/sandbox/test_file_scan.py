@@ -78,6 +78,36 @@ class ScanV2Tests(unittest.TestCase):
         self.assertIn('untested', by_path['src/plainHub.js']['flags'])
         self.assertEqual(by_path['src/plainHub.js']['level'], 4)
 
+    def test_tsconfig_with_comments_keeps_path_aliases(self):
+        # The layout `tsc --init` writes: line comments, trailing comments, a
+        # block comment, and glob strings that contain /* and */.
+        tsconfig = '\n'.join([
+            '{',
+            '  // Visit https://aka.ms/tsconfig to read more about this file',
+            '  "compilerOptions": {',
+            '    /* Module resolution */',
+            '    "baseUrl": ".", // project root',
+            '    "paths": { "#lib/*": ["src/lib/*"] },',
+            '  },',
+            '  "include": ["src/**/*.ts"],',
+            '}',
+        ])
+        self.assertEqual(file_scan._loose_json(tsconfig), {
+            'compilerOptions': {'baseUrl': '.', 'paths': {'#lib/*': ['src/lib/*']}},
+            'include': ['src/**/*.ts'],
+        })
+        result, by_path = scan({
+            'tsconfig.json': tsconfig,
+            'src/a.ts': "import { db } from '#lib/db';",
+            'src/b.ts': "import { db } from '#lib/db';",
+            'src/lib/db.ts': 'export const db = {};',
+        })
+        self.assertEqual(by_path['src/lib/db.ts']['reach']['direct'], 2)
+
+    def test_loose_json_keeps_slashes_inside_strings(self):
+        self.assertEqual(file_scan._loose_json('{"url": "https://x.dev/a", /* c */ "glob": "a/*/b",}'),
+                         {'url': 'https://x.dev/a', 'glob': 'a/*/b'})
+
 
 if __name__ == '__main__':
     unittest.main()

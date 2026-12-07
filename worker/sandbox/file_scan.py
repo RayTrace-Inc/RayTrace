@@ -199,13 +199,19 @@ def _reach_level(score, percentile, direct, dependents, counted):
     return 2
 
 
+# A string (kept whole, so "@/*" or "src/**/*.ts" is never read as a comment),
+# a // comment up to the end of its line, or a /* */ comment.
+_JSONC_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+
+
 def _loose_json(text):
     """tsconfig.json and its kind allow comments and trailing commas."""
     try:
         return json.loads(text)
     except ValueError:
+        stripped = _JSONC_TOKEN.sub(lambda m: m.group(0) if m.group(0).startswith('"') else '', text)
         try:
-            return json.loads(re.sub(r',(\s*[}\]])', r'\1', re.sub(r'^\s*//.*$|/\*.*?\*/', '', text, flags=re.M | re.S)))
+            return json.loads(re.sub(r',(\s*[}\]])', r'\1', stripped))
         except ValueError:
             return None
 
