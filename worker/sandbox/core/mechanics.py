@@ -435,39 +435,114 @@ def safe_cwd(cwd):
         raise ValueError('cwd must stay under /workspace')
     return norm
 
+def _open_no_follow_dir(parent_fd, name):
+    return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent_fd)
+
+
 def _copy_home_allowlist(parent_home, child_home, paths):
     """Copies only allowlisted regular files from `parent_home` into `child_home`.
-    Symlinks and escaping paths are strictly skipped."""
-    src_root = Path(parent_home).resolve()
-    dst_root = Path(child_home)
+    Traverses every path component via dir_fd with O_NOFOLLOW and copies directly
+    from the verified file descriptor, preventing symlink and TOCTOU escapes."""
     copied = []
-    for rel in paths:
-        src = Path(parent_home) / rel
-        try:
-            st = os.lstat(src)
-        except OSError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            continue
-        try:
-            src.resolve().relative_to(src_root)
-        except ValueError:
-            continue
-        dst = dst_root / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            p_st = os.lstat(src.parent)
-            os.chown(dst.parent, p_st.st_uid, p_st.st_gid)
-            os.chmod(dst.parent, stat.S_IMODE(p_st.st_mode))
-        except OSError:
-            pass
-        shutil.copy2(src, dst)
-        try:
-            os.chown(dst, st.st_uid, st.st_gid)
-            os.chmod(dst, stat.S_IMODE(st.st_mode))
-        except OSError:
-            pass
-        copied.append(rel)
+    try:
+        src_root_fd = os.open(parent_home, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return copied
+    try:
+        dst_root_fd = os.open(child_home, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        os.close(src_root_fd)
+        return copied
+
+    try:
+        for rel in paths:
+            if not isinstance(rel, str) or not rel or '\0' in rel:
+                continue
+            posix = PurePosixPath(rel)
+            parts = posix.parts
+            if not parts or posix.is_absolute() or any(p in ('', '.', '..') for p in parts):
+                continue
+
+            src_dir_fds = []
+            src_dir_stats = []
+            cur_src = src_root_fd
+            src_fd = None
+            try:
+                for part in parts[:-1]:
+                    nxt = _open_no_follow_dir(cur_src, part)
+                    src_dir_fds.append(nxt)
+                    src_dir_stats.append((part, os.fstat(nxt)))
+                    cur_src = nxt
+                src_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=cur_src)
+                st = os.fstat(src_fd)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+
+                dst_dir_fds = []
+                cur_dst = dst_root_fd
+                dst_fd = None
+                try:
+                    for part, p_st in src_dir_stats:
+                        try:
+                            os.mkdir(part, 0o700, dir_fd=cur_dst)
+                        except FileExistsError:
+                            pass
+                        nxt_dst = _open_no_follow_dir(cur_dst, part)
+                        dst_dir_fds.append(nxt_dst)
+                        cur_dst = nxt_dst
+                        try:
+                            os.fchown(cur_dst, p_st.st_uid, p_st.st_gid)
+                        except OSError:
+                            pass
+                        try:
+                            os.fchmod(cur_dst, stat.S_IMODE(p_st.st_mode))
+                        except OSError:
+                            pass
+
+                    try:
+                        os.unlink(parts[-1], dir_fd=cur_dst)
+                    except FileNotFoundError:
+                        pass
+                    dst_fd = os.open(
+                        parts[-1],
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        0o600,
+                        dir_fd=cur_dst,
+                    )
+                    while chunk := os.read(src_fd, 65536):
+                        view = memoryview(chunk)
+                        written = 0
+                        while written < len(view):
+                            written += os.write(dst_fd, view[written:])
+                    try:
+                        os.fchown(dst_fd, st.st_uid, st.st_gid)
+                    except OSError:
+                        pass
+                    try:
+                        os.fchmod(dst_fd, stat.S_IMODE(st.st_mode))
+                    except OSError:
+                        pass
+                    if os.utime in os.supports_fd:
+                        try:
+                            os.utime(dst_fd, ns=(st.st_atime_ns, st.st_mtime_ns))
+                        except OSError:
+                            pass
+                    copied.append(rel)
+                finally:
+                    if dst_fd is not None:
+                        os.close(dst_fd)
+                    for fd in reversed(dst_dir_fds):
+                        os.close(fd)
+            except OSError:
+                continue
+            finally:
+                if src_fd is not None:
+                    os.close(src_fd)
+                for fd in reversed(src_dir_fds):
+                    os.close(fd)
+    finally:
+        os.close(src_root_fd)
+        os.close(dst_root_fd)
     return copied
 
 def exec_in_sandbox(sid, request, env_file=None):
@@ -891,14 +966,31 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
     if use_env and parent_env and child_env:
         pairs.append((parent_env, child_env))
 
+    wanted_home = []
+    if auth_mode == 'owner_session':
+        wanted_home.extend(AUTH_ALLOWLIST)
+    if copy_sandbox_token:
+        wanted_home.append(SANDBOX_TOKEN_FILE)
+    home_copy = None
+    if wanted_home:
+        parent_home = _volume_mount_optional(f'{parent_sid}-home')
+        child_home = _volume_mount_optional(f'{child_sid}-home')
+        if parent_home and child_home:
+            home_copy = (parent_home, child_home, wanted_home)
+
     pause_ms = 0
-    if pairs:
+    auth_copied = []
+    if pairs or home_copy:
         if not parent_running:
             for src, dst in pairs:
                 if any(Path(src).iterdir()):
                     _copy_entry_reflink(f'{src}/.', dst)
+            if home_copy:
+                copied = _copy_home_allowlist(*home_copy)
+                auth_copied = [p for p in copied if p in AUTH_ALLOWLIST]
         else:
-            # Pass 1 (unpaused) for all pairs, then one single brief pause for Pass 2.
+            # Pass 1 (unpaused) for volume pairs, then one single brief pause for
+            # Pass 2 delta sync and allowlisted home file copying.
             for src, dst in pairs:
                 if any(Path(src).iterdir()):
                     subprocess.run(['cp', '-a', '--reflink=auto', f'{src}/.', str(dst)],
@@ -908,24 +1000,13 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
             try:
                 for src, dst in pairs:
                     sync_delta_dir(src, dst)
+                if home_copy:
+                    copied = _copy_home_allowlist(*home_copy)
+                    auth_copied = [p for p in copied if p in AUTH_ALLOWLIST]
             finally:
                 subprocess.run(['docker', 'unpause', parent_sid],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
             pause_ms = int((time.monotonic() - t_pause) * 1000)
-
-    # Copy allowlisted auth files and/or internal sandbox token separately.
-    wanted_home = []
-    if auth_mode == 'owner_session':
-        wanted_home.extend(AUTH_ALLOWLIST)
-    if copy_sandbox_token:
-        wanted_home.append(SANDBOX_TOKEN_FILE)
-    auth_copied = []
-    if wanted_home:
-        parent_home = _volume_mount_optional(f'{parent_sid}-home')
-        child_home = _volume_mount_optional(f'{child_sid}-home')
-        if parent_home and child_home:
-            copied = _copy_home_allowlist(parent_home, child_home, wanted_home)
-            auth_copied = [p for p in copied if p in AUTH_ALLOWLIST]
 
     needs_running = (workspace_mode == 'snapshot') or (transcript is not None) or bool(files) or bool(delete) or (hook_bytes is not None)
     want_started = needs_running if start_child is None else bool(start_child)

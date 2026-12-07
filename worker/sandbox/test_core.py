@@ -284,6 +284,124 @@ class CommandLineTests(unittest.TestCase):
             res = run_branch(req, lambda _data: {'auth_mode': 'fresh', 'copy_sandbox_token': True})
             self.assertEqual(res, {'auth': False, 'token': True, 'ssh': False, 'npmrc': False})
 
+    def test_copy_home_allowlist_refuses_symlinks_escaping_dirs_and_fifos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_home = root / 'p-home'
+            c_home = root / 'c-home'
+            outside = root / 'outside'
+            for d in (p_home, c_home, outside):
+                d.mkdir()
+            host_secret = outside / 'host-secret'
+            host_secret.write_text('TOP_SECRET_HOST_TOKEN')
+            (outside / '.credentials.json').write_text('OUTSIDE_CREDS')
+
+            # Leaf symlink, directory symlink, and FIFO must all be skipped safely.
+            os.symlink(host_secret, p_home / '.claude.json')
+            os.symlink(outside, p_home / '.claude')
+            (p_home / '.raytace').mkdir()
+            os.mkfifo(p_home / '.raytace' / 'sandbox-token')
+
+            # Valid regular file must be copied with its mode preserved.
+            (p_home / '.raytace-codex').mkdir(mode=0o700)
+            cfg = p_home / '.raytace-codex' / 'config.toml'
+            cfg.write_text('model = "safe"\n')
+            os.chmod(cfg, 0o600)
+
+            copied = mechanics._copy_home_allowlist(
+                str(p_home),
+                str(c_home),
+                ['.claude.json', '.claude/.credentials.json', '.raytace/sandbox-token',
+                 '../outside/host-secret', '/etc/passwd', '.raytace-codex/config.toml'],
+            )
+            self.assertEqual(copied, ['.raytace-codex/config.toml'])
+            self.assertFalse((c_home / '.claude.json').exists())
+            self.assertFalse((c_home / '.claude').exists())
+            self.assertFalse((c_home / '.raytace' / 'sandbox-token').exists())
+            self.assertEqual((c_home / '.raytace-codex' / 'config.toml').read_text(), 'model = "safe"\n')
+            self.assertEqual(os.stat(c_home / '.raytace-codex' / 'config.toml').st_mode & 0o777, 0o600)
+
+    def test_copy_home_allowlist_immune_to_toctou_symlink_swap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p_home = root / 'p-home'
+            c_home = root / 'c-home'
+            p_home.mkdir()
+            c_home.mkdir()
+            host_secret = root / 'host-secret'
+            host_secret.write_text('TOP_SECRET_HOST_TOKEN')
+            cred_dir = p_home / '.claude'
+            cred_dir.mkdir()
+            cred_file = cred_dir / '.credentials.json'
+            cred_file.write_text('{"tok":"safe"}')
+
+            real_fstat = os.fstat
+            swapped = {'done': False}
+
+            def swap_on_file_fstat(fd):
+                st = real_fstat(fd)
+                if not swapped['done'] and (st.st_mode & 0o170000) == 0o100000:
+                    swapped['done'] = True
+                    cred_file.unlink()
+                    os.symlink(host_secret, cred_file)
+                return st
+
+            with mock.patch.object(mechanics.os, 'fstat', side_effect=swap_on_file_fstat):
+                copied = mechanics._copy_home_allowlist(str(p_home), str(c_home), ['.claude/.credentials.json'])
+            self.assertTrue(swapped['done'])
+            self.assertEqual(copied, ['.claude/.credentials.json'])
+            self.assertEqual((c_home / '.claude' / '.credentials.json').read_text(), '{"tok":"safe"}')
+
+    def test_branch_pauses_running_parent_during_home_allowlist_copy_for_all_modes(self):
+        for mode in ('live', 'empty'):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                p_ws, c_ws = root / 'p-ws', root / 'c-ws'
+                p_home, c_home = root / 'p-home', root / 'c-home'
+                for d in (p_ws, c_ws, p_home, c_home):
+                    d.mkdir()
+                (p_home / '.claude.json').write_text('{"ok":true}')
+                mounts = {
+                    f'{SID}-workspace': str(p_ws),
+                    f'{FORK}-workspace': str(c_ws),
+                    f'{SID}-home': str(p_home),
+                    f'{FORK}-home': str(c_home),
+                }
+                events = []
+
+                def fake_run(*args, **kwargs):
+                    if args[:2] == ('docker', 'pause'):
+                        events.append('pause')
+
+                def fake_subproc_run(cmd, **kwargs):
+                    if cmd[:2] == ['docker', 'unpause']:
+                        events.append('unpause')
+                    return mock.Mock(returncode=0, stdout='', stderr='')
+
+                real_copy = mechanics._copy_home_allowlist
+
+                def track_copy(*args, **kwargs):
+                    events.append('copy_home')
+                    return real_copy(*args, **kwargs)
+
+                with mock.patch.object(mechanics, 'inspect', return_value={'Config': {'Image': 'img'}, 'State': {'Running': True}}), \
+                        mock.patch.object(mechanics, 'preflight'), \
+                        mock.patch.object(mechanics, 'create_container', return_value='cid'), \
+                        mock.patch.object(mechanics, '_volume_mount_optional', side_effect=mounts.get), \
+                        mock.patch.object(mechanics, 'run', side_effect=fake_run), \
+                        mock.patch.object(mechanics.subprocess, 'run', side_effect=fake_subproc_run), \
+                        mock.patch.object(mechanics, 'sync_delta_dir', side_effect=lambda *a: events.append('sync_delta')), \
+                        mock.patch.object(mechanics, '_copy_home_allowlist', side_effect=track_copy), \
+                        mock.patch.object(mechanics, 'remember'), \
+                        mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'):
+                    mechanics.branch(SID, FORK, workspace_mode=mode, inherit_env=False, auth_mode='owner_session', start_child=False)
+
+                self.assertEqual(events.count('pause'), 1, mode)
+                self.assertEqual(events.count('unpause'), 1, mode)
+                self.assertLess(events.index('pause'), events.index('copy_home'), mode)
+                self.assertLess(events.index('copy_home'), events.index('unpause'), mode)
+                self.assertEqual((c_home / '.claude.json').read_text(), '{"ok":true}', mode)
+
     def test_branch_interactive_child_uses_parent_label_and_inherits_guardrails(self):
         child = 'rtp-' + 'c' * 32
         with tempfile.TemporaryDirectory() as tmp:
