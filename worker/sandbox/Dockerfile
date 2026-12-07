@@ -3,13 +3,17 @@ FROM node:22-bookworm-slim
 # (agents.json) or a host layer's pinned ones, and checks the image has them.
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
-RUN test -n "$CLAUDE_CODE_VERSION" && test -n "$CODEX_VERSION" \
-    || { echo "CLAUDE_CODE_VERSION and CODEX_VERSION are required" >&2; exit 1; }
+ARG AIDER_VERSION
+RUN test -n "$CLAUDE_CODE_VERSION" && test -n "$CODEX_VERSION" && test -n "$AIDER_VERSION" \
+    || { echo "CLAUDE_CODE_VERSION, CODEX_VERSION, and AIDER_VERSION are required" >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv python3-pip curl ripgrep \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 RUN mkdir -p /workspace /opt/env/bin /opt/env/npm /opt/env/pnpm /opt/env/cargo /opt/env/rustup /opt/env/go /opt/env/playwright /opt/env/cache/uv /opt/env/cache/pip \
     && python3 -m venv /opt/env/venv \
+    && python3 -m venv /opt/env/aider \
+    && /opt/env/aider/bin/pip install --no-cache-dir "aider-chat==${AIDER_VERSION}" \
+    && ln -s /opt/env/aider/bin/aider /opt/env/venv/bin/aider \
     && chown -R node:node /workspace /opt/env
 USER node
 WORKDIR /workspace

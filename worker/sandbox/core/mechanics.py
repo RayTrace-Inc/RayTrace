@@ -174,7 +174,8 @@ def stage_archive(sid):
 # the sandbox already is (and gVisor would not let it set up).
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
-          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox')}
+          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
+          'aider': ('Aider', 'aider --yes-always --no-auto-commits --no-check-update')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 
 def install_claude_hooks(container, hook):
