@@ -119,7 +119,7 @@ Traces, sharing & PR reports:
   raytrace upload status                    show cloud evidence storage usage
   raytrace export <trace-id> [--format markdown|json|html|otlp] [--output <file>]
                                             export a recorded trace to Markdown, JSON, HTML or OTLP/JSON
-  raytrace export --dataset [<trace-id>] [--since <date>] [--agent <name>] [--output <file.jsonl>]
+  raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--output <file.jsonl>]
                                             export labeled tool-call dataset as JSONL
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
   raytrace share --list | --revoke <id>     list or revoke active share links
@@ -427,13 +427,13 @@ if (command === 'upload') {
 
 if (command === 'export') {
   const exportUsage = 'Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]\n'
-    + '       raytrace export --dataset [<trace-id>] [--since <date>] [--agent <name>] [--output <file.jsonl>]';
+    + '       raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--output <file.jsonl>]';
   let parsed;
   try {
     parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
       dataset: { type: 'boolean' },
       since: { type: 'string' },
-      agent: { type: 'string' },
+      provider: { type: 'string' },
       format: { type: 'string' },
       output: { type: 'string' },
     } });
@@ -456,7 +456,7 @@ if (command === 'export') {
       await exportDatasetCommand({
         traceId: traceId ?? null,
         since: parsed.values.since ?? null,
-        agent: parsed.values.agent ?? null,
+        provider: parsed.values.provider ?? null,
         output: parsed.values.output ?? null,
       });
       process.exit(0);
@@ -465,8 +465,8 @@ if (command === 'export') {
       process.exit(1);
     }
   }
-  if (parsed.values.since || parsed.values.agent) {
-    console.error('--since and --agent require --dataset.');
+  if (parsed.values.since || parsed.values.provider) {
+    console.error('--since and --provider require --dataset.');
     process.exit(2);
   }
   if (!traceId) {

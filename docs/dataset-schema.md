@@ -5,12 +5,12 @@
 ## CLI Usage
 
 ```sh
-raytrace export --dataset [--since <date>] [--agent <name>] [--output <file.jsonl>]
+raytrace export --dataset [--since <date>] [--provider <name>] [--output <file.jsonl>]
 raytrace export <trace-id> --dataset [--output <file.jsonl>]
 ```
 
 - `--since <date>`: Include traces started on or after an ISO date/timestamp (e.g. `2026-12-01`) or epoch milliseconds.
-- `--agent <name>`: Filter traces by agent/provider name (case-insensitive).
+- `--provider <name>`: Filter traces by provider name (e.g. `anthropic`, `openai`, `openrouter`, case-insensitive).
 - `--output <file.jsonl>`: Write JSONL to a new file (`0600` permissions; refuses to overwrite existing files). Without `--output`, writes to `stdout`.
 
 ## Record Fields
@@ -21,9 +21,9 @@ raytrace export <trace-id> --dataset [--output <file.jsonl>]
 | `trace_id` | `string` | Trace identifier (`turn_...`). |
 | `call_id` | `string` | Tool call identifier. |
 | `exchange_id` | `string \| null` | Exchange identifier that proposed the call. |
-| `output_index` | `number` | Position of the call within the exchange. |
+| `output_index` | `number \| null` | Position of the call within the exchange, or `null` when missing. |
 | `timestamp` | `string \| null` | ISO timestamp when the trace started. |
-| `agent` | `string \| null` | Agent/provider name for the trace. |
+| `provider` | `string \| null` | Model provider name recorded on the trace (e.g. `anthropic`, `openrouter`). |
 | `model` | `string \| null` | Model identifier. |
 | `call` | `object` | What the agent asked for (`tool`, `kind`, `category`, `arguments`, `proposed`, `description`, `model_intent`). |
 | `observed` | `object` | What actually happened (`status`, `exit_code`, `signal`, `processes`, `files.written`, `files.deleted`, `network`, `file_violations`). |

@@ -49,7 +49,7 @@ function extractToolArgsAndIntent(trace) {
     if (ev.title?.startsWith('Tool call:')) {
       const callId = raw.call_id ?? raw.id;
       const args = raw.arguments !== undefined ? (parseJsonSafe(raw.arguments) ?? raw.arguments) : (raw.input ?? null);
-      if (callId) byCallId.set(callId, args);
+      if (callId && ev.exchange_id) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
     }
   }
   return { byCallId, intentByExchange };
@@ -60,6 +60,7 @@ function collectClaimFlags(trace) {
   for (const flag of trace.claimFlags ?? []) {
     flags.push({
       exchange_id: flag.exchange_id ?? null,
+      output_index: flag.output_index ?? null,
       summary: flag.summary ?? flag.claim ?? String(flag.kind ?? 'claim_flag'),
       kind: flag.kind ?? 'build_install',
     });
@@ -68,6 +69,7 @@ function collectClaimFlags(trace) {
     for (const fc of ev.fileClaims ?? []) {
       flags.push({
         exchange_id: ev.exchange_id ?? null,
+        output_index: ev.output_index ?? null,
         summary: fc.path ? `Claimed edit to ${fc.path} without matching snapshot change` : 'Unverified file-edit claim',
         kind: 'file_edit',
       });
@@ -75,6 +77,7 @@ function collectClaimFlags(trace) {
     for (const tc of ev.testClaims ?? []) {
       flags.push({
         exchange_id: ev.exchange_id ?? null,
+        output_index: ev.output_index ?? null,
         summary: tc.summary ?? tc.claim ?? 'Unverified test-run claim',
         kind: 'test_run',
       });
@@ -129,29 +132,33 @@ function observedProcesses(v) {
 export function buildDatasetRecords(trace) {
   const { byCallId, intentByExchange } = extractToolArgsAndIntent(trace);
   const traceClaims = collectClaimFlags(trace);
-  const agent = trace.agent ?? trace.provider ?? null;
+  const provider = trace.provider ?? null;
 
   return (trace.callVerifications ?? []).map((v) => {
     const { executed, succeeded } = executionOutcome(v);
-    const matchingClaims = traceClaims
-      .filter((c) => !c.exchange_id || c.exchange_id === v.exchange_id)
-      .map((c) => c.summary);
+    const hasStepPosition = v.exchange_id != null && v.output_index != null;
+    const matchingClaims = hasStepPosition
+      ? traceClaims
+        .filter((c) => c.exchange_id === v.exchange_id && c.output_index === v.output_index)
+        .map((c) => c.summary)
+      : [];
     const claimedWithoutHappening = matchingClaims.length > 0;
+    const argsKey = v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
 
     return {
       schema_version: DATASET_SCHEMA_VERSION,
       trace_id: trace.id,
       call_id: v.call_id,
       exchange_id: v.exchange_id ?? null,
-      output_index: v.output_index ?? 0,
+      output_index: v.output_index ?? null,
       timestamp: trace.startedAt ?? null,
-      agent,
+      provider,
       model: trace.model ?? null,
       call: {
         tool: v.name ?? null,
         kind: v.kind ?? null,
         category: v.category ?? null,
-        arguments: byCallId.get(v.call_id) ?? null,
+        arguments: argsKey ? (byCallId.get(argsKey) ?? null) : null,
         proposed: v.proposed ?? null,
         description: v.description ?? null,
         model_intent: intentByExchange.get(v.exchange_id) ?? null,
@@ -182,11 +189,11 @@ export function buildDatasetRecords(trace) {
 }
 
 export async function exportDatasetCommand(
-  { traceId = null, since = null, agent = null, output = null } = {},
+  { traceId = null, since = null, provider = null, output = null } = {},
   deps = {},
 ) {
   const sinceMs = parseSinceMs(since);
-  const agentFilter = agent ? String(agent).trim().toLowerCase() : null;
+  const providerFilter = provider ? String(provider).trim().toLowerCase() : null;
   const cleanTraceId = traceId ? String(traceId).trim() : null;
 
   let traces = deps.traces;
@@ -214,9 +221,9 @@ export async function exportDatasetCommand(
       const started = Date.parse(trace.startedAt ?? '');
       if (!Number.isFinite(started) || started < sinceMs) return false;
     }
-    if (agentFilter) {
-      const candidate = String(trace.agent ?? trace.provider ?? '').toLowerCase();
-      if (candidate !== agentFilter) return false;
+    if (providerFilter) {
+      const candidate = String(trace.provider ?? '').toLowerCase();
+      if (candidate !== providerFilter) return false;
     }
     return true;
   });
