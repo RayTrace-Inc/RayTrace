@@ -285,7 +285,18 @@ function normalizeOperation(value) {
 function normalizeOperations(value, ruleNumber) {
   if (value === undefined || value === null || value === '') return null;
   const list = Array.isArray(value) ? value : String(value).split(',');
-  const normalized = list.map((item) => normalizeOperation(item)).filter(Boolean);
+  let matchesAll = false;
+  const normalized = [];
+  for (const item of list) {
+    const raw = String(item ?? '').trim().toLowerCase();
+    if (!raw) continue;
+    if (raw === 'all' || raw === 'any') {
+      matchesAll = true;
+      continue;
+    }
+    normalized.push(normalizeOperation(item));
+  }
+  if (matchesAll) return null;
   if (!normalized.length) throw new FilePolicyError(`Rule #${ruleNumber} has an empty "operations" list.`);
   return [...new Set(normalized)];
 }

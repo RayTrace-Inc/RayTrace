@@ -567,3 +567,25 @@ test('wrapped shell and inline script commands catch cat and eval file accesses'
   assert.equal(evalViolations[0].rule, '**/.env*');
 });
 
+test('operations: [all] and [any] match every operation instead of narrowing to access', () => {
+  for (const opWord of ['all', 'any']) {
+    const parsed = policy(`
+rules:
+  - pattern: "secrets/**"
+    action: deny
+    operations: [${opWord}]
+`);
+    assert.equal(parsed.rules[0].operations, null);
+    for (const op of ['read', 'write', 'delete', 'execute', 'access', null]) {
+      assert.equal(
+        evaluateFileAccess(parsed, 'secrets/key.txt', { workspaceRoot: '/workspace', operation: op }).action,
+        'deny',
+        `expected operations: [${opWord}] to deny operation ${String(op)}`,
+      );
+    }
+  }
+  assert.throws(
+    () => policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [all, sing]\n'),
+    /Unknown operation/,
+  );
+});
