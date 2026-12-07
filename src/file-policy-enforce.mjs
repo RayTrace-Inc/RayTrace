@@ -113,7 +113,9 @@ function exceptionsFor(policy, prefix, options) {
     if (!within) return;
     const directory = /\/\*{1,2}$/.test(toPosix(rule.pattern).replace(/\/+$/, ''));
     const probe = directory ? `${absolute}/.raytrace-policy-probe` : absolute;
-    if (evaluateFileAccess(policy, probe, { ...options, operation: 'read' }).action !== 'allow') return;
+    const decision = decisionsFor(policy, probe, options);
+    if (decision.deniedOperations.length > 0) return;
+    if (ENFORCED_OPERATIONS.every((operation) => evaluateFileAccess(policy, probe, { ...options, operation }).action !== 'allow')) return;
     const key = pathKey(prefix.workspaceRelative ? 'workspace' : 'absolute', path.workspaceRelative ?? path.absolute);
     if (seen.has(key)) return;
     seen.add(key);
@@ -189,13 +191,35 @@ export function planFilePolicyEnforcement({
     && (entry.workspaceRelative === '.' || file === entry.workspaceRelative
       || file.startsWith(`${entry.workspaceRelative}/`)));
 
+  const addPrefixException = (prefix, file) => {
+    const exists = (prefix.exceptions ?? []).some((entry) => entry.workspaceRelative === file);
+    if (!exists) prefix.exceptions.push({ workspaceRelative: file, absolute: null });
+  };
+
   const lockFiles = [];
   for (const file of files) {
     const prefix = coveringPrefix(file);
     if (prefix) {
-      // The prefix entry covers it; a project file under it is still locked
-      // read-only, unless the matcher's exception allows it.
-      if (prefix.decision.allDenied && !exceptionCovers(prefix, file)) lockFiles.push(file);
+      if (exceptionCovers(prefix, file)) continue;
+      // Evaluate the file through the matcher so glob allow rules (which
+      // exceptionsFor skips) and narrower file-level denies above the prefix
+      // rule are respected in lockFiles, excludedFiles, and guardrails.allowed.
+      const decision = decisionsFor(policy, resolve(workspaceRoot, file), options);
+      if (!decision.allDenied && !decision.deniedOperations.length) {
+        addPrefixException(prefix, file);
+        continue;
+      }
+      if (decision.allDenied) {
+        lockFiles.push(file);
+        if (!prefix.decision.allDenied) {
+          denied.set(pathKey('workspace', file), { path: file, scope: 'workspace', operations: null, source: 'file' });
+        }
+      } else if (!prefix.decision.allDenied
+        && decision.deniedOperations.some((op) => !prefix.decision.deniedOperations.includes(op))) {
+        deniedOperations.set(pathKey('workspace', file), {
+          path: file, scope: 'workspace', operations: decision.deniedOperations, source: 'file',
+        });
+      }
       continue;
     }
     const absolute = resolve(workspaceRoot, file);

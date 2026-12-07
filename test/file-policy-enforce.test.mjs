@@ -252,3 +252,53 @@ test('a malformed policy stops the pack instead of being ignored', async (t) => 
   const { policyProject } = await import('../src/sandbox.mjs');
   assert.throws(() => policyProject(root, { files: [], skipped: [], total: 0 }), /files\.yaml/);
 });
+
+test('a glob allow above a directory deny keeps matching files unlocked, packed, and allowed', (t) => {
+  const root = project(t);
+  write(root, 'secrets/db.example');
+  write(root, 'secrets/prod.env');
+  const text = `
+rules:
+  - pattern: "secrets/*.example"
+    action: allow
+  - pattern: "secrets/**"
+    action: deny
+`;
+  const result = plan(root, text, ['secrets/db.example', 'secrets/prod.env']);
+  assert.deepEqual(result.excludedFiles, ['secrets/prod.env']);
+  assert.deepEqual(result.lockFiles, ['secrets/prod.env']);
+  assert.deepEqual(guardrailsForPlan(result).allowed, ['secrets/db.example']);
+});
+
+test('an operation-scoped allow above a directory deny does not become a blanket exception', (t) => {
+  const root = project(t);
+  write(root, 'secrets/public.txt');
+  const text = `
+rules:
+  - pattern: "secrets/public.txt"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/**"
+    action: deny
+`;
+  const result = plan(root, text, ['secrets/public.txt']);
+  assert.deepEqual(guardrailsForPlan(result).allowed, []);
+});
+
+test('a full file deny above an operation-scoped directory deny still locks and excludes the file', (t) => {
+  const root = project(t);
+  write(root, 'secrets/prod.env');
+  write(root, 'secrets/notes.txt');
+  const text = `
+rules:
+  - pattern: "secrets/*.env"
+    action: deny
+  - pattern: "secrets/**"
+    action: deny
+    operations: [write]
+`;
+  const result = plan(root, text, ['secrets/prod.env', 'secrets/notes.txt']);
+  assert.deepEqual(result.excludedFiles, ['secrets/prod.env']);
+  assert.deepEqual(result.lockFiles, ['secrets/prod.env']);
+  assert.ok(workspaceDenied(result).some((entry) => entry.path === 'secrets/prod.env'));
+});
