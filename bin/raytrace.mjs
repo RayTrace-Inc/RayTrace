@@ -119,6 +119,8 @@ Traces, sharing & PR reports:
   raytrace upload status                    show cloud evidence storage usage
   raytrace export <trace-id> [--format markdown|json|html|otlp] [--output <file>]
                                             export a recorded trace to Markdown, JSON, HTML or OTLP/JSON
+  raytrace export --dataset [<trace-id>] [--since <date>] [--agent <name>] [--output <file.jsonl>]
+                                            export labeled tool-call dataset as JSONL
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
   raytrace share --list | --revoke <id>     list or revoke active share links
   raytrace report <trace-id> [--pr <number>] [--sandbox <rtp-id>] [--link] [--dry-run]
@@ -424,19 +426,51 @@ if (command === 'upload') {
 }
 
 if (command === 'export') {
+  const exportUsage = 'Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]\n'
+    + '       raytrace export --dataset [<trace-id>] [--since <date>] [--agent <name>] [--output <file.jsonl>]';
   let parsed;
   try {
     parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
+      dataset: { type: 'boolean' },
+      since: { type: 'string' },
+      agent: { type: 'string' },
       format: { type: 'string' },
       output: { type: 'string' },
     } });
   } catch (error) {
-    console.error(`${error.message}\n\nUsage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]`);
+    console.error(`${error.message}\n\n${exportUsage}`);
     process.exit(2);
   }
   const [traceId, ...extra] = parsed.positionals;
-  if (!traceId || extra.length > 0) {
-    console.error('Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]');
+  if (extra.length > 0) {
+    console.error(exportUsage);
+    process.exit(2);
+  }
+  if (parsed.values.dataset) {
+    if (parsed.values.format && parsed.values.format !== 'jsonl') {
+      console.error('Invalid --format with --dataset: dataset export only supports JSONL.');
+      process.exit(2);
+    }
+    const { exportDatasetCommand } = await import('../src/dataset-export.mjs');
+    try {
+      await exportDatasetCommand({
+        traceId: traceId ?? null,
+        since: parsed.values.since ?? null,
+        agent: parsed.values.agent ?? null,
+        output: parsed.values.output ?? null,
+      });
+      process.exit(0);
+    } catch (error) {
+      console.error(`raytrace export: ${error.message}`);
+      process.exit(1);
+    }
+  }
+  if (parsed.values.since || parsed.values.agent) {
+    console.error('--since and --agent require --dataset.');
+    process.exit(2);
+  }
+  if (!traceId) {
+    console.error(exportUsage);
     process.exit(2);
   }
   const format = parsed.values.format ?? 'markdown';
