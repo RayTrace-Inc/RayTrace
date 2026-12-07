@@ -11,6 +11,9 @@ import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
 
+// Same wording the HTML export's Files changed table uses.
+const CHANGE_WORDS = { A: 'added', D: 'deleted', M: 'modified', T: 'type changed', U: 'unmerged', X: 'unknown', '?': 'changed' };
+
 function escapeHtml(str) {
   if (typeof str !== 'string') return '';
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -176,6 +179,32 @@ export function formatTraceMarkdown(trace) {
         `${v.proposed ? ` · proposed: ${inlineCode(v.proposed)}` : ''}` +
         `${v.error ? ` · error: ${inlineCode(v.error)}` : ''}`);
     }
+    lines.push('');
+  }
+
+  // The evidence the HTML export lists in its Files changed and Network
+  // destinations sections: a Markdown export must not lose it.
+  const changedFiles = new Map();
+  const tooBig = new Set();
+  for (const call of trace.callVerifications ?? []) {
+    for (const change of call.snapshot?.changes ?? []) changedFiles.set(change.path, change);
+    for (const path of call.snapshot?.too_big ?? []) tooBig.add(path);
+  }
+  if (changedFiles.size || tooBig.size) {
+    lines.push('## Files changed');
+    lines.push('');
+    for (const file of changedFiles.values()) {
+      const delta = [file.added != null ? `+${file.added}` : '', file.removed != null ? `−${file.removed}` : ''].filter(Boolean).join(' ');
+      lines.push(`- ${inlineCode(file.path)} — ${CHANGE_WORDS[file.status] ?? 'changed'}${delta ? ` · ${delta}` : ''}`);
+    }
+    if (tooBig.size) lines.push(`- Too big to diff: ${[...tooBig].map(inlineCode).join(', ')}`);
+    lines.push('');
+  }
+  const destinations = [...new Set((trace.callVerifications ?? []).flatMap((call) => call.network ?? []))].sort();
+  if (destinations.length) {
+    lines.push('## Network destinations');
+    lines.push('');
+    for (const destination of destinations) lines.push(`- ${inlineCode(destination)}`);
     lines.push('');
   }
 
