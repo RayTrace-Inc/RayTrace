@@ -93,7 +93,12 @@ function outcome(call) {
 /** What the comment says, worked out from a trace (proxy/trace-view.mjs). */
 export function summarize(trace) {
   const calls = trace.callVerifications ?? [];
-  const commands = calls.filter((c) => c.kind === 'command' && c.proposed).map((c) => ({ text: c.proposed, ...outcome(c) }));
+  const commands = calls.filter((c) => c.kind === 'command' && c.proposed).map((c) => ({ text: c.proposed, ...outcome(c),
+    // Whether the agent's own report of this command's result disagreed with
+    // what the sandbox observed (migration 007).
+    divergence: c.reported_check === 'exit_code_differs' ? 'the agent reported a different exit code than the sandbox observed'
+      : c.reported_check === 'duration_differs' ? 'the agent reported a different run time than the sandbox observed'
+      : null }));
   const files = new Map();
   for (const c of calls) {
     for (const change of c.snapshot?.changes ?? []) {
@@ -145,6 +150,14 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     for (const c of ordered.slice(0, MAX_COMMANDS)) lines.push(`| ${c.label} | ${cell(oneLine(redact(c.text), COMMAND_CHARS))} |`);
     if (commands.length > MAX_COMMANDS) lines.push('', `…and ${commands.length - MAX_COMMANDS} more commands.`);
     lines.push('');
+    // The exit code in the table is the sandbox's; say so when the agent
+    // told the reviewer something different.
+    const diverged = commands.filter((c) => c.divergence);
+    if (diverged.length) {
+      for (const c of diverged.slice(0, MAX_COMMANDS)) lines.push(`- ⚠ ${cell(oneLine(redact(c.text), COMMAND_CHARS))}: ${c.divergence}.`);
+      if (diverged.length > MAX_COMMANDS) lines.push(`- …and ${diverged.length - MAX_COMMANDS} more commands reported differently.`);
+      lines.push('');
+    }
   } else lines.push('No commands were run.', '');
   if (files.length) {
     lines.push(`<details><summary>Files changed (${files.length})</summary>`, '');
