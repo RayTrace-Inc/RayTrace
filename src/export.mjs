@@ -6,7 +6,7 @@ import { readTraces } from '../proxy/trace-view.mjs';
 import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
-import { redactionSettings, redactValue } from '../proxy/redact.mjs';
+import { createRedactor, redactionSettings } from '../proxy/redact.mjs';
 
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
@@ -73,7 +73,8 @@ export function formatTraceJson(trace) {
         return {
           kind: e.kind,
           title: e.title,
-          status: e.status,
+          ...(typeof e.detail === 'string' && e.detail.length ? { detail: e.detail } : {}),
+          ...(e.status !== undefined ? { status: e.status } : {}),
           timestamp: e.time ?? e.timestamp,
           raw,
           // The injection signs the dashboard and the HTML export already show
@@ -147,7 +148,8 @@ export function formatTraceMarkdown(trace) {
     for (const ev of trace.events) {
       lines.push(`### ${escapeHtml(ev.title)}`);
       lines.push(`- **Kind:** \`${ev.kind}\``);
-      lines.push(`- **Status:** \`${ev.status || 'unknown'}\``);
+      if (ev.status) lines.push(`- **Status:** ${inlineCode(ev.status)}`);
+      if (ev.detail) lines.push(`- **Detail:** ${inlineCode(ev.detail)}`);
       lines.push(`- **Timestamp:** ${ev.time ?? ev.timestamp ?? 'unknown'}`);
 
       let rawObj = null;
@@ -214,10 +216,21 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
   }
 
+  const redaction = redactionSettings(process.env);
+  for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+  const redactor = createRedactor(redaction.options);
+
   const store = openEvidenceStore(dbPath, { readOnly: true });
   let trace;
   try {
-    const traces = await readTraces(store, { turnId: cleanId, includeHistory: true, evidence: true, includeActivity: cleanFormat === 'otlp' });
+    const traces = await readTraces(store, {
+      turnId: cleanId,
+      includeHistory: true,
+      evidence: true,
+      includeActivity: cleanFormat === 'otlp',
+      // Mask complete arguments and answers before their previews are shortened.
+      redactPreview: (value) => redactor.redactValue(value).value,
+    });
     trace = traces.find((t) => t.id === cleanId) || traces[0];
   } finally {
     store.close();
@@ -227,12 +240,8 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`Trace not found: ${cleanId}`);
   }
 
-  // New traces are masked when they're saved. This second pass covers traces
-  // recorded before that (or with masking off at the time), so an export never
-  // leaks a secret. Same settings as recording: RAYTACE_REDACT=off skips it.
-  const redaction = redactionSettings(process.env);
-  for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
-  trace = redactValue(trace, redaction.options).value;
+  // Also mask the rest of the trace, including legacy raw evidence.
+  trace = redactor.redactValue(trace).value;
 
   const content = cleanFormat === 'json' ? formatTraceJson(trace)
     : cleanFormat === 'html' ? formatTraceHtml(trace)

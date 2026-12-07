@@ -46,7 +46,7 @@ export function executionFields(real) {
     window_end_ms: real?.window_end_ms ?? null,
   };
 }
-export function splitExchange(row, replayReason = () => undefined) {
+export function splitExchange(row, replayReason = () => undefined, redactPreview = (value) => value) {
   const request = row.request?.payload || {}; const response = row.response?.payload || {};
   // Preserve the date and UTC offset so each viewer can render their local time.
   const started = new Date(row.timestamp).toISOString(); const completed = new Date(row.completed_at || row.timestamp).toISOString();
@@ -72,10 +72,10 @@ export function splitExchange(row, replayReason = () => undefined) {
     const name = item?.name || item?.function?.name;
     if (name && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
       const data = item.arguments || item.input || item.function?.arguments || '';
-      steps.push({ ...event(toolKind(name), `Tool call: ${name}`, shortened(data), completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
+      steps.push({ ...event(toolKind(name), `Tool call: ${name}`, shortened(redactPreview(data)), completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
       continue;
     }
-    if (/message|text/i.test(item?.type || '')) steps.push({ ...event('model', 'Model answer', shortened(extractText(item), 180) || 'Message completed', completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
+    if (/message|text/i.test(item?.type || '')) steps.push({ ...event('model', 'Model answer', shortened(redactPreview(extractText(item)), 180) || 'Message completed', completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
   }
   steps.push(event('model', `Exchange complete · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
   return steps;
@@ -86,6 +86,7 @@ export async function readTraces(db, {
   replayReason = () => undefined,
   turnId = null,
   includeActivity = false,
+  redactPreview,
   filePolicy = undefined,
   workspaceRoot = undefined,
   homeDir = undefined,
@@ -160,7 +161,7 @@ export async function readTraces(db, {
     // turn's final answer, and the last completion is when the turn ended.
     trace.endedAt = row.completed_at || row.timestamp;
     try { const text = outcome(row.response?.payload || {}).text; if (text) trace.answer = text; } catch { /* incomplete capture */ }
-    trace.events.push(...splitExchange(row, replayReason).map((step) => {
+    trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
       const raw = JSON.parse(step.raw); const origin = originByCall.get(`${row.session_id || ''}:${raw.call_id}`);
       // The tool result carries only a call_id and output, never the tool's
