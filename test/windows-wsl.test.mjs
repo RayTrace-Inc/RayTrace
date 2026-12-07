@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { decodeWsl, parseWslDistributions, windowsWslAdvice } from '../src/windows-wsl.mjs';
+import { decodeWsl, parseWslDistributions, selectWsl2Distro, toWslPath, windowsWslAdvice } from '../src/windows-wsl.mjs';
+import { LIMA_VERSION, canDownload, findLima } from '../src/lima.mjs';
+import { buildLimactlInvocation } from '../src/local-sandbox.mjs';
 
 const list = (text) => () => ({ status: 0, stdout: Buffer.from(text, 'utf16le') });
 
@@ -30,4 +32,96 @@ test('native Windows local create refuses before a Lima download with actionable
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Native Windows cannot run the local sandbox VM/);
   assert.match(result.stderr, /WSL2|wsl --/);
+});
+
+test('selectWsl2Distro prefers default v2 distro and ignores docker-desktop and v1', () => {
+  const output = Buffer.from([
+    '  NAME              STATE           VERSION',
+    '* docker-desktop    Running         2',
+    '  Legacy            Stopped         1',
+    '  Debian            Stopped         2',
+    '  Ubuntu            Running         2',
+  ].join('\r\n'), 'utf16le');
+  assert.deepEqual(selectWsl2Distro(() => ({ status: 0, stdout: output })), {
+    name: 'Debian',
+    version: 2,
+    isDefault: false,
+  });
+
+  const withDefault = Buffer.from([
+    '  NAME              STATE           VERSION',
+    '  Debian            Stopped         2',
+    '* Ubuntu            Running         2',
+  ].join('\r\n'), 'utf16le');
+  assert.deepEqual(selectWsl2Distro(() => ({ status: 0, stdout: withDefault })), {
+    name: 'Ubuntu',
+    version: 2,
+    isDefault: true,
+  });
+});
+
+test('toWslPath translates Windows drive paths to /mnt/<drive> and preserves POSIX paths', () => {
+  assert.equal(toWslPath('C:\\Users\\dev\\raytrace\\lima.yaml'), '/mnt/c/Users/dev/raytrace/lima.yaml');
+  assert.equal(toWslPath('D:/Projects/app/'), '/mnt/d/Projects/app');
+  assert.equal(toWslPath('/home/dev/.raytrace/lima'), '/home/dev/.raytrace/lima');
+});
+
+test('findLima and canDownload detect WSL2 Lima installations on win32', () => {
+  const wslList = Buffer.from('  NAME      STATE     VERSION\r\n* Ubuntu    Running   2\r\n', 'utf16le');
+  const runInstalled = (bin, args) => {
+    if (bin === 'wsl.exe' && args[0] === '--list') return { status: 0, stdout: wslList };
+    if (bin === 'wsl.exe' && args[3] === 'limactl') return { status: 0, stdout: 'limactl version 2.2.1\n' };
+    return { status: 1, stdout: '' };
+  };
+  assert.equal(canDownload({ platform: 'win32', run: runInstalled }), true);
+  assert.deepEqual(findLima({ platform: 'win32', run: runInstalled }), {
+    binary: 'limactl',
+    version: '2.2.1',
+    source: 'installed',
+    wslDistro: 'Ubuntu',
+  });
+
+  const runManaged = (bin, args) => {
+    if (bin === 'wsl.exe' && args[0] === '--list') return { status: 0, stdout: wslList };
+    if (bin === 'wsl.exe' && args[3] === 'limactl') return { status: 1, stdout: '' };
+    if (bin === 'wsl.exe' && args[3] === 'sh') return { status: 0, stdout: '/home/ubuntu' };
+    if (bin === 'wsl.exe' && args[3] === `/home/ubuntu/.raytrace/lima/${LIMA_VERSION}/bin/limactl`) {
+      return { status: 0, stdout: `limactl version ${LIMA_VERSION}\n` };
+    }
+    return { status: 1, stdout: '' };
+  };
+  assert.deepEqual(findLima({ platform: 'win32', run: runManaged }), {
+    binary: `/home/ubuntu/.raytrace/lima/${LIMA_VERSION}/bin/limactl`,
+    version: LIMA_VERSION,
+    source: 'managed',
+    old: undefined,
+    wslDistro: 'Ubuntu',
+  });
+});
+
+test('buildLimactlInvocation wraps limactl with wsl.exe when wslDistro is set', () => {
+  assert.deepEqual(
+    buildLimactlInvocation(['start', '--name', 'raytrace'], { binary: '/home/u/.raytrace/lima/2.2.1/bin/limactl', wslDistro: 'Ubuntu' }),
+    {
+      command: 'wsl.exe',
+      args: ['-d', 'Ubuntu', '--', '/home/u/.raytrace/lima/2.2.1/bin/limactl', 'start', '--name', 'raytrace'],
+      windowsHide: true,
+    },
+  );
+  assert.deepEqual(
+    buildLimactlInvocation(['shell', 'raytrace'], { binary: 'limactl', wslDistro: 'Ubuntu' }, { inherit: true }),
+    {
+      command: 'wsl.exe',
+      args: ['-d', 'Ubuntu', '--', 'limactl', 'shell', 'raytrace'],
+      windowsHide: false,
+    },
+  );
+  assert.deepEqual(
+    buildLimactlInvocation(['list'], { binary: '/usr/local/bin/limactl' }),
+    {
+      command: '/usr/local/bin/limactl',
+      args: ['list'],
+      windowsHide: false,
+    },
+  );
 });

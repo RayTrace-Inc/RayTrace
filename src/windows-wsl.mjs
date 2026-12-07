@@ -21,6 +21,49 @@ export function parseWslDistributions(output) {
   return entries;
 }
 
+/** Selects the default (or first ready) WSL2 Linux distribution, ignoring Docker Desktop. */
+export function selectWsl2Distro(run = spawnSync) {
+  const override = process.env.RAYTRACE_WSL_DISTRO?.trim();
+  if (override) return { name: override, version: 2, isDefault: true };
+  const list = run('wsl.exe', ['--list', '--verbose'], { timeout: 10000, windowsHide: true });
+  if (list.error || list.status !== 0) return null;
+  let firstV2 = null;
+  for (const line of decodeWsl(list.stdout).split(/\r?\n/)) {
+    const match = line.match(/^\s*(\*)?\s*(\S(?:.*?\S)?)\s{2,}\S+(?:\s+\S+)*?\s{2,}([12])\s*$/);
+    if (!match || /^docker-desktop(?:-data)?$/i.test(match[2])) continue;
+    const version = Number(match[3]);
+    if (version !== 2) continue;
+    const entry = { name: match[2], version: 2, isDefault: Boolean(match[1]) };
+    if (entry.isDefault) return entry;
+    if (!firstV2) firstV2 = entry;
+  }
+  return firstV2;
+}
+
+/** Converts a Windows path (e.g. C:\foo\bar) into its WSL mount path (/mnt/c/foo/bar). */
+export function toWslPath(winPath) {
+  const raw = String(winPath ?? '').trim();
+  if (!raw || raw.startsWith('/')) return raw;
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(raw);
+  if (drive) {
+    const rest = drive[2].replace(/\\/g, '/').replace(/\/+$/, '');
+    return rest ? `/mnt/${drive[1].toLowerCase()}/${rest}` : `/mnt/${drive[1].toLowerCase()}`;
+  }
+  return raw.replace(/\\/g, '/');
+}
+
+/** Builds wsl.exe arguments to run `command` inside `distro`. */
+export const wslCommandArgs = (distro, command, args = []) => ['-d', distro, '--', command, ...args];
+
+/** Runs a command inside a WSL2 distribution. */
+export function runInWsl(distro, command, args = [], options = {}, run = spawnSync) {
+  return run('wsl.exe', wslCommandArgs(distro, command, args), {
+    encoding: 'utf8',
+    windowsHide: true,
+    ...options,
+  });
+}
+
 /** Read-only diagnostics. A failed WSL command is not treated as an empty list. */
 export function windowsWslAdvice(run = spawnSync) {
   const list = run('wsl.exe', ['--list', '--verbose'], { timeout: 10000, windowsHide: true });

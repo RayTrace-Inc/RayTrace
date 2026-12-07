@@ -13,11 +13,11 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { totalmem } from 'node:os';
+import { totalmem, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { paths } from './paths.mjs';
 import { portInUse } from './proxy-process.mjs';
-import { windowsWslAdvice } from './windows-wsl.mjs';
+import { runInWsl, selectWsl2Distro, toWslPath, windowsWslAdvice } from './windows-wsl.mjs';
 
 export const LIMA_VERSION = '2.2.1';
 // Lima's release archives for each host, and their SHA-256 from the release's SHA256SUMS.
@@ -34,24 +34,65 @@ const MANAGED_LIMACTL = join(MANAGED, 'bin', 'limactl');
 // What the sandbox VM forwards to this machine: the evidence viewer.
 const VIEWER_PORT = 8798;
 
+function parseVersionText(stdout) {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(String(stdout ?? ''));
+  return match ? match.slice(1).map(Number) : null;
+}
+
 function version(binary) {
   const result = spawnSync(binary, ['--version'], { encoding: 'utf8' });
   if (result.error || result.status !== 0) return null;
-  const match = /(\d+)\.(\d+)\.(\d+)/.exec(result.stdout);
-  return match ? match.slice(1).map(Number) : null;
+  return parseVersionText(result.stdout);
 }
+
+function wslVersion(distro, binary, run = spawnSync) {
+  const result = runInWsl(distro, binary, ['--version'], {}, run);
+  if (result.error || result.status !== 0) return null;
+  return parseVersionText(result.stdout);
+}
+
+function wslHomeDir(distro, run = spawnSync) {
+  const res = runInWsl(distro, 'sh', ['-lc', 'printf %s "$HOME"'], {}, run);
+  if (res.error || res.status !== 0) return null;
+  const home = String(res.stdout ?? '').trim();
+  return home || null;
+}
+
+function wslReleaseKey(distro, run = spawnSync) {
+  const res = runInWsl(distro, 'uname', ['-m'], {}, run);
+  const arch = String(res.stdout ?? '').trim();
+  return arch === 'aarch64' || arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
+}
+
 const atLeast = (have, want) => have[0] > want[0] || (have[0] === want[0] && have[1] >= want[1]);
 const onPath = (name) => !spawnSync(process.platform === 'win32' ? 'where' : 'which', [name], { stdio: 'ignore' }).status;
 
 /** The limactl to run, and where it came from; null when there is none yet. */
-export function findLima() {
+export function findLima({ platform = process.platform, run = spawnSync, wslDistro = undefined } = {}) {
+  if (platform === 'win32') {
+    const distro = wslDistro ?? selectWsl2Distro(run)?.name ?? null;
+    if (!distro) return null;
+    const own = wslVersion(distro, 'limactl', run);
+    if (own && atLeast(own, MINIMUM)) return { binary: 'limactl', version: own.join('.'), source: 'installed', wslDistro: distro };
+    const home = wslHomeDir(distro, run);
+    if (home) {
+      const managedBin = `${home}/.raytrace/lima/${LIMA_VERSION}/bin/limactl`;
+      if (wslVersion(distro, managedBin, run)) {
+        return { binary: managedBin, version: LIMA_VERSION, source: 'managed', old: own?.join('.'), wslDistro: distro };
+      }
+    }
+    return own ? { binary: null, old: own.join('.'), wslDistro: distro } : null;
+  }
   const own = version('limactl');
   if (own && atLeast(own, MINIMUM)) return { binary: 'limactl', version: own.join('.'), source: 'installed' };
   if (existsSync(MANAGED_LIMACTL) && version(MANAGED_LIMACTL)) return { binary: MANAGED_LIMACTL, version: LIMA_VERSION, source: 'managed', old: own?.join('.') };
   return own ? { binary: null, old: own.join('.') } : null;
 }
 
-export const canDownload = () => Boolean(RELEASES[`${process.platform}-${process.arch}`]);
+export const canDownload = ({ platform = process.platform, run = spawnSync } = {}) => {
+  if (platform === 'win32') return Boolean(selectWsl2Distro(run));
+  return Boolean(RELEASES[`${platform}-${process.arch}`]);
+};
 /** Reads a Lima archive and reports interrupted downloads clearly. */
 export async function readLimaArchive(response) {
   try {
@@ -65,19 +106,56 @@ export async function readLimaArchive(response) {
 }
 
 /** Lima's release for this machine, downloaded, checked and unpacked into ~/.raytrace/lima. */
-export async function downloadLima(say) {
-  const [name, sha256] = RELEASES[`${process.platform}-${process.arch}`];
+export async function downloadLima(say, { platform = process.platform, run = spawnSync, wslDistro = undefined } = {}) {
+  const distro = platform === 'win32' ? (wslDistro ?? selectWsl2Distro(run)?.name ?? null) : null;
+  if (platform === 'win32' && !distro) {
+    throw new Error('Local sandboxes on Windows require a WSL2 Linux distribution (e.g. wsl --install -d Ubuntu).');
+  }
+  const releaseKey = platform === 'win32' ? wslReleaseKey(distro, run) : `${platform}-${process.arch}`;
+  const [name, sha256] = RELEASES[releaseKey];
   const url = `https://github.com/lima-vm/lima/releases/download/v${LIMA_VERSION}/lima-${LIMA_VERSION}-${name}.tar.gz`;
-  say(`Downloading Lima ${LIMA_VERSION} for ${name}...`);
+  say(`Downloading Lima ${LIMA_VERSION} for ${name}${distro ? ` (WSL2: ${distro})` : ''}...`);
   let response;
   try { response = await fetch(url, { signal: AbortSignal.timeout(300_000) }); } catch (error) {
     throw new Error(`Could not download Lima (${error.message}). Check your connection, or install Lima yourself: https://lima-vm.io/docs/installation/`);
   }
   if (!response.ok) throw new Error(`Could not download Lima: HTTP ${response.status} from ${url}`);
-    const archive = await readLimaArchive(response);
+  const archive = await readLimaArchive(response);
   if (createHash('sha256').update(archive).digest('hex') !== sha256) {
     throw new Error(`The Lima download did not match its pinned checksum, so it was not used. Install Lima yourself: https://lima-vm.io/docs/installation/`);
   }
+
+  if (platform === 'win32') {
+    const tmpArchive = join(tmpdir(), `raytrace-lima-${LIMA_VERSION}-${process.pid}.tar.gz`);
+    writeFileSync(tmpArchive, archive);
+    try {
+      const wslArchive = toWslPath(tmpArchive);
+      const script = [
+        'set -e',
+        `d="$HOME/.raytrace/lima/${LIMA_VERSION}"`,
+        'p="${d}.partial"',
+        'rm -rf "$p"',
+        'mkdir -p "$p"',
+        'tar -xzf "$1" -C "$p"',
+        'rm -rf "$d"',
+        'mv "$p" "$d"',
+        'printf %s "$d/bin/limactl"',
+      ].join('; ');
+      const unpacked = runInWsl(distro, 'sh', ['-lc', script, '_', wslArchive], {}, run);
+      if (unpacked.error || unpacked.status !== 0) {
+        throw new Error(`Could not unpack Lima inside WSL2 (${distro}): ${unpacked.stderr || unpacked.error?.message}`);
+      }
+      const managedBin = String(unpacked.stdout ?? '').trim();
+      if (!managedBin || !wslVersion(distro, managedBin, run)) {
+        throw new Error(`The downloaded Lima does not run inside WSL2 (${distro}: ${managedBin}).`);
+      }
+      say(`Lima ${LIMA_VERSION} is in WSL2 (${distro}): ${managedBin}`);
+      return { binary: managedBin, version: LIMA_VERSION, source: 'managed', wslDistro: distro };
+    } finally {
+      rmSync(tmpArchive, { force: true });
+    }
+  }
+
   // Unpacked beside the final folder and moved over, so a half-unpacked one is never used.
   const staging = `${MANAGED}.partial`;
   rmSync(staging, { recursive: true, force: true });
@@ -119,25 +197,49 @@ export async function checks({ vmRunning = false, runInVm = null } = {}) {
   const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix });
   const platform = process.platform;
 
+  const wslDistro = platform === 'win32' ? selectWsl2Distro() : null;
   if (platform === 'win32') {
-    const wsl = windowsWslAdvice();
-    row(false, 'platform', 'Native Windows cannot run the local sandbox VM; use a WSL2 Linux distribution or a cloud sandbox.', wsl.fix);
-    row(null, 'wsl', wsl.detail, wsl.fix);
+    if (wslDistro) {
+      row(true, 'platform', `Windows via WSL2 (${wslDistro.name})`);
+      row(true, 'wsl', `WSL2 distribution ready: ${wslDistro.name}`);
+    } else {
+      const wsl = windowsWslAdvice();
+      row(false, 'platform', 'Native Windows cannot run the local sandbox VM; install a WSL2 Linux distribution or use a cloud sandbox.', wsl.fix);
+      row(null, 'wsl', wsl.detail, wsl.fix);
+    }
+  } else if (platform !== 'darwin' && platform !== 'linux') {
+    row(false, 'platform', `${platform} is not supported for local sandboxes`);
   }
-  else if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
 
-  const lima = findLima();
-  if (lima?.binary) row(true, 'lima', `${lima.version} (${lima.source === 'managed' ? `downloaded by RayTrace, ${MANAGED}` : 'installed'})`);
-  else if (canDownload()) {
+  const lima = findLima({ platform, wslDistro: wslDistro?.name });
+  if (lima?.binary) {
+    const loc = lima.source === 'managed'
+      ? `downloaded by RayTrace${lima.wslDistro ? ` in WSL2 (${lima.wslDistro})` : `, ${MANAGED}`}`
+      : `installed${lima.wslDistro ? ` in WSL2 (${lima.wslDistro})` : ''}`;
+    row(true, 'lima', `${lima.version} (${loc})`);
+  } else if (canDownload({ platform })) {
     row(null, 'lima', `${lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed'}; RayTrace downloads Lima ${LIMA_VERSION} on the first \`raytrace sandbox create --local\``);
   } else {
     row(false, 'lima', lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed',
       platform === 'win32'
-        ? 'Lima has no native Windows build and RayTrace does not download it there; use WSL2 or a cloud sandbox: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md'
+        ? 'Install a WSL2 Linux distribution (e.g. wsl --install -d Ubuntu) or use a cloud sandbox: https://github.com/RayTrace-Inc/RayTrace/blob/main/docs/windows.md'
         : 'install Lima: https://lima-vm.io/docs/installation/');
   }
 
-  if (platform === 'darwin') {
+  if (platform === 'win32' && wslDistro) {
+    const archKey = wslReleaseKey(wslDistro.name);
+    const qemuBin = archKey === 'linux-arm64' ? 'qemu-system-aarch64' : 'qemu-system-x86_64';
+    const hasQemu = runInWsl(wslDistro.name, 'which', [qemuBin]).status === 0;
+    row(hasQemu, 'qemu', hasQemu ? `${qemuBin} (WSL2: ${wslDistro.name})` : `${qemuBin} not found in WSL2 (${wslDistro.name})`,
+      `wsl -d ${wslDistro.name} -- sudo apt update && wsl -d ${wslDistro.name} -- sudo apt install -y qemu-system`);
+    const hasKvm = runInWsl(wslDistro.name, 'test', ['-e', '/dev/kvm']).status === 0;
+    if (!hasKvm) row(null, 'kvm', `no /dev/kvm in WSL2 (${wslDistro.name}): the VM will use software emulation (slow; enable nestedVirtualization in .wslconfig if supported)`);
+    else {
+      const rwKvm = runInWsl(wslDistro.name, 'test', ['-r', '/dev/kvm', '-a', '-w', '/dev/kvm']).status === 0;
+      row(rwKvm, 'kvm', rwKvm ? `/dev/kvm (WSL2: ${wslDistro.name})` : `no access to /dev/kvm in WSL2 (${wslDistro.name})`,
+        `wsl -d ${wslDistro.name} -- sudo usermod -aG kvm $USER`);
+    }
+  } else if (platform === 'darwin') {
     const [major, minor = 0] = macVersion();
     // Lima uses Apple's own virtualization (vz) from macOS 13.5; before that, QEMU.
     if (major > 13 || (major === 13 && minor >= 5)) row(true, 'virtualization', `macOS ${major}.${minor}: Apple Virtualization, nothing to install`);

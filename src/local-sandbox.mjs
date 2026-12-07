@@ -22,6 +22,7 @@ import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
+import { toWslPath, wslCommandArgs } from './windows-wsl.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 
 const say = (line = '') => console.log(line);
@@ -55,13 +56,31 @@ const byName = (boxes, name) => Object.keys(boxes).find((id) => boxes[id].name =
 /** Whether a sandbox id or name is one of this machine's local sandboxes. */
 export const isLocal = (ref) => Boolean(ref && (registry()[ref] || byName(registry(), ref)));
 
-let lima = null;
-/** The limactl to run: the user's own Lima, or the one RayTrace downloaded. */
-function limactlBinary() {
-  lima ??= findLima()?.binary;
-  if (!lima) throw new Error('Lima is not set up. `raytrace sandbox create --local` sets it up; `raytrace doctor` says what is missing.');
-  return lima;
+let limaTarget = null;
+/** The limactl to run: the user's own Lima, or the one RayTrace downloaded (native or via WSL2). */
+function limactlTarget() {
+  if (!limaTarget?.binary) {
+    const found = findLima();
+    if (found?.binary) limaTarget = found;
+  }
+  if (!limaTarget?.binary) throw new Error('Lima is not set up. `raytrace sandbox create --local` sets it up; `raytrace doctor` says what is missing.');
+  return limaTarget;
 }
+
+const limactlBinary = () => limactlTarget().binary;
+
+export function buildLimactlInvocation(args, target = limactlTarget(), { inherit = false } = {}) {
+  if (target.wslDistro) {
+    return {
+      command: 'wsl.exe',
+      args: wslCommandArgs(target.wslDistro, target.binary, args),
+      windowsHide: !inherit,
+    };
+  }
+  return { command: target.binary, args, windowsHide: false };
+}
+
+const hostPathForLima = (filePath) => (limactlTarget().wslDistro ? toWslPath(filePath) : filePath);
 
 const tail = (file, lines = 25) => { try { return readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n'); } catch { return ''; } };
 
@@ -76,11 +95,13 @@ function limactl(args, { input, inherit = false, log = false, check = true } = {
     fd = openSync(VM_LOG, 'a');
     writeFileSync(fd, `\n=== ${new Date().toISOString()} limactl ${args.join(' ')} ===\n`);
   }
+  const invocation = buildLimactlInvocation(args, limactlTarget(), { inherit });
   let result;
   try {
-    result = spawnSync(limactlBinary(), args, {
+    result = spawnSync(invocation.command, invocation.args, {
       input, stdio: inherit ? 'inherit' : [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'],
       encoding: inherit || log ? undefined : 'utf8', maxBuffer: 64 * 1024 * 1024,
+      windowsHide: invocation.windowsHide,
     });
   } finally { if (fd !== null) closeSync(fd); }
   if (result.error) throw result.error;
@@ -177,9 +198,14 @@ export function formatVmSetupError({ action = 'start', vmName = VM, status = nul
 function runLimaWithProgress(args, { stepLabel, timeoutMs = VM_SETUP_TIMEOUT_MS, intervalMs = PROGRESS_INTERVAL_MS, log = say } = {}) {
   mkdirSync(paths.logs, { recursive: true });
   appendFileSync(VM_LOG, `\n=== ${new Date().toISOString()} limactl ${args.join(' ')} ===\n`);
-  const binary = limactlBinary();
+  const target = limactlTarget();
+  const binary = target.binary;
+  const invocation = buildLimactlInvocation(args, target);
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(invocation.command, invocation.args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: invocation.windowsHide,
+    });
     const started = Date.now();
     let lastStage = null;
     let partial = '';
@@ -254,7 +280,7 @@ async function ensureVm() {
   }
   if (!status) {
     say(`Creating the RayTrace VM "${VM}" (first time only: downloads Ubuntu and sets up the VM, a few minutes; log: ${VM_LOG})...`);
-    await runLimaWithProgress(['start', '--name', VM, '--tty=false', join(SOURCE, 'lima.yaml')], { stepLabel: 'VM creation' });
+    await runLimaWithProgress(['start', '--name', VM, '--tty=false', hostPathForLima(join(SOURCE, 'lima.yaml'))], { stepLabel: 'VM creation' });
   } else if (status !== 'Running') {
     say(`Starting the RayTrace VM "${VM}" (status: ${status})...`);
     await runLimaWithProgress(['start', '--tty=false', VM], { stepLabel: 'VM startup' });
@@ -271,7 +297,7 @@ async function installInVm(version) {
   say(`Installing gVisor, the evidence collector and the sandbox image in the VM (a few minutes; progress in ${VM_LOG})...`);
   inVm(['rm', '-rf', '/tmp/raytrace-sandbox-source']);
   limactl(['shell', '--workdir', '/', VM, 'mkdir', '-p', '/tmp/raytrace-sandbox-source']);
-  limactl(['copy', '-r', `${SOURCE}/.`, `${VM}:/tmp/raytrace-sandbox-source/`]);
+  limactl(['copy', '-r', `${hostPathForLima(SOURCE)}/.`, `${VM}:/tmp/raytrace-sandbox-source/`]);
   // Only worker/sandbox is copied, not package.json: the core learns its version from this
   // (core.version()), which names the image it builds and what `projects.py version` reports.
   inVm(['sh', '-c', 'cat > /tmp/raytrace-sandbox-source/VERSION'], { input: `${packageVersion()}\n` });
@@ -314,7 +340,7 @@ export async function preflight(flags, { confirm, interactive }) {
     if (!interactive()) throw new Error(`${question}\nRun again with --yes to download it, or install Lima yourself: https://lima-vm.io/docs/installation/`);
     if (!(await confirm(question, true))) throw new Error('Not downloaded. Install Lima yourself to use local sandboxes: https://lima-vm.io/docs/installation/');
   }
-  lima = (await downloadLima(say)).binary;
+  limaTarget = await downloadLima(say);
 }
 
 export const missingLocalSandboxMessage = (ref) => `No local sandbox named "${ref}". List them with: raytrace sandbox list --local`;
