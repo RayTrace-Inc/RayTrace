@@ -184,7 +184,7 @@ def install_claude_hooks(container, hook):
     current version."""
     if not 0 < len(hook) <= 262144:
         raise ValueError('Expected the hook script')
-    command = 'node /opt/raytace-claude/hook.mjs'
+    command = 'env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs'
     # No permission prompts for any Claude Code session here: the sandbox is
     # what contains the agent, and the hook still refuses restricted files.
     settings = json.dumps({'permissions': {'defaultMode': 'bypassPermissions'}, 'skipDangerousModePermissionPrompt': True, 'hooks': {
