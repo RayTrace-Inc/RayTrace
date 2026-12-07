@@ -422,3 +422,27 @@ test('reported_check flags signal-killed processes that report exit 0 and agrees
     assert.equal(row.reported_check, 'agrees');
   });
 });
+
+test('exchanges recorded with query-string routes are returned by exchangeRows and turnExchanges while sub-routes stay excluded', () => withStore((store) => {
+  const routes = [
+    { id: 'q_msg', route: '/v1/messages?beta=true', prompt: 'Query messages prompt' },
+    { id: 'q_res', route: '/v1/responses?beta=1', prompt: 'Query responses prompt' },
+    { id: 'q_chat', route: '/v1/chat/completions?stream=true', prompt: 'Query chat prompt' },
+  ];
+  for (const item of routes) {
+    store.recordExchange({ ...exchange(item.id, [{ role: 'user', type: 'message', content: item.prompt }], []), route: item.route });
+  }
+  store.recordExchange({ ...exchange('q_count', [{ role: 'user', type: 'message', content: 'Ignored count' }], []), route: '/v1/messages/count_tokens?beta=true' });
+  store.recordExchange({ ...exchange('q_compact', [{ role: 'user', type: 'message', content: 'Ignored compact' }], []), route: '/v1/responses/compact?foo=1' });
+
+  const latest = store.exchangeRows({});
+  assert.deepEqual(latest.map((r) => r.span_id), ['q_msg', 'q_res', 'q_chat']);
+  assert.deepEqual(store.exchangeRows({ history: true }).map((r) => r.span_id), ['q_msg', 'q_res', 'q_chat']);
+  assert.deepEqual(store.exchangeRows({ externalSession: SESSION }).map((r) => r.span_id), ['q_msg', 'q_res', 'q_chat']);
+
+  for (const row of latest) {
+    const byTurn = store.turnExchanges(row.trace_id);
+    assert.equal(byTurn.length, 1);
+    assert.equal(byTurn[0].span_id, row.span_id);
+  }
+}));

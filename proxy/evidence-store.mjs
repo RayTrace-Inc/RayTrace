@@ -37,7 +37,7 @@ const nsText = (value) => (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(va
 const intOrNull = (value) => (Number.isInteger(Number(value)) && value !== null && value !== '' ? Number(value) : null);
 const marks = (list) => list.map(() => '?').join(',');
 const CALL_TYPES = /function_call|tool_use|tool_call/i;
-const ROUTES = `(e.route LIKE '%/responses' OR e.route LIKE '%/messages' OR e.route LIKE '%/chat/completions')`;
+const ROUTES = `(e.route LIKE '%/responses' OR e.route LIKE '%/responses?%' OR e.route LIKE '%/messages' OR e.route LIKE '%/messages?%' OR e.route LIKE '%/chat/completions' OR e.route LIKE '%/chat/completions?%')`;
 const DECODER_VERSION = 'gvisor-collector-1';
 const ATTRIBUTOR_VERSION = 'causal-window-1';
 
