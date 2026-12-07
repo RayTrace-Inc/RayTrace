@@ -152,6 +152,7 @@ test('doctor supports both human and --json output modes with matching checks an
   assert.ok(cliData.checks.some((c) => c.label === 'settings' && c.ok === false));
   assert.ok(cliData.checks.some((c) => c.label === 'claude code hook' && c.ok === null));
   assert.ok(cliData.problems >= 1);
+  assert.match(cliData.checks.find((c) => c.label === 'proxy').detail, /\b8797\b/);
 
   // Fixing settings reduces problem count and keeps exit code identical between modes.
   writeFileSync(join(home, 'config.env'), 'RAYTACE_PORT=59999\n', { mode: 0o600 });
@@ -162,6 +163,47 @@ test('doctor supports both human and --json output modes with matching checks an
   assert.equal(fixedJson.status, fixedHuman.status);
   const fixedData = JSON.parse(fixedJson.stdout);
   assert.ok(fixedData.checks.some((c) => c.label === 'settings' && c.ok === true));
+  assert.match(fixedData.checks.find((c) => c.label === 'proxy').detail, /\b59999\b/);
   assert.equal(fixedData.problems, cliData.problems - 1);
   assert.equal(fixedJson.status, fixedData.problems > 0 ? 1 : 0);
 });
+
+for (const port of ['abc', '0', '-1', '65536', null]) {
+  test(`doctor reports ${port === null ? 'an unreadable settings file' : `invalid port ${port}`} in both output modes`, (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'raytrace-doctor-config-'));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const config = join(home, 'config.env');
+    if (port === null) mkdirSync(config);
+    else writeFileSync(config, `RAYTACE_PORT=${port}\n`, { mode: 0o600 });
+    const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+    const env = { ...process.env, RAYTRACE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'), RAYTRACE_NO_UPDATE_CHECK: '1' };
+    const result = (flags) => spawnSync(process.execPath, [cli, 'doctor', ...flags], {
+      encoding: 'utf8', env, timeout: 15_000,
+    });
+    const json = result(['--json']);
+    const human = result([]);
+    for (const run of [json, human]) {
+      assert.ifError(run.error);
+      assert.equal(run.status, 1);
+      assert.equal(run.stderr, '');
+    }
+
+    const { checks, problems } = JSON.parse(json.stdout);
+    const settings = checks.filter(({ label }) => label === 'settings');
+    assert.equal(settings.length, 1);
+    assert.equal(settings[0].ok, false);
+    assert.match(settings[0].detail, port === null ? /malformed config/ : /RAYTACE_PORT.*1 to 65535/);
+    if (port !== null) assert.ok(settings[0].detail.includes(JSON.stringify(port)));
+    assert.ok(problems >= 1);
+    const proxy = checks.find(({ label }) => label === 'proxy');
+    assert.equal(proxy.ok, null);
+    assert.match(proxy.detail, /skipped/);
+    for (const label of ['node', 'sandbox bridge', 'database']) {
+      assert.ok(checks.some((check) => check.label === label));
+    }
+    assert.match(human.stdout, /^✗ settings\s+/m);
+    assert.match(human.stdout, /^· proxy\s+skipped/m);
+    assert.match(human.stdout, /Local sandboxes/);
+    assert.ok(human.stdout.includes(`${problems} problem${problems === 1 ? '' : 's'} found.`));
+  });
+}
