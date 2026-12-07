@@ -49,7 +49,7 @@ test('recapOutline builds steps with exchange notes, tool results, sandbox statu
       },
       {
         title: 'Tool result: Bash',
-        raw: JSON.stringify({ call_id: 'call-2', output: 'Build log...\nProcess exited with code 2' }),
+        raw: JSON.stringify({ call_id: 'call-2', output: 'Wall time: 0.4 seconds\nProcess exited with code 2\nOutput:\nBuild log...' }),
       },
       {
         title: 'Tool result: Bash',
@@ -132,6 +132,25 @@ test('recapOutline builds steps with exchange notes, tool results, sandbox statu
   assert.equal(outline.steps[3].asked, 'WebFetch');
   assert.equal(outline.steps[3].agent_was_told, undefined);
   assert.equal(outline.steps[3].sandbox_observed, undefined);
+});
+
+test('recapOutline reads failures from the runner, not from command output', () => {
+  const results = [
+    // Claude Code's Bash tool: a failed command is an error result starting "Exit code N".
+    { call_id: 'cc-fail', is_error: true, output: 'Exit code 1\nFAIL test/x.test.js' },
+    // Codex's older shell tool: a JSON string with the exit code in its metadata.
+    { call_id: 'legacy-fail', output: JSON.stringify({ output: 'make: *** Error 2', metadata: { exit_code: 2 } }) },
+    // A command whose own output merely mentions an exit line did not fail.
+    { call_id: 'log-ok', output: 'step 3... Process exited with code 1 (retrying)\nall good' },
+    // Codex's runner header reporting success.
+    { call_id: 'codex-ok', output: 'Wall time: 0.2 seconds\nProcess exited with code 0\nOutput:\nerror: none found' },
+  ];
+  const outline = recapOutline({
+    title: 'Run the tests',
+    events: results.map((raw) => ({ title: 'Tool result: Bash', raw: JSON.stringify(raw) })),
+    callVerifications: results.map(({ call_id }) => ({ call_id, exchange_id: 'ex-1', name: 'Bash', proposed: 'npm test' })),
+  });
+  assert.deepEqual(outline.steps.map((step) => step.agent_was_told.state), ['failed', 'failed', 'ok', 'ok']);
 });
 
 test('recapOutline omits sandbox_observed outside a sandbox and truncates runs exceeding 80 steps', () => {

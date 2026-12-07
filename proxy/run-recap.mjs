@@ -20,6 +20,7 @@
  * Pure functions; the proxy and the hosted evidence service do the I/O.
  */
 import { digest } from './experiment-engine.mjs';
+import { toolResultFacts, toolResultStatus } from './tool-metadata.mjs';
 
 export const RECAP_VERSION = 1;
 export const DEFAULT_OBSERVER = 'anthropic/claude-sonnet-5.5';
@@ -34,8 +35,12 @@ function reported(resultsByCall, callId) {
   const raw = resultsByCall.get(callId);
   if (!raw) return null;
   const output = typeof raw.output === 'string' ? raw.output : JSON.stringify(raw.output ?? '');
-  const code = Number(output.match(/Process exited with code (\d+)/)?.[1] ?? NaN);
-  const failed = Number.isFinite(code) ? code !== 0 : /^\s*(error|failed)|Rejected\(/i.test(output.slice(0, 120));
+  // Trust what the runner reported (an error flag, an exit code in its header or
+  // metadata) over the text: a command's own output can say "exited with code 1".
+  const status = toolResultStatus(raw);
+  const { exitCode } = toolResultFacts(raw);
+  const failed = status === 'Failed' || (exitCode != null && exitCode !== 0)
+    || (status !== 'Successful' && exitCode == null && /^\s*(error|failed)|Rejected\(/i.test(output.slice(0, 120)));
   return { state: failed ? 'failed' : 'ok', says: clip(output, 160) };
 }
 
