@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { paths } from './paths.mjs';
 import { call } from './api.mjs';
-import { createRedactor, secretAssignmentPattern, looksLikeSecretValue } from '../proxy/redact.mjs';
+import { createRedactor, secretAssignmentPattern, isReference } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -24,10 +24,12 @@ const COMMAND_CHARS = 120;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
 // Report-specific rules layered around the canonical `redact()` function:
-// bare Bearer tokens, 12-15 char high-entropy assignments, CLI flag secrets
-// (`--token VALUE`), and passwords inside URLs (`scheme://user:PASSWORD@host`).
+// bare Bearer tokens, truncated PEM keys, strict 8+ char `name=value`
+// assignments (public PR comments prefer over-masking to leaking a secret),
+// CLI flag secrets (`--token VALUE`), and URL passwords (`scheme://user:PASS@host`).
 const BEARER_TOKEN = /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g;
-const SHORT_NAMED_SECRET = secretAssignmentPattern(12, 15);
+const TRUNCATED_PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const NAMED_SECRET = secretAssignmentPattern(8, null, { stopChars: '&' });
 // A CLI flag with a space: `--token VALUE`. A `$VAR` or `${VAR}` is a
 // reference, not a secret, so it stays readable.
 const FLAG_SECRET = /(--?(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd)\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
@@ -39,15 +41,15 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\
 // redactionSettings): traces were already masked at write time, and
 // text posted to a public PR comment should stay masked even with
 // RAYTACE_REDACT=off locally.
-const reportRedactor = createRedactor({ extraPatterns: [BEARER_TOKEN] });
+const reportRedactor = createRedactor({ assignments: false, extraPatterns: [TRUNCATED_PEM, BEARER_TOKEN] });
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
   const first = reportRedactor.redact(String(text ?? ''));
   let count = first.count;
   let out = count > 0 ? first.text.replace(/\[REDACTED:[a-z0-9_]+\]/g, '[REDACTED]') : first.text;
-  out = out.replace(SHORT_NAMED_SECRET, (match, name, value) => {
-    if (!looksLikeSecretValue(value, { minLength: 12 })) return match;
+  out = out.replace(NAMED_SECRET, (match, name, value) => {
+    if (isReference(value)) return match;
     count += 1;
     return `${name}[REDACTED]`;
   });

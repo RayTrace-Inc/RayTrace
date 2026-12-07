@@ -83,17 +83,28 @@ test('formatReport redacts secrets before wrapping in <code> tags and ignores sh
   assert.doesNotMatch(withShortValue, /hidden\./);
 });
 
-test('reportSecrets preserves ordinary settings, placeholders, and git SHAs next to secret words', () => {
-  for (const safe of [
-    'export token=12345678',
-    'export token=deadbeef1234',
-    'export token=changeme_please',
-    'export secret=production',
-    'token_sha=0123456789abcdef0123456789abcdef01234567',
+test('reportSecrets masks strict 8+ char name=value secrets and truncated PEMs, while keeping references', () => {
+  for (const [input, expected] of [
+    ['API_KEY=x7Kq9pZ2', 'API_KEY=[REDACTED]'],
+    ['token=Zq81mLx0', 'token=[REDACTED]'],
+    ['AUTH_TOKEN=correcthorsebatterystaple', 'AUTH_TOKEN=[REDACTED]'],
+    ['password=test_9xK2mQp8', 'password=[REDACTED]'],
+    ['curl "https://api.example.com/v1?api_key=x7Kq9pZ2&page=2"', 'curl "https://api.example.com/v1?api_key=[REDACTED]&page=2"'],
+    ['echo -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA...', 'echo [REDACTED]'],
   ]) {
-    const { text, count } = redactSecrets(safe);
-    assert.equal(text, safe);
-    assert.equal(count, 0, safe);
+    const { text, count } = redactSecrets(input);
+    assert.equal(text, expected);
+    assert.equal(count, 1, input);
+  }
+
+  for (const ref of [
+    'export API_KEY=$MY_API_KEY',
+    'export token=${DEPLOY_TOKEN}',
+    'secret=process.env.MY_SECRET',
+  ]) {
+    const { text, count } = redactSecrets(ref);
+    assert.equal(text, ref);
+    assert.equal(count, 0, ref);
   }
 });
 

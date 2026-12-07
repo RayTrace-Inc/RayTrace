@@ -37,10 +37,10 @@ for (const [name, token] of TOKENS) {
   });
 }
 
-test('short assignment window differs from canonical only in length bounds', () => {
+test('report assignment pattern shares the canonical shape with ampersand stop-char', () => {
   const canonical = secretAssignmentPattern().source;
-  const short = secretAssignmentPattern(12, 15).source;
-  assert.equal(short.replace('{12,15}', '{8,}'), canonical);
+  const report = secretAssignmentPattern(8, null, { stopChars: '&' }).source;
+  assert.equal(report.replace('&]{8,})', ']{8,})'), canonical);
 });
 
 test('provider secret patterns live only in proxy/redact.mjs', () => {

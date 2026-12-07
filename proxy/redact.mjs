@@ -84,9 +84,9 @@ export const DEFAULT_RULES = [
 // around them: `NAME=value`, `name: value`, `"name": "value"`, including
 // JSON-escaped quotes when values live inside serialized payloads.
 const SECRET_WORDS = '(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pwd|credentials?|auth[_-]?key)';
-function assignmentPattern(length) {
+function assignmentPattern(length, stopChars = '') {
   return new RegExp(
-    `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*(?:\\\\*["'])?\\s*(?::|=|:=|=>)\\s*(?:\\\\*["'])?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]${length})`,
+    `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*(?:\\\\*["'])?\\s*(?::|=|:=|=>)\\s*(?:\\\\*["'])?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\${stopChars}]${length})`,
     'gi',
   );
 }
@@ -97,13 +97,18 @@ const ASSIGNMENT = assignmentPattern('{8,}');
  * The canonical assignment pattern with a custom value-length window, so
  * callers overlaying a shorter check do not copy the pattern.
  */
-export function secretAssignmentPattern(minLength = 8, maxLength = null) {
-  return assignmentPattern(maxLength == null ? `{${minLength},}` : `{${minLength},${maxLength}}`);
+export function secretAssignmentPattern(minLength = 8, maxLength = null, { stopChars = '' } = {}) {
+  return assignmentPattern(maxLength == null ? `{${minLength},}` : `{${minLength},${maxLength}}`, stopChars);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
+
+/** True when a value is an env/template reference rather than a literal secret. */
+export function isReference(value) {
+  return REFERENCE.test(String(value ?? ''));
+}
 const PATHLIKE = /^(?:\.{0,2}\/|~\/|[A-Za-z]:\\|https?:\/\/)/;
 const PLACEHOLDER = /^(?:x+|\*+|\.+|-+|your[_-]|my[_-]|example|placeholder|changeme|redacted|dummy|test|null|none|undefined|true|false)/i;
 
