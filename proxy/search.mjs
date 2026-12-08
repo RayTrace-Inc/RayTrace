@@ -177,7 +177,7 @@ export function parseSearchQuery(input = '') {
     if (!token.phrase) {
       const bare = token.value.toLowerCase();
       if (!token.negated && (bare === 'failed' || bare === 'failure')) { filters.push({ field: 'outcome', value: 'failed', negated: false }); continue; }
-      const fieldMatch = token.value.match(/^([a-z_]+):(.*)$/i);
+      const fieldMatch = /^[a-z][a-z0-9+.-]*:\/\//i.test(token.value) ? null : token.value.match(/^([a-z_]+):(.*)$/i);
       if (fieldMatch) {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
         if (KNOWN_FIELDS.has(field)) { filters.push({ field, value: fieldMatch[2], negated: token.negated }); continue; }
