@@ -554,7 +554,7 @@ if (command === 'search') {
   } catch (error) { console.error(`${error.message}\n\n${usage}`); process.exit(2); }
   const { searchCommand } = await import('../src/traces.mjs');
   try {
-    searchCommand(parsed.positionals.join(' '), {
+    const result = searchCommand(parsed.positionals.join(' '), {
       sandbox: parsed.values.sandbox ?? null,
       signatures: Boolean(parsed.values.signatures),
       from: parsed.values.from ?? null,
@@ -563,7 +563,9 @@ if (command === 'search') {
       offset: parsed.values.offset,
       json: Boolean(parsed.values.json),
     });
-    process.exit(0);
+    // Wait for piped JSON output before exiting with the query status.
+    if (parsed.values.json) await new Promise((resolve) => process.stdout.write('', resolve));
+    process.exit(result.error ? 1 : 0);
   } catch (error) {
     console.error(`raytrace search: ${error.message}`);
     process.exit(error?.exitCode === 2 ? 2 : 1);
