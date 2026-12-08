@@ -124,6 +124,14 @@ Traces, sharing & PR reports:
   raytrace report <trace-id> [--pr <number>] [--sandbox <rtp-id>] [--link] [--dry-run]
                                             generate or post a redacted PR summary via gh
 
+File access policy (.raytrace/files.yaml):
+  raytrace policy init [--force] [--path <file>]
+                                            write a starter policy into .raytrace/files.yaml
+  raytrace policy validate [--policy <file>] [--json]
+                                            parse the active policy and show its effective settings
+  raytrace policy check <path> [--op <read|write|delete|execute|access>] [--policy <file>] [--json]
+                                            decide a path against the policy (exits 1 on deny)
+
 AI features in the dashboard (summaries, recaps, Chain of thought), on your own key:
   raytrace key                              which keys are set
   raytrace key openrouter [--remove]        set or remove your OpenRouter key
@@ -570,6 +578,79 @@ if (command === 'search') {
   }
 }
 
+if (command === 'policy') {
+  const usage = 'Usage: raytrace policy init [--force] [--path <file>] | validate [--policy <file>] [--json] | check <path> [--op <read|write|delete|execute|access>] [--policy <file>] [--json]';
+  const [sub, ...subRest] = rest;
+  if (!sub) { console.error(usage); process.exit(2); }
+  const { initPolicy, validatePolicy, checkPolicy, PolicyUsageError } = await import('../src/policy.mjs');
+  try {
+    if (sub === 'init') {
+      let parsed;
+      try {
+        parsed = parseArgs({ args: subRest, strict: true, allowPositionals: false, options: {
+          force: { type: 'boolean', short: 'f' },
+          path: { type: 'string' },
+        } });
+      } catch (error) { console.error(`${error.message}\n\nUsage: raytrace policy init [--force] [--path <file>]`); process.exit(2); }
+      const result = initPolicy({ targetPath: parsed.values.path ?? null, force: Boolean(parsed.values.force) });
+      console.log(`${result.created ? 'created' : 'overwrote'} ${result.path}`);
+      process.exit(0);
+    }
+    if (sub === 'validate') {
+      let parsed;
+      try {
+        parsed = parseArgs({ args: subRest, strict: true, allowPositionals: false, options: {
+          policy: { type: 'string' },
+          json: { type: 'boolean' },
+        } });
+      } catch (error) { console.error(`${error.message}\n\nUsage: raytrace policy validate [--policy <file>] [--json]`); process.exit(2); }
+      const result = validatePolicy({ policyPath: parsed.values.policy ?? null });
+      if (parsed.values.json) console.log(JSON.stringify(result, null, 2));
+      else if (result.valid) {
+        console.log(`policy: ${result.path ?? 'built-in defaults'} (${result.source})`);
+        console.log(`default_action: ${result.default_action} · outside_workspace: ${result.outside_workspace} · use_defaults: ${result.use_defaults}`);
+        console.log(`rules: ${result.rules} user · ${result.builtin_rules} built-in`);
+      } else console.error(`raytrace policy validate: ${result.error}`);
+      process.exit(result.valid ? 0 : 1);
+    }
+    if (sub === 'check') {
+      let parsed;
+      try {
+        parsed = parseArgs({ args: subRest, strict: true, allowPositionals: true, options: {
+          op: { type: 'string' },
+          policy: { type: 'string' },
+          json: { type: 'boolean' },
+        } });
+      } catch (error) { console.error(`${error.message}\n\nUsage: raytrace policy check <path> [--op <read|write|delete|execute|access>] [--policy <file>] [--json]`); process.exit(2); }
+      const [targetPath, ...extra] = parsed.positionals;
+      if (!targetPath || extra.length) {
+        console.error('Usage: raytrace policy check <path> [--op <read|write|delete|execute|access>] [--policy <file>] [--json]');
+        process.exit(2);
+      }
+      const decision = checkPolicy(targetPath, {
+        operation: parsed.values.op ?? null,
+        policyPath: parsed.values.policy ?? null,
+      });
+      if (parsed.values.json) console.log(JSON.stringify(decision, null, 2));
+      else {
+        console.log(`${decision.action}  ${decision.path}`);
+        console.log(`  rule: ${decision.rule}${decision.source ? ` (${decision.source})` : ''}`);
+        if (decision.reason) console.log(`  reason: ${decision.reason}`);
+        console.log(`  canonical: ${decision.canonical_path || '(unresolved)'}`);
+      }
+      // Deny is the decision CI cares about: exit non-zero so a policy check
+      // can gate a pipeline the same way the sandbox gates the agent.
+      process.exit(decision.action === 'deny' ? 1 : 0);
+    }
+    console.error(unknownCommand(sub, ['init', 'validate', 'check'], 'policy'));
+    process.exit(2);
+  } catch (error) {
+    if (error instanceof PolicyUsageError || error?.exitCode === 2) { console.error(`raytrace policy ${sub}: ${error.message}`); process.exit(2); }
+    console.error(`raytrace policy ${sub}: ${error.message}`);
+    process.exit(1);
+  }
+}
+
 const commandOptions = {
   setup: {
     yes: { type: 'boolean', short: 'y' },
@@ -602,7 +683,7 @@ const actions = {
 const run = actions[command];
 
 if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
+  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
   console.error(unknownCommand(command, names)); process.exit(2);
 }
 try { await run(); }

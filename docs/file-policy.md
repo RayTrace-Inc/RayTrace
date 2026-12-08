@@ -23,6 +23,25 @@ RayTrace looks for the policy in this order:
 A policy file that exists but cannot be parsed is an error, not a silent
 fallback. The error names the file and the line.
 
+## From the command line
+
+`raytrace policy` runs the same parser and matcher the sandbox uses, so a
+reviewer or CI can check a policy without starting a sandbox:
+
+```sh
+raytrace policy init                      # write a starter .raytrace/files.yaml
+raytrace policy validate                  # parse it and show the effective settings
+raytrace policy check secrets/id_rsa      # decide one path against the policy
+raytrace policy check ~/.ssh/id_rsa --op read
+```
+
+`validate` exits `1` and prints the parser's message when the file does not
+parse. `check` prints the decision, the matched rule, its reason and the
+canonical path, and exits `1` only when the decision is `deny` — `warn` and
+`allow` exit `0`, so a deny check can gate a pipeline while a warning stays
+informational. Both accept `--policy <file>` to point at a file outside the
+discovery order and `--json` for scripts.
+
 ## Format
 
 ```yaml
