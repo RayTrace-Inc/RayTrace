@@ -84,7 +84,7 @@ export function splitExchange(row, replayReason = () => undefined, redactPreview
     }
     if (/message|text/i.test(item?.type || '')) steps.push({ ...event('model', 'Model answer', shortened(redactPreview(extractText(item)), 180) || 'Message completed', completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
   }
-  steps.push(event('model', `Exchange complete · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
+  steps.push(event('model', `${row.cancelled ? 'Exchange cancelled' : 'Exchange complete'} · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: row.cancelled ? 'cancelled' : response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
   return steps;
 }
 export async function readTraces(db, {

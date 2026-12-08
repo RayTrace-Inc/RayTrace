@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readTraces } from './trace-view.mjs';
+import { readTraces, splitExchange } from './trace-view.mjs';
 
 test('file edit claims compare only to earlier observed snapshots', async () => {
  const request={payload:{model:'test',input:[]}};
@@ -193,4 +193,11 @@ test('readTraces extracts Anthropic /v1/messages tool_use proposals, nested tool
   assert.equal(JSON.parse(resultEvent.raw).call_id, 'toolu_anth_1');
   const answerEvent = trace.events.find((e) => e.title === 'Model answer');
   assert.equal(answerEvent.testClaims, undefined);
+});
+
+test('an exchange the client cancelled reads as cancelled, not complete', () => {
+  const row = { span_id: 'cut', timestamp: '2026-12-08T10:00:00.000Z', completed_at: '2026-12-08T10:00:01.000Z',
+    request: { bytes: 10, payload: { input: [{ role: 'user', content: 'Hello' }] } }, response: { status: 200, bytes: 4, payload: { stream: true, events: [] } } };
+  assert.equal(splitExchange(row).at(-1).title, 'Exchange complete · 200');
+  assert.equal(splitExchange({ ...row, cancelled: true }).at(-1).title, 'Exchange cancelled · 200');
 });

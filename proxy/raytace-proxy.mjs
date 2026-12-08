@@ -1007,11 +1007,19 @@ const server = createServer(async (req, res) => {
   const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rtp-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
     ? { session_id: sessionId, session_started_at: new Date(sessionStartedAt).toISOString() } : fallbackSession;
   const requestPayload = routed.payload;
+  let reqPathname = String(req.url || '').split('?')[0];
+  try { reqPathname = new URL(req.url || '/', 'http://localhost').pathname; } catch { /* keep fallback */ }
+  const requestRecord = () => ({ headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) });
   const upstreamAbort = new AbortController();
   res.once('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
+  let recordingStarted = false;
+  // Keep transport facts for an interrupted response, even before headers.
+  const received = { status: null, headers: null, chunks: [], bytes: 0, capture: true, digest: createHash('sha256') };
   try {
     const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half', signal: upstreamAbort.signal });
+    upstreamAbort.signal.throwIfAborted();
     const contentType = response.headers.get('content-type') || '';
+    received.status = response.status; received.headers = Object.fromEntries(response.headers);
     const streaming = contentType.includes('text/event-stream');
     let responseBody; let responseBytes; let responseSha;
     if (streaming) {
@@ -1020,26 +1028,26 @@ const server = createServer(async (req, res) => {
       delete downstreamHeaders['transfer-encoding'];
       delete downstreamHeaders['content-length'];
       res.writeHead(response.status, downstreamHeaders);
-      const chunks = []; let bytes = 0; let capture = true; const digest = createHash('sha256');
+      const { chunks, digest } = received;
       for await (const part of response.body ?? []) {
-        const chunk = Buffer.from(part); bytes += chunk.length; digest.update(chunk);
-        if (capture && bytes <= maxBodyBytes) chunks.push(chunk);
-        else { capture = false; chunks.length = 0; }
+        const chunk = Buffer.from(part); received.bytes += chunk.length; digest.update(chunk);
+        if (received.capture && received.bytes <= maxBodyBytes) chunks.push(chunk);
+        else { received.capture = false; chunks.length = 0; }
         if (!res.write(chunk)) await once(res, 'drain', { signal: upstreamAbort.signal });
       }
-      responseBody = capture ? Buffer.concat(chunks) : null;
-      responseBytes = bytes; responseSha = digest.digest('hex');
+      upstreamAbort.signal.throwIfAborted();
+      responseBody = received.capture ? Buffer.concat(chunks) : null;
+      responseBytes = received.bytes; responseSha = digest.digest('hex');
       // The client has every byte; finish its response now so a failure while
       // recording below can't cut off a stream that already completed.
       res.end();
     } else { responseBody = Buffer.from(await response.arrayBuffer()); responseBytes = responseBody.length; responseSha = hash(responseBody); }
+    upstreamAbort.signal.throwIfAborted();
     let responsePayload = null;
     if (responseBody && responseBody.length <= maxBodyBytes) {
       if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
-    let reqPathname = String(req.url || '').split('?')[0];
-    try { reqPathname = new URL(req.url || '/', 'http://localhost').pathname; } catch { /* keep fallback */ }
     if (reqPathname === '/v1/chat/completions') responsePayload = normalizeChatCompletion(responsePayload);
     const replayHeaders = routed.headers;
     if (requestPayload && responsePayload && reqPathname.endsWith('/responses') && response.ok) {
@@ -1049,7 +1057,8 @@ const server = createServer(async (req, res) => {
     }
     const completedAt = new Date().toISOString();
     const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
+    recordingStarted = true;
+    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: requestRecord(), response: { status: response.status, headers: safeHeaders(received.headers), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
     // fetch decodes compressed bodies; original encoding/length no longer apply.
     if (streaming) return;
     const downstreamHeaders = Object.fromEntries(response.headers);
@@ -1060,7 +1069,22 @@ const server = createServer(async (req, res) => {
   } catch (error) {
     // The client went away (e.g. Ctrl-C) and we stopped the upstream request on
     // purpose: that is a cancel, not a proxy error, and there is no one to answer.
-    if (upstreamAbort.signal.aborted) { res.destroy(); return; }
+    // Preserve the submitted prompt and available response transport facts.
+    if (upstreamAbort.signal.aborted) {
+      res.destroy();
+      if (recordingStarted) return;
+      // A credential can span SSE deltas, or be cut off before its
+      // redaction pattern matches. Keep transport facts only on cancellation.
+      const completedAt = new Date().toISOString();
+      try {
+        await record({ ...session, cancelled: true, metrics: requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider }),
+          event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt,
+          provider: selectedProvider, route: req.url, method: req.method, request: requestRecord(),
+          response: { status: received.status, headers: received.headers && safeHeaders(received.headers), bytes: received.bytes || null,
+            sha256: received.bytes ? received.digest.digest('hex') : null, payload: null } });
+      } catch (recordError) { console.error(`Cancelled request ${traceId} could not be recorded: ${recordError.message}`); }
+      return;
+    }
     await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
     if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
     else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }

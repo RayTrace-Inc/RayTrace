@@ -492,3 +492,45 @@ test('records native Anthropic /v1/messages tool_use proposals and nested user t
     assert.ok(failed.hits.some((h) => h.external_call_id === 'toolu_store_1' && h.tool_name === 'Bash'));
   });
 });
+
+test('a prompt the client cancelled is kept as a cancelled turn with no calls handed over', () => withStore((store) => {
+  const cancelled = exchange('cut', [ENV, PROMPT], [CALL]);
+  cancelled.cancelled = true;
+  store.recordExchange(cancelled);
+  const turn = one(store, 'SELECT status, user_prompt_sha FROM agent_turns');
+  assert.equal(turn.status, 'cancelled');
+  assert.ok(turn.user_prompt_sha);
+  assert.equal(one(store, 'SELECT COUNT(*) AS n FROM agent_tool_calls').n, 0);
+  const [row] = store.exchangeRows({ history: true });
+  assert.equal(row.cancelled, true);
+  assert.equal(row.turn_status, 'cancelled');
+  assert.equal(row.promptTitle, PROMPT.content);
+}));
+
+test('cancelling mid-way through a turn ends it cancelled instead of leaving it active', () => withStore((store) => {
+  store.recordExchange(exchange('e1', [ENV, PROMPT], [CALL]));
+  assert.equal(one(store, 'SELECT status FROM agent_turns').status, 'active');
+  const cut = exchange('e2', [ENV, PROMPT, CALL, RESULT(HEADER(0, 0.3))], [{ type: 'message', content: [{ type: 'output_text', text: 'The te' }] }]);
+  cut.cancelled = true;
+  store.recordExchange(cut);
+  assert.deepEqual(all(store, 'SELECT status FROM agent_turns').map((t) => t.status), ['cancelled']);
+}));
+
+test('an identical prompt submitted after cancellation stays a distinct turn', () => withStore((store) => {
+  store.recordExchange({ ...exchange('first-attempt', [ENV, PROMPT], []), cancelled: true });
+  store.recordExchange(exchange('repeated-prompt', [ENV, PROMPT], []));
+  assert.deepEqual(all(store, 'SELECT status FROM agent_turns ORDER BY sequence_number').map((t) => t.status),
+    ['cancelled', 'completed']);
+}));
+
+test('a late cancellation does not overwrite a newer completed continuation', () => withStore((store) => {
+  const input = [ENV, PROMPT, CALL, RESULT('ok')];
+  store.recordExchange(exchange('first', [ENV, PROMPT], [CALL]));
+  store.recordExchange({ ...exchange('newer', input, []), timestamp: new Date(1790000010000).toISOString() });
+  const older = { ...exchange('older', input, []), timestamp: new Date(1790000005000).toISOString(), cancelled: true };
+  store.recordExchange(older);
+  store.recordExchange(older);
+  assert.equal(one(store, 'SELECT status FROM agent_turns').status, 'completed');
+  assert.equal(one(store, 'SELECT COUNT(*) AS n FROM agent_exchanges').n, 3);
+  assert.equal(store.search({ q: 'kind:turn' }).hits[0].outcome, 'ok');
+}));

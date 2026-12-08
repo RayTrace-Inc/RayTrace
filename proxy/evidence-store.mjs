@@ -147,6 +147,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   const updateTurn = q(`UPDATE agent_turns SET status = ?, ended_at_ms = MAX(COALESCE(ended_at_ms, started_at_ms), ?),
     final_response_sha = COALESCE(?, final_response_sha) WHERE id = ?`);
   const selectExchangeId = q('SELECT id FROM agent_exchanges WHERE id = ?');
+  const hasNewerExchange = q('SELECT 1 FROM agent_exchanges WHERE turn_id = ? AND started_at_ms > ? LIMIT 1');
   const insertExchange = q(`INSERT INTO agent_exchanges (id, turn_id, session_id, provider, model, started_at_ms, completed_at_ms,
     http_status, request_sha, response_sha, metrics_json, route, method, tools_sha, input_key, transport_json)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -362,7 +363,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const completedMs = Math.max(startedMs, toMs(row.completed_at) ?? startedMs);
     const output = Array.isArray(response?.output) ? response.output : Array.isArray(response?.content) ? response.content : [];
     const callIdOf = (item) => item?.call_id || item?.id || null;
-    const proposals = output.map((item, index) => [item, index]).filter(([item]) => CALL_TYPES.test(item?.type || '') && callIdOf(item));
+    // A response the client cancelled mid-way never reached the agent whole,
+    // so nothing in it was handed over as a call to run.
+    const cancelled = row.cancelled === true;
+    const proposals = cancelled ? []
+      : output.map((item, index) => [item, index]).filter(([item]) => CALL_TYPES.test(item?.type || '') && callIdOf(item));
 
     const answered = transaction(() => {
       if (selectExchangeId.get(row.span_id)) return [];
@@ -373,6 +378,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         row.response?.status ?? null, putPayload(envelope), responseSha, asJson(row.metrics), row.route ?? null, row.method ?? null,
         request?.tools === undefined ? null : putPayload(request.tools), inputKey,
         asJson({ trace_id: row.trace_id ?? null, parent_span_id: row.parent_span_id ?? null, ...(redactions ? { redactions } : {}),
+          ...(cancelled ? { cancelled: true } : {}),
           request: { headers: row.request?.headers ?? null, bytes: row.request?.bytes ?? null, sha256: row.request?.sha256 ?? null },
           response: { headers: row.response?.headers ?? null, bytes: row.response?.bytes ?? null, sha256: row.response?.sha256 ?? null } }));
 
@@ -406,9 +412,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       if (turnId) {
         // A response that proposes nothing more is the agent's answer. This
         // closes the turn for the agent; processes it started may still run.
+        // A cancelled request ends the turn as cancelled: the agent was stopped.
         const failed = Number(row.response?.status) >= 400;
-        const status = failed ? 'failed' : proposals.length ? 'active' : 'completed';
-        updateTurn.run(status, completedMs, status === 'completed' ? responseSha : null, turnId);
+        const status = cancelled ? 'cancelled' : failed ? 'failed' : proposals.length ? 'active' : 'completed';
+        if (!cancelled || !hasNewerExchange.get(turnId, startedMs)) updateTurn.run(status, completedMs, status === 'completed' ? responseSha : null, turnId);
       }
       return answeredCalls;
     });
@@ -437,6 +444,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       metrics: fromJson(record.metrics_json),
       // Secrets masked in this exchange when it was recorded, by type.
       redactions: transport.redactions ?? null,
+      ...(transport.cancelled ? { cancelled: true } : {}),
       request: { headers: transport.request?.headers ?? null, bytes: transport.request?.bytes ?? null, sha256: transport.request?.sha256 ?? null, payload },
       response: { status: record.http_status, headers: transport.response?.headers ?? null, bytes: transport.response?.bytes ?? null,
         sha256: transport.response?.sha256 ?? null, payload: getPayload(record.response_sha) },
