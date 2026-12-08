@@ -422,3 +422,49 @@ test('reported_check flags signal-killed processes that report exit 0 and agrees
     assert.equal(row.reported_check, 'agrees');
   });
 });
+
+test('records native Anthropic /v1/messages tool_use proposals and nested user tool_result blocks', async () => {
+  await withStore(async (store) => {
+    const userMsg = { role: 'user', content: 'Run test suite' };
+    const assistantMsg = { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_store_1', name: 'Bash', input: { command: 'npm test' } }] };
+    const toolResultMsg = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_store_1', content: 'Exit code 1\nFailed', is_error: true }] };
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_anth_s1',
+      trace_id: 'turn_anth_s',
+      session_id: SESSION,
+      session_started_at: new Date(0).toISOString(),
+      provider: 'anthropic',
+      route: '/v1/messages',
+      method: 'POST',
+      timestamp: new Date(1_790_000_010_000).toISOString(),
+      completed_at: new Date(1_790_000_011_000).toISOString(),
+      metrics: { cost: 0.001 },
+      request: { headers: {}, bytes: 10, sha256: 'a1', payload: { model: 'claude-sonnet-4-5', messages: [userMsg] } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: 'a2', payload: { id: 'msg_1', type: 'message', role: 'assistant', content: assistantMsg.content } },
+    });
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_anth_s2',
+      trace_id: 'turn_anth_s',
+      session_id: SESSION,
+      session_started_at: new Date(0).toISOString(),
+      provider: 'anthropic',
+      route: '/v1/messages',
+      method: 'POST',
+      timestamp: new Date(1_790_000_012_000).toISOString(),
+      completed_at: new Date(1_790_000_013_000).toISOString(),
+      metrics: { cost: 0.001 },
+      request: { headers: {}, bytes: 20, sha256: 'a3', payload: { model: 'claude-sonnet-4-5', messages: [userMsg, assistantMsg, toolResultMsg] } },
+      response: { status: 200, headers: {}, bytes: 15, sha256: 'a4', payload: { id: 'msg_2', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Tests failed.' }] } },
+    });
+
+    const reported = store.toolCallResult('toolu_store_1', { sessionId: SESSION });
+    assert.equal(reported.tool_use_id, 'toolu_store_1');
+    assert.equal(reported.is_error, true);
+    const candidates = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+    assert.ok(candidates.some((c) => c.external_call_id === 'toolu_store_1' && c.tool_name === 'Bash'));
+    const failed = store.search({ q: 'outcome:failed kind:call' });
+    assert.ok(failed.hits.some((h) => h.external_call_id === 'toolu_store_1' && h.tool_name === 'Bash'));
+  });
+});
