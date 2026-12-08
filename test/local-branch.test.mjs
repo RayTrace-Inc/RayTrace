@@ -3,7 +3,11 @@ import test from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import process from 'node:process';
 import { localSandboxes } from '../proxy/local-sandboxes.mjs';
+
+// The fake limactl below is a POSIX shebang script Windows cannot spawn; Lima is unavailable on native Windows.
+const skipFakeLimactl = process.platform === 'win32' ? 'fake limactl is a POSIX script; Lima is not available on native Windows' : false;
 
 const PARENT_ID = `rtp-${'a'.repeat(32)}`;
 
@@ -66,7 +70,7 @@ if (action === 'branch') {
   return { boxes: localSandboxes({ dataDir: dir }), vmState, reg };
 }
 
-test('localSandboxes.branch creates rtp-* child with own token, lineage metadata, and allowlisted auth opt-in', async (t) => {
+test('localSandboxes.branch creates rtp-* child with own token, lineage metadata, and allowlisted auth opt-in', { skip: skipFakeLimactl }, async (t) => {
   const { boxes, vmState, reg } = await makeFixture(t);
 
   const child = await boxes.branch(PARENT_ID, {
@@ -114,7 +118,7 @@ test('localSandboxes.branch creates rtp-* child with own token, lineage metadata
   assert.equal(listedChild.has_env, true);
 });
 
-test('localSandboxes.branch supports empty workspace, fresh auth default, and rejects duplicate names', async (t) => {
+test('localSandboxes.branch supports empty workspace, fresh auth default, and rejects duplicate names', { skip: skipFakeLimactl }, async (t) => {
   const { boxes, vmState } = await makeFixture(t);
 
   const child = await boxes.branch(PARENT_ID, {
