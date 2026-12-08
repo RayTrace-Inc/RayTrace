@@ -44,13 +44,13 @@ export function formatTraceOtlp(trace) {
   for (const event of trace.events ?? []) {
     if (!event.title?.startsWith('Tool call:')) continue;
     const raw = parseRaw(event.raw);
-    const key = JSON.stringify([event.exchange_id ?? null, raw.call_id ?? raw.id ?? null]);
+    const key = JSON.stringify([event.exchange_id ?? null, raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id ?? null]);
     eventCounts.set(key, (eventCounts.get(key) ?? 0) + 1);
   }
   for (const [index, event] of (trace.events ?? []).entries()) {
     if (!event.title?.startsWith('Tool call:')) continue;
     const raw = parseRaw(event.raw);
-    const callId = raw.call_id ?? raw.id;
+    const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
     const key = JSON.stringify([event.exchange_id ?? null, callId ?? null]);
     const candidates = verifications.get(key) ?? [];
     const matches = event.output_index == null ? [] : candidates.filter((entry) => entry.output_index === event.output_index);
