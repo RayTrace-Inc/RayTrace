@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { paths } from './paths.mjs';
 import { call } from './api.mjs';
+import { claimWarnings } from './claim-warnings.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -19,6 +20,7 @@ const DASHBOARD = process.env.RAYTRACE_DASHBOARD_URL || 'https://app.raytracer.s
 const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
 const MAX_VIOLATIONS = 40;
+const MAX_CLAIMS = 10;
 const COMMAND_CHARS = 120;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
@@ -121,13 +123,17 @@ export function summarize(trace) {
     fileViolations,
     policyWarnings: fileViolations.filter((v) => v.action === 'warn').length,
     policyDenies: fileViolations.filter((v) => v.action === 'deny').length,
+    // What the agent said it did that the evidence does not back
+    // (src/claim-warnings.mjs): the exports and the dashboard already show
+    // these; the pull-request comment is where a reviewer reads the run.
+    claims: claimWarnings(trace),
     cost,
   };
 }
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, claims, cost } = summarize(trace);
   let secretCount = 0;
   const redact = (value) => {
     const res = redactSecrets(value);
@@ -146,6 +152,14 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     if (commands.length > MAX_COMMANDS) lines.push('', `…and ${commands.length - MAX_COMMANDS} more commands.`);
     lines.push('');
   } else lines.push('No commands were run.', '');
+  // The agent's claims the evidence does not back. The exact summaries the
+  // exports and the dashboard use, so the comment cannot disagree with them.
+  if (claims.length) {
+    lines.push(`**Claims that didn't check out:** ${claims.length}`, '');
+    for (const c of claims.slice(0, MAX_CLAIMS)) lines.push(`- ${cell(oneLine(redact(c.summary), COMMAND_CHARS))}`);
+    if (claims.length > MAX_CLAIMS) lines.push(`- …and ${claims.length - MAX_CLAIMS} more`);
+    lines.push('');
+  }
   if (files.length) {
     lines.push(`<details><summary>Files changed (${files.length})</summary>`, '');
     for (const f of files.slice(0, MAX_FILES)) {
