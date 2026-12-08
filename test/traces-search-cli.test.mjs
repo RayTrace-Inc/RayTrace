@@ -15,7 +15,7 @@ const CONTAINER = 'c'.repeat(64);
 const SECRET = 'sk-proj-1234567890abcdef1234567890abcdef';
 
 const runCli = (home, args) => {
-  const res = spawnSync(process.execPath, [CLI, ...args], {
+  const res = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, ...args], {
     encoding: 'utf8',
     timeout: 10_000,
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
