@@ -179,6 +179,9 @@ export function searchCommand(query = '', {
   const boundedOffset = parseIntFlag(offset, 'offset', { fallback: 0, min: 0, max: 1_000_000 });
   const fromMs = parseDateBound(from, 'from', false);
   const toMs = parseDateBound(to, 'to', true);
+  if (fromMs != null && toMs != null && fromMs > toMs) {
+    throw new TracesUsageError(`Invalid date range: --from (${from}) is after --to (${to}).`);
+  }
   const sessionFilter = resolveSandboxRef(sandbox, boxes);
   const redactOpts = redactorOptions();
 
