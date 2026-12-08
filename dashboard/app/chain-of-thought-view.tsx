@@ -16,6 +16,7 @@ import { FilesChanged } from './tool-calls-view';
 import { groupSteps, groupSummary, type StepGroup } from './step-groups';
 import { api } from './api';
 import { RunRecap } from './run-recap';
+import { createCallFocusState, selectCallFocus, syncCallFocusState } from './call-focus';
 
 type StepRef = { exchange_id: string; output_index?: number };
 const stepKey = (call: StepRef) => `${call.exchange_id}:${call.output_index}`;
@@ -207,7 +208,9 @@ export function ChainOfThoughtView({ trace, focusCall }: { trace: Trace; focusCa
   // Only what is on screen is worked out: a group's first step until it is opened.
   const wanted = groups.flatMap((group) => (group.calls.length > 1 && !groupOpen(group) ? [group.calls[0]] : group.calls));
   const states = useAttributions(wanted);
-  const [highlight, setHighlight] = useState<string | null>(focusCall);
+  const [focusState, setFocusState] = useState(() => createCallFocusState(focusCall));
+  const highlight = focusState.activeCall;
+  const setHighlight = (callId: string | null) => setFocusState((prev) => selectCallFocus(prev, callId));
   const number = (callId: string) => { const index = calls.findIndex((call) => call.call_id === callId); return index < 0 ? null : index + 1; };
   // A step inside a collapsed group opens it; a link to the group itself
   // (its first step) scrolls to the group's card.
@@ -219,6 +222,7 @@ export function ChainOfThoughtView({ trace, focusCall }: { trace: Trace; focusCa
       ?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
   };
   useEffect(() => {
+    setFocusState((prev) => syncCallFocusState(prev, focusCall));
     if (!focusCall) return;
     const frame = requestAnimationFrame(() => document.getElementById(`cot-${focusCall}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
     return () => cancelAnimationFrame(frame);

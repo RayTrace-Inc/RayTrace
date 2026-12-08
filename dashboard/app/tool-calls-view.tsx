@@ -19,6 +19,7 @@ import { type SelectedStep } from './decision-lab';
 import { useFileLevels } from './file-scan';
 import { LevelBadge } from './initial-scan-view';
 import { EMPTY_TREE, SnapshotDiff } from './snapshot-diff';
+import { createCallFocusState, selectCallFocus, syncCallFocusState } from './call-focus';
 
 
 const BACKEND_LABEL: Record<SummaryBackend, string> = { local: 'local', openrouter: 'OpenRouter', rules: 'rules' };
@@ -222,7 +223,9 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
   onOpenPlayground?: (exchangeId: string, removeCall?: string) => void;
 }) {
   const [graph, setGraph] = useState(false);
-  const [open, setOpen] = useState<string | null>(focusCall);
+  const [focusState, setFocusState] = useState(() => createCallFocusState(focusCall));
+  const open = focusState.activeCall;
+  const setOpen = (callId: string | null) => setFocusState((prev) => selectCallFocus(prev, callId));
   // A "file changed" label opens its row at the files the call changed.
   const [filesOf, setFilesOf] = useState<string | null>(null);
   useEffect(() => {
@@ -261,6 +264,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
   ];
 
   useEffect(() => {
+    setFocusState((prev) => syncCallFocusState(prev, focusCall));
     if (!focusCall) return;
     const frame = requestAnimationFrame(() => document.getElementById(`call-${focusCall}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
     return () => cancelAnimationFrame(frame);
