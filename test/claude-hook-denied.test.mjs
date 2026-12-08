@@ -127,11 +127,91 @@ test('does not refuse a command that merely contains the word', async () => {
   assert.notEqual(answer.permissionDecision, 'deny');
 });
 
-test('denyOutsideWorkspace refuses a file tool outside the project', async () => {
+const toolCall = (tool, tool_input, extra = {}) => before({
+  hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: 'call_policy_search',
+  tool_input, cwd: '/workspace', permission_mode: 'bypassPermissions', ...extra,
+});
+
+test('refuses Grep, Glob, LS, and NotebookRead targeting denied paths', async () => {
+  for (const [tool, tool_input] of [
+    ['Grep', { pattern: '.', path: '/home/node/.ssh/id_rsa' }],
+    ['Grep', { pattern: '.', path: '~/.ssh/id_rsa' }],
+    ['Grep', { pattern: '.', path: '$HOME/.ssh' }],
+    ['Grep', { pattern: '.', path: 'secrets/prod.env' }],
+    ['Grep', { pattern: '.', path: 'secrets' }],
+    ['Grep', { pattern: '.', path: 'config/prod.json' }],
+    ['Grep', { pattern: '.', glob: 'secrets/**' }],
+    ['Grep', { pattern: '.', glob: 'config/prod.json' }],
+    ['Grep', { pattern: '.', glob: '{secrets,src}/**' }],
+    ['Grep', { pattern: '.', path: 'src', glob: '../secrets/*' }],
+    ['Glob', { pattern: '*', path: '/home/node/.ssh' }],
+    ['Glob', { pattern: '*', path: 'secrets' }],
+    ['Glob', { pattern: 'secrets/**' }],
+    ['Glob', { pattern: '~/.ssh/*' }],
+    ['Glob', { pattern: '/home/node/.ss*/*' }],
+    ['Glob', { pattern: '{secrets,src}/**' }],
+    ['Glob', { pattern: 'config/prod.json' }],
+    ['LS', { path: '/home/node/.ssh' }],
+    ['LS', { path: '~/.ssh' }],
+    ['LS', { path: 'secrets' }],
+    ['NotebookRead', { notebook_path: 'secrets/nb.ipynb' }],
+    ['NotebookRead', { notebook_path: 'config/prod.json' }],
+  ]) {
+    const answer = await toolCall(tool, tool_input);
+    assert.equal(answer?.permissionDecision, 'deny', `${tool} ${JSON.stringify(tool_input)}`);
+    assert.match(answer.permissionDecisionReason, /denied by this project's file policy/);
+  }
+});
+
+test('refuses recursive Grep/Glob over outside-workspace ancestors of denied paths and denied cwd', async () => {
+  for (const [tool, tool_input, extra] of [
+    ['Grep', { pattern: '.', path: '/home/node' }, {}],
+    ['Grep', { pattern: '.', path: '~' }, {}],
+    ['Grep', { pattern: '.', path: '/' }, {}],
+    ['Grep', { pattern: '.', path: '/home/node', glob: '!*.md' }, {}],
+    ['Glob', { pattern: '**/*', path: '/home/node' }, {}],
+    ['Grep', { pattern: '.' }, { cwd: '/workspace/secrets' }],
+    ['Grep', { pattern: '.' }, { cwd: '/home/node/.ssh' }],
+    ['Grep', { pattern: '.' }, { cwd: '/home/node' }],
+    ['Glob', { pattern: '*' }, { cwd: '/workspace/secrets' }],
+    ['LS', {}, { cwd: '/home/node/.ssh' }],
+  ]) {
+    const answer = await toolCall(tool, tool_input, extra);
+    assert.equal(answer?.permissionDecision, 'deny', `${tool} ${JSON.stringify(tool_input)} ${JSON.stringify(extra)}`);
+  }
+});
+
+test('allows Grep, Glob, and LS on normal workspace paths and policy allow exceptions', async () => {
+  for (const [tool, tool_input] of [
+    ['Grep', { pattern: 'TODO' }],
+    ['Grep', { pattern: 'TODO', path: 'src' }],
+    ['Grep', { pattern: 'TODO', glob: '*.js' }],
+    ['Grep', { pattern: 'TODO', glob: '!secrets/**' }],
+    ['Grep', { pattern: 'github', path: '~/.ssh/known_hosts' }],
+    ['Grep', { pattern: 'ok', path: 'secrets/public' }],
+    ['Grep', { pattern: 'ok', glob: 'secrets/public/*' }],
+    ['Grep', { pattern: 'ok', path: '/home/node', glob: 'notes/*.txt' }],
+    ['Glob', { pattern: '**/*.js' }],
+    ['Glob', { pattern: 'src/**/*.js' }],
+    ['Glob', { pattern: '*', path: 'secrets/public' }],
+    ['LS', { path: '/workspace' }],
+    ['LS', { path: 'secrets/public' }],
+    ['LS', { path: '/home/node' }],
+  ]) {
+    assert.equal(await toolCall(tool, tool_input), null, `${tool} ${JSON.stringify(tool_input)}`);
+  }
+});
+
+test('denyOutsideWorkspace refuses file and search tools outside the project', async () => {
   writeFileSync(join(dir, 'guardrails.json'), JSON.stringify({
     restricted: [], watched: [], blocked: [], denied: [], deniedOperations: [], allowed: [],
     denyOutsideWorkspace: true,
   }));
   const answer = await fileTool('Read', '/etc/passwd');
   assert.equal(answer.permissionDecision, 'deny');
+  assert.equal((await toolCall('Grep', { pattern: '.', path: '/etc' }))?.permissionDecision, 'deny');
+  assert.equal((await toolCall('Glob', { pattern: '*', path: '/etc' }))?.permissionDecision, 'deny');
+  assert.equal((await toolCall('LS', { path: '/etc' }))?.permissionDecision, 'deny');
+  assert.equal((await toolCall('Grep', { pattern: '.' }, { cwd: '/tmp' }))?.permissionDecision, 'deny');
+  assert.equal(await toolCall('Grep', { pattern: 'TODO' }), null);
 });

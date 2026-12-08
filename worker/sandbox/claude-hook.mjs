@@ -163,6 +163,12 @@ function absoluteNamed(named) {
   return typeof named === 'string' && named ? resolve(input.cwd || workspace, expandHome(named)) : null;
 }
 
+function matchesOperations(ruleOps, requested) {
+  if (!ruleOps.length || !requested) return true;
+  if (Array.isArray(requested)) return requested.some((op) => ruleOps.includes(op));
+  return ruleOps.includes(requested);
+}
+
 /** The policy entry that refuses `absolute` for `operation`, or null. An
  * exception (`allowed`) wins, exactly as an `allow` above a `deny` does in the
  * matcher. `operation` is null for Bash, where the command can do both. */
@@ -172,10 +178,112 @@ function policyRefusal(absolute, operation) {
   for (const entry of denied) if (underEntry(entry, absolute)) return entry;
   for (const entry of deniedOperations) {
     if (!underEntry(entry.path, absolute)) continue;
-    const operations = entry.operations;
-    if (!operations.length || (operation && operations.includes(operation)) || !operation) return entry.path;
+    if (matchesOperations(entry.operations, operation)) return entry.path;
   }
   if (denyOutsideWorkspace && !absolute.startsWith(`${workspace}/`) && absolute !== workspace) return 'outside_workspace';
+  return null;
+}
+
+/** Whether `root` is strictly outside the workspace and is an ancestor of any
+ * denied entry (e.g. recursive Grep/Glob over `/home/node` or `/` when
+ * `/home/node/.ssh` is denied). */
+function outsideAncestorRefusal(root, operation) {
+  if (!root || root === workspace || root.startsWith(`${workspace}/`)) return null;
+  const full = (entry) => (entry.startsWith('/') ? entry : resolve(workspace, entry));
+  const covered = (target) => allowed.some((entry) => underEntry(entry, target));
+  for (const entry of denied) {
+    const target = full(entry);
+    if (!covered(target) && underEntry(root, target)) return entry;
+  }
+  for (const entry of deniedOperations) {
+    const target = full(entry.path);
+    if (matchesOperations(entry.operations, operation) && !covered(target) && underEntry(root, target)) return entry.path;
+  }
+  return null;
+}
+
+/** Expands up to 128 `{a,b}` brace alternatives in a glob filter, expanding
+ * `~`, `$HOME`, and `${HOME}` before and after so `${HOME}/{.ssh,.aws}/*` and
+ * `{~/.ssh,secrets}/*` both resolve cleanly. */
+function expandGlobBranches(raw) {
+  let current = [expandHome(String(raw ?? ''))];
+  let truncated = false;
+  for (let depth = 0; depth < 4; depth += 1) {
+    const next = [];
+    let changed = false;
+    for (const item of current) {
+      const match = /\{([^{}]*)\}/.exec(item);
+      if (!match) { next.push(item); continue; }
+      changed = true;
+      const before = item.slice(0, match.index);
+      const after = item.slice(match.index + match[0].length);
+      for (const part of match[1].split(',')) {
+        next.push(`${before}${part}${after}`);
+        if (next.length >= 128) { truncated = true; break; }
+      }
+      if (truncated) break;
+    }
+    current = next;
+    if (!changed || truncated) break;
+  }
+  return { branches: current.map((item) => expandHome(item)), truncated };
+}
+
+/** Checks a `Grep`, `Glob`, or `LS` tool invocation against the file policy,
+ * returning `{ refused, label }` or null. Covers explicit `path`, omitted
+ * `path` (defaulting to cwd), `Glob.pattern` / `Grep.glob` targets, and
+ * recursive outside-workspace searches whose root contains a denied path. */
+function searchToolRefusal(toolName, toolInput, operations) {
+  const rawPath = typeof toolInput?.path === 'string' && toolInput.path ? toolInput.path : null;
+  const base = rawPath ? absoluteNamed(rawPath) : resolve(input.cwd || workspace);
+  const baseRefusal = policyRefusal(base, operations);
+  if (baseRefusal) return { refused: baseRefusal, label: rawPath || base };
+  if (toolName === 'LS') return null;
+
+  const rawGlob = toolName === 'Glob' ? toolInput?.pattern : toolInput?.glob;
+  if (typeof rawGlob !== 'string' || !rawGlob) {
+    const ancestor = outsideAncestorRefusal(base, operations);
+    return ancestor ? { refused: ancestor, label: rawPath || base } : null;
+  }
+
+  const { branches, truncated } = expandGlobBranches(rawGlob);
+  let hasPositive = false;
+  for (const rawBranch of branches) {
+    const branch = rawBranch.trim();
+    if (!branch || branch.startsWith('!')) continue;
+    hasPositive = true;
+    const label = rawPath && !branch.startsWith('/') ? `${rawPath}/${rawGlob}` : rawGlob;
+    const wildcard = branch.search(/[*?[\]{}]/);
+    if (wildcard === -1) {
+      const target = resolve(base, branch);
+      const hit = policyRefusal(target, operations) || outsideAncestorRefusal(target, operations);
+      if (hit) return { refused: hit, label };
+      continue;
+    }
+    const head = branch.slice(0, wildcard);
+    const tail = branch.slice(wildcard);
+    const slash = head.lastIndexOf('/');
+    const escapesBack = /(?:^|\/)\.\.(?:\/|$)/.test(tail);
+    if (slash >= 0) {
+      const dirPrefix = slash === 0 ? '/' : head.slice(0, slash);
+      const dirTarget = resolve(base, dirPrefix);
+      const hit = policyRefusal(dirTarget, operations) || outsideAncestorRefusal(dirTarget, operations);
+      if (hit) return { refused: hit, label };
+    }
+    if (head && !head.endsWith('/')) {
+      const partialTarget = resolve(base, head);
+      const hit = policyRefusal(partialTarget, operations);
+      if (hit) return { refused: hit, label };
+    }
+    if (slash < 0 || escapesBack) {
+      const ancestor = outsideAncestorRefusal(base, operations);
+      if (ancestor) return { refused: ancestor, label: rawPath || base };
+    }
+  }
+  if (!hasPositive || truncated) {
+    const ancestor = outsideAncestorRefusal(base, operations);
+    if (ancestor) return { refused: ancestor, label: rawPath || base };
+  }
   return null;
 }
 
@@ -259,24 +367,37 @@ function announce(phase, path) {
   } catch { /* never disturb Claude Code */ }
 }
 
+// Tools that only read. Anything else, including tools this list has never
+// heard of, is assumed able to change files.
+const READ_ONLY = new Set(['Read', 'NotebookRead', 'Grep', 'Glob', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'TodoRead', 'ToolSearch',
+  'ListMcpResourcesTool', 'ReadMcpResourceTool', 'BashOutput', 'KillShell', 'ExitPlanMode', 'AskUserQuestion']);
+const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'LS']);
+
 if (input.hook_event_name === 'PreToolUse') {
-  const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+  const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path;
   // The project's file policy is checked before the owner's lists: a policy
-  // deny is refused whatever the tool is, a read included.
-  const policyOperation = (tool) => (/^(?:Read|View|Open)$/i.test(tool) ? 'read'
-    : /^(?:Write|Edit|MultiEdit|NotebookEdit|create_file|write_file|apply_patch)$/i.test(tool) ? 'write'
-      : /^(?:Delete|Remove|rm)$/i.test(tool) ? 'delete' : 'access');
-  if (input.tool_name !== 'Bash' && typeof named === 'string') {
-    const refusal = policyRefusal(absoluteNamed(named), policyOperation(input.tool_name));
+  // deny is refused whatever the tool is, a read or search included.
+  const policyOperations = (tool) => (/^(?:Read|NotebookRead|View|Open)$/i.test(tool) ? ['read']
+    : /^(?:Grep|Glob|LS)$/i.test(tool) ? ['read', 'access']
+      : /^(?:Write|Edit|MultiEdit|NotebookEdit|create_file|write_file|apply_patch)$/i.test(tool) ? ['write']
+        : /^(?:Delete|Remove|rm)$/i.test(tool) ? ['delete'] : ['access']);
+  if (input.tool_name !== 'Bash' && (typeof named === 'string' || SEARCH_TOOLS.has(input.tool_name))) {
+    const operations = policyOperations(input.tool_name);
+    const refusal = SEARCH_TOOLS.has(input.tool_name)
+      ? searchToolRefusal(input.tool_name, input.tool_input, operations)
+      : (() => {
+        const hit = policyRefusal(absoluteNamed(named), operations);
+        return hit ? { refused: hit, label: named } : null;
+      })();
     if (refusal) {
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-        permissionDecisionReason: `RayTrace: ${named} is denied by this project's file policy (.raytrace/files.yaml). `
+        permissionDecisionReason: `RayTrace: ${refusal.label} is denied by this project's file policy (.raytrace/files.yaml). `
           + 'Do not try another path, command or tool to reach it; tell the user which rule has to change.' } }));
       process.exit(0);
     }
     const path = inside(named);
     // A read is never refused here: the file lock on the host decides that.
-    const refused = path && input.tool_name !== 'Read' && restricted.includes(path);
+    const refused = path && !READ_ONLY.has(input.tool_name) && restricted.includes(path);
     if (path && !refused) announce('begin', path);
     if (refused) {
       queue({ kind: 'blocked', path });
@@ -340,10 +461,6 @@ const SKIPPED = ['node_modules', '.git', '.next', '.vinext', 'dist', 'build', 'o
   '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', 'target', '.gradle', '.wrangler'];
 const MAX_FILE = 5 * 1024 * 1024;
 const MAX_LISTED = 300;
-// Tools that only read. Anything else, including tools this list has never
-// heard of, is assumed able to change files.
-const READ_ONLY = new Set(['Read', 'Grep', 'Glob', 'LS', 'WebFetch', 'WebSearch', 'TodoWrite', 'TodoRead', 'ToolSearch',
-  'ListMcpResourcesTool', 'ReadMcpResourceTool', 'BashOutput', 'KillShell', 'ExitPlanMode', 'AskUserQuestion']);
 
 /** Folders below /workspace with their own .git (a clone, or `git init` in
  * a subfolder), outermost only. */
@@ -479,14 +596,15 @@ if (!/^[0-9a-f-]{36}$/.test(session ?? '') || typeof transcript !== 'string'
   || !transcript.startsWith(join(home, '.claude', 'projects') + '/')) process.exit(0);
 
 const callId = /^[A-Za-z0-9_-]{1,128}$/.test(input.tool_use_id ?? '') ? input.tool_use_id : null;
+const postNamed = input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path;
 // The file tool is done: what the agent does to the file after this is not this call's.
 if (input.hook_event_name === 'PostToolUse' && input.tool_name !== 'Bash') {
-  announce('end', inside(input.tool_input?.file_path ?? input.tool_input?.notebook_path));
+  announce('end', inside(postNamed));
 }
 // A read of a file the owner restricted or watches. A write that went through
 // is in the snapshot below, with its size; a refused one was queued above.
 if (input.hook_event_name === 'PostToolUse' && READ_ONLY.has(input.tool_name)) {
-  const path = inside(input.tool_input?.file_path ?? input.tool_input?.notebook_path);
+  const path = inside(postNamed);
   if (path && (restricted.includes(path) || watched.includes(path))) queue({ kind: 'read', path });
 }
 const snap = input.hook_event_name === 'UserPromptSubmit' ? snapshot('prompt', null)

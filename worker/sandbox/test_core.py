@@ -659,6 +659,16 @@ class CommandLineTests(unittest.TestCase):
                                  lock_files=[], allowed=[], deny_outside_workspace=True)
         written.assert_called_once()
 
+    def test_install_claude_hooks_covers_search_and_notebook_read_tools(self):
+        written = {}
+        with mock.patch('subprocess.run'), \
+                mock.patch.object(mechanics, 'write_as_root', side_effect=lambda _c, path, content: written.__setitem__(path, content)):
+            mechanics.install_claude_hooks(SID, b'console.log(1)\n')
+        settings = json.loads(written['/etc/claude-code/managed-settings.json'].decode())
+        matcher = settings['hooks']['PreToolUse'][0]['matcher'].split('|')
+        for tool in ('Bash', 'Read', 'NotebookRead', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob', 'LS'):
+            self.assertIn(tool, matcher)
+
 
 class BridgeFrontTests(unittest.TestCase):
     def setUp(self):
