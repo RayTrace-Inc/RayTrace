@@ -107,23 +107,75 @@ test('kebab-case words that start with sk- are not OpenAI keys', () => {
   assert.equal(redact(line).text, line);
 });
 
-test('.env values are masked exactly, wherever they appear', () => {
+test('.env secrets and URL credentials are masked while ordinary settings stay readable', () => {
+  const randomSecret = mixed(20, 17);
   const env = [
     '# local settings',
     'DATABASE_URL="postgres://app:hunter2hunter2@localhost/app"',
+    'REPLICA_URL="https://user:hunter2hunter2@db.example.com/app"',
+    'CUSTOM_URI=https://admin:passw0rd99@service.internal/v1',
     'export INTERNAL_TOKEN=plainwordsbutsecret',
+    `UNMARKED_VALUE=${randomSecret}`,
     'DEBUG=true',
     'PORT=3000',
     'NODE_ENV=production',
+    'TZ=America/New_York',
+    'LANG=en_US.UTF-8',
+    'SMTP_HOST=smtp.example.com',
+    'CONTENT_TYPE=application/json',
     'SHORT=abc',
     'HOME_DIR=~/projects',
+    'PUBLIC_API=https://api.example.com/v1',
   ].join('\n');
   const values = envSecretValues(env);
-  assert.deepEqual(values, ['postgres://app:hunter2hunter2@localhost/app', 'plainwordsbutsecret', 'production']);
-  const redactor = createRedactor({ envValues: values.filter((value) => value !== 'production') });
-  const { text, counts } = redactor.redact('connecting with plainwordsbutsecret to postgres://app:hunter2hunter2@localhost/app on port 3000');
-  assert.equal(text, `connecting with ${marker('env_value')} to ${marker('env_value')} on port 3000`);
-  assert.deepEqual(counts, { env_value: 2 });
+  assert.deepEqual(values, [
+    'postgres://app:hunter2hunter2@localhost/app',
+    'https://user:hunter2hunter2@db.example.com/app',
+    'https://admin:passw0rd99@service.internal/v1',
+    'plainwordsbutsecret',
+    randomSecret,
+  ]);
+  const redactor = createRedactor({ envValues: values });
+  const { text, counts } = redactor.redact(
+    `production America/New_York smtp.example.com connecting with plainwordsbutsecret and ${randomSecret} to postgres://app:hunter2hunter2@localhost/app and https://user:hunter2hunter2@db.example.com/app on port 3000`,
+  );
+  assert.equal(
+    text,
+    `production America/New_York smtp.example.com connecting with ${marker('env_value')} and ${marker('env_value')} to ${marker('env_value')} and ${marker('env_value')} on port 3000`,
+  );
+  assert.deepEqual(counts, { env_value: 4 });
+});
+
+test('secret-named .env keys including *_PASS and placeholder-prefixed values are still masked', () => {
+  const values = envSecretValues([
+    'DB_PASSWORD=testing-pass-2024',
+    'SECRET=my_super_secret_pw',
+    'ADMIN_PASS=hunter2secret',
+    'SMTP_PASS=smtp_pass_1234',
+    'APP_ENV=test_environment',
+  ].join('\n'));
+  assert.deepEqual(values, [
+    'testing-pass-2024',
+    'my_super_secret_pw',
+    'hunter2secret',
+    'smtp_pass_1234',
+  ]);
+});
+
+test('URLs with high-entropy path segments or secret query params stay masked while ordinary URLs stay readable', () => {
+  const slackHook = 'https://hooks.slack.com/services/T0AAAA/B0BBBB/q8Hk2mLx9pZr4vTn7wYc';
+  const discordHook = 'https://discord.com/api/webhooks/1234567890/AbCdEfGhIjKlMnOpQrStUvWx';
+  const statusPing = 'https://api.example.com/ping?token=9f8e7d6c5b4a3210fedcba98';
+  const uploadTarget = 'https://bucket.s3.amazonaws.com/x?X-Amz-Signature=0123456789abcdef0123456789abcdef';
+  const values = envSecretValues([
+    `SLACK_HOOK=${slackHook}`,
+    `DISCORD_WEBHOOK=${discordHook}`,
+    `STATUS_PING=${statusPing}`,
+    `UPLOAD_TARGET=${uploadTarget}`,
+    'PUBLIC_API=https://api.example.com/v1',
+    'HEALTH_URL=https://api.example.com/health-check?page=1',
+  ].join('\n'));
+  assert.deepEqual(values, [slackHook, discordHook, statusPing, uploadTarget]);
 });
 
 test('a longer .env value containing a shorter one is masked whole', () => {
