@@ -36,6 +36,7 @@ import { ResizeHandle } from './resize-handle';
 import { api } from './api';
 import { ConnectionStatus, GitHubStarLink, ThemeButton, WaveAnimationButton } from './motion/controls';
 import { LoadingState } from './loading-state';
+import { type FetchedTraceState, fetchTraceById, resolveSelectedTrace, traceLoadStatus } from './trace-lookup';
 import { StarPopup, recordStarPromptAction } from './star-popup';
 import { SignupPopup } from './signup-popup';
 
@@ -74,6 +75,8 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
   const [traces, setTraces] = useState<Trace[]>([]);
   const [connected, setConnected] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [fetchedTrace, setFetchedTrace] = useState<FetchedTraceState | null>(null);
+  const [fetchingTrace, setFetchingTrace] = useState(false);
   const [place, setPlace] = useState<Place>({ view: 'prompts', trace: '', call: null, step: null, box: '', q: '' });
   const [navSearch, setNavSearch] = useState('');
   const [starHandled, setStarHandled] = useState(false);
@@ -126,7 +129,44 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
     void load(); return () => { closed = true; clearTimeout(timer); };
   }, [watching, alertsRead]);
 
-  const trace = traces.find((item) => item.id === place.trace);
+  const inHistory = traces.find((item) => item.id === place.trace);
+  useEffect(() => {
+    if (!place.trace) {
+      setFetchedTrace(null);
+      setFetchingTrace(false);
+      return;
+    }
+    if (!loaded || inHistory) {
+      setFetchingTrace(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setFetchingTrace(true);
+    void fetchTraceById(place.trace, api().fetch, controller.signal)
+      .then((found) => {
+        if (!cancelled) setFetchedTrace({ id: place.trace, trace: found });
+      })
+      .catch(() => {
+        if (!cancelled && !controller.signal.aborted) setFetchedTrace({ id: place.trace, trace: null });
+      })
+      .finally(() => {
+        if (!cancelled) setFetchingTrace(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [loaded, place.trace, inHistory]);
+
+  const trace = resolveSelectedTrace(traces, fetchedTrace, place.trace);
+  const loadStatus = traceLoadStatus({
+    loaded,
+    selectedId: place.trace,
+    trace,
+    fetching: fetchingTrace,
+    fetchedTraceId: fetchedTrace?.id ?? null,
+  });
 
   const nav: { view: View; label: string; icon: typeof Wrench }[] = ([
     { view: 'prompts', label: 'Prompts', icon: MessagesSquare },
@@ -143,9 +183,9 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
   ] as { view: View; label: string; icon: typeof Wrench }[]).filter((item) => shows(item.view));
 
   function noPrompt() {
-    if (!loaded && place.trace) return <section className="rt-view"><LoadingState label="Loading recorded prompts…" /></section>;
+    if (loadStatus === 'loading') return <section className="rt-view"><LoadingState label="Loading recorded prompts…" /></section>;
     return <section className="rt-view"><p className="rt-empty">
-      {loaded && place.trace && !trace ? 'That prompt is no longer in the loaded history.' : 'Choose a prompt first.'}{' '}
+      {loadStatus === 'missing' ? 'That prompt is no longer in the loaded history.' : 'Choose a prompt first.'}{' '}
       <button type="button" className="link-button" onClick={() => go({ view: 'prompts' })}>Go to Prompts</button>
     </p></section>;
   }
@@ -205,7 +245,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
       onOpenCall={(traceId, callId) => go({ view: 'calls', trace: traceId, call: callId })}
       onAlertsSeen={() => setAlertsRead((count) => count + 1)} />}
 
-    {place.view === 'calls' && shows('calls') && (trace ? <ToolCallsView key={trace.id} trace={trace} traces={traces} focusCall={place.call}
+    {place.view === 'calls' && shows('calls') && (trace ? <ToolCallsView key={trace.id} trace={trace} traces={trace && !inHistory ? [trace, ...traces] : traces} focusCall={place.call}
       onOpenSandbox={shows('sandbox') ? (callId) => go({ view: 'sandbox', trace: trace.id, call: callId ?? null }) : undefined}
       onOpenContext={shows('context') ? (selected) => go({ view: 'context', trace: trace.id, step: stepKey(selected) }) : undefined}
       onOpenThought={shows('thought') ? (callId) => go({ view: 'thought', trace: trace.id, call: callId }) : undefined}
