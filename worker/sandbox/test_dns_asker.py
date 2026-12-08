@@ -98,27 +98,5 @@ class ForwarderNamesTheAsker(unittest.TestCase):
         self.assertEqual(sorted(fact['call_id'] for fact in facts), ['call_1', 'call_2'])
 
 
-class EgressPolicyDnsTest(unittest.TestCase):
-    def test_egress_decision_and_refused_reply(self):
-        policy = {
-            'mode': 'enforce',
-            'default': 'deny',
-            'rules': [
-                {'action': 'allow', 'domain': '*.github.com'},
-                {'action': 'allow', 'domain': 'pypi.org'},
-            ],
-        }
-        self.assertEqual(dns_forwarder.egress_decision('api.github.com', policy), ('allow', '*.github.com'))
-        self.assertEqual(dns_forwarder.egress_decision('pypi.org', policy), ('allow', 'pypi.org'))
-        self.assertEqual(dns_forwarder.egress_decision('evil.invalid', policy), ('deny', 'default'))
-
-        # Minimal DNS query header (tx=0x1234, flags=0x0100, qdcount=1) + question bytes
-        query = b'\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04evil\x03com\x00\x00\x01\x00\x01'
-        reply = dns_forwarder.build_refused_reply(query)
-        self.assertEqual(reply[:2], b'\x12\x34')
-        self.assertEqual(int.from_bytes(reply[2:4], 'big') & 0x800F, 0x8005)
-        self.assertEqual(reply[12:], query[12:])
-
-
 if __name__ == '__main__':
     unittest.main()

@@ -36,7 +36,6 @@ import engine
 import network
 
 DATABASE = '/var/lib/raytace/runtime.db'
-EGRESS_POLICY_PATH = Path('/etc/raytace/egress-policy.json')
 MAX_NAME = 253
 slots = threading.BoundedSemaphore(64)   # lookups in flight; past that a sandbox's packet is dropped and it asks again
 lock = threading.Lock()
@@ -78,61 +77,6 @@ def name_at(message, at):
     if len(name) > MAX_NAME:
         raise ValueError('name too long')
     return name, at if after is None else after
-
-
-def load_egress_policy(path=EGRESS_POLICY_PATH):
-    """Loads optional JSON egress policy written by the host CLI, or None."""
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def match_domain(pattern, host):
-    """Exact or `*.example.com` subdomain match."""
-    clean = str(host or '').strip().lower().rstrip('.')
-    pat = str(pattern or '').strip().lower().rstrip('.')
-    if not pat or not clean:
-        return False
-    if pat.startswith('*.'):
-        suffix = pat[2:]
-        return clean.endswith('.' + suffix) and len(clean) > len(suffix) + 1
-    return clean == pat
-
-
-def egress_decision(name, policy):
-    """Returns ('allow'|'deny', rule_label) for a queried domain, or ('allow', None)."""
-    if not policy or not name:
-        return 'allow', None
-    for rule in policy.get('rules', []):
-        domain = rule.get('domain')
-        if not domain:
-            continue
-        if match_domain(domain, name):
-            return rule.get('action', 'allow'), domain
-    return policy.get('default', 'allow'), 'default'
-
-
-def build_refused_reply(query):
-    """Builds a minimal DNS REFUSED (RCODE=5) reply preserving transaction ID and question."""
-    if len(query) < 12:
-        return b''
-    tx_id, flags, qdcount = struct.unpack_from('>HHH', query, 0)
-    rd = flags & 0x0100
-    reply_flags = 0x8000 | rd | 5  # QR=1, RCODE=5 (REFUSED)
-    header = struct.pack('>HHHHHH', tx_id, reply_flags, qdcount, 0, 0, 0)
-    return header + query[12:]
-
-
-def query_name(query):
-    """Extracts the queried domain name from a raw DNS query packet, or None."""
-    try:
-        if len(query) < 12 or struct.unpack_from('>H', query, 4)[0] != 1:
-            return None
-        name, _ = name_at(query, 12)
-        return name
-    except (IndexError, struct.error, ValueError):
-        return None
 
 
 def lookup(query, answer):
@@ -332,14 +276,6 @@ def serve(listen, upstream, database):
             try:
                 query, reply_on = self.request
                 asked_ns = time.time_ns()
-                qname = query_name(query)
-                policy = load_egress_policy()
-                action, _ = egress_decision(qname, policy)
-                if policy and policy.get('mode', 'enforce') == 'enforce' and action == 'deny':
-                    answer = build_refused_reply(query)
-                    note(self.client_address[0], query, answer, asked_ns)
-                    reply_on.sendto(answer, self.client_address)
-                    return
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
                     out.settimeout(5)
                     out.sendto(query, (upstream, 53))
