@@ -182,3 +182,63 @@ test('searching bare URLs filters matching events instead of misparsing http: or
   assert.deepEqual(httpsMiss.errors, []);
   assert.equal(httpsMiss.total, 0);
 }));
+
+test('failureSignatures scopes sample_turn and sample_call to the requested time window', () => withStore((store) => {
+  const mkTimed = (id, tsMs, session, input, output) => ({
+    event_type: 'model.exchange', span_id: id, trace_id: id, session_id: session,
+    session_started_at: new Date(tsMs).toISOString(),
+    provider: 'openrouter', route: '/v1/responses', method: 'POST',
+    timestamp: new Date(tsMs).toISOString(),
+    completed_at: new Date(tsMs + 100).toISOString(), metrics: { cost: 0.001 },
+    request: { headers: {}, bytes: 10, sha256: `req-${id}`, payload: { model: 'qwen', tools: [], input } },
+    response: { status: 200, headers: {}, bytes: 20, sha256: `res-${id}`, payload: { output } },
+  });
+  const tOld = 1_790_000_000_000;
+  const tNew = 1_790_500_000_000;
+  const oldCall = { type: 'function_call', call_id: 'call_win_old', name: 'exec_command', arguments: '{"cmd":"npm test"}' };
+  const newCall = { type: 'function_call', call_id: 'call_win_new', name: 'exec_command', arguments: '{"cmd":"npm test"}' };
+
+  store.recordExchange(mkTimed('ew1', tOld, SESSION, [PROMPT], [oldCall]));
+  store.recordExchange(mkTimed('ew2', tOld + 500, SESSION, [PROMPT, oldCall, RESULT('call_win_old', FAILING)], []));
+  const oldTurnId = store.db.prepare("SELECT turn_id FROM agent_exchanges WHERE id = 'ew1'").get().turn_id;
+
+  const otherSession = `rtp-${'e'.repeat(32)}`;
+  store.recordExchange(mkTimed('ew3', tNew, otherSession, [PROMPT], [newCall]));
+  store.recordExchange(mkTimed('ew4', tNew + 500, otherSession, [PROMPT, newCall, RESULT('call_win_new', FAILING)], []));
+
+  const inOldWindow = store.failureSignatures({ fromMs: tOld - 1000, toMs: tOld + 10_000 });
+  assert.equal(inOldWindow.length, 1);
+  assert.equal(inOldWindow[0].count, 1);
+  assert.equal(inOldWindow[0].sample_turn, oldTurnId);
+  assert.equal(inOldWindow[0].sample_call, 'call_win_old');
+}));
+
+test('failureSignatures orders by count DESC then last_ms DESC after sample join', () => withStore((store) => {
+  const mkTimed = (id, tsMs, input, output) => ({
+    event_type: 'model.exchange', span_id: id, trace_id: id, session_id: SESSION,
+    session_started_at: new Date(tsMs).toISOString(),
+    provider: 'openrouter', route: '/v1/responses', method: 'POST',
+    timestamp: new Date(tsMs).toISOString(),
+    completed_at: new Date(tsMs + 100).toISOString(), metrics: { cost: 0.001 },
+    request: { headers: {}, bytes: 10, sha256: `req-${id}`, payload: { model: 'qwen', tools: [], input } },
+    response: { status: 200, headers: {}, bytes: 20, sha256: `res-${id}`, payload: { output } },
+  });
+  const base = 1_791_000_000_000;
+  const addErr = (tag, tsMs, errText) => {
+    const c = { type: 'function_call', call_id: `call_${tag}`, name: 'exec_command', arguments: '{"cmd":"npm test"}' };
+    store.recordExchange(mkTimed(`e_${tag}_1`, tsMs, [PROMPT], [c]));
+    store.recordExchange(mkTimed(`e_${tag}_2`, tsMs + 200, [PROMPT, c, RESULT(`call_${tag}`, `Wall time: 0.2s\nProcess exited with code 1\nOutput:\n${errText}`)], []));
+  };
+  // Signature A: count 2, older last_ms; Signature B: count 1, newer last_ms; Signature C: count 1, older last_ms
+  addErr('a1', base, 'Error: alpha missing');
+  addErr('a2', base + 1000, 'Error: alpha missing');
+  addErr('c1', base + 2000, 'TypeError: gamma failed');
+  addErr('b1', base + 5000, 'SyntaxError: beta bad');
+
+  const sigs = store.failureSignatures();
+  assert.deepEqual(sigs.map((s) => [s.count, s.sample_call]), [
+    [2, 'call_a2'],
+    [1, 'call_b1'],
+    [1, 'call_c1'],
+  ]);
+}));
