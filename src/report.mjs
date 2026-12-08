@@ -92,17 +92,64 @@ function outcome(call) {
   return { label: '✅ ran', failed: false };
 }
 
+/** Each file's change from the run's start to its end. Every snapshot lists
+ * changes since the previous one (worker/sandbox/claude-hook.mjs), so the
+ * statuses are combined as the dashboard does (dashboard/app/changes-data.ts):
+ * created then edited stays added, created then deleted is left out, deleted
+ * then recreated is an edit. Line counts are the net diff: one step's own
+ * counts; for a file absent at the start (or at the end) its whole content,
+ * which the per-step counts add up to. Otherwise they are unknown: summing an
+ * existing file's steps would count an edit and its undo twice, and a gap in
+ * the snapshot chain (one snapshot's parent is not the previous one) means
+ * changes in between were not seen. A snapshot listed twice counts once. */
+function netFileChanges(calls) {
+  const seen = new Map();
+  const unsnapshotted = new Set();
+  const applied = new Set();
+  let previous;
+  let chained = true;
+  for (const c of calls) {
+    const snapshot = c.snapshot;
+    if (snapshot?.commit) {
+      if (applied.has(snapshot.commit) && snapshot.changes?.length) continue;
+      applied.add(snapshot.commit);
+      if (previous !== undefined && (snapshot.parent ?? null) !== previous) chained = false;
+      previous = snapshot.commit;
+    }
+    for (const change of snapshot?.changes ?? []) {
+      if (typeof change?.path !== 'string') continue;
+      unsnapshotted.delete(change.path);
+      const status = change.status ?? null;
+      const known = change.added != null && change.removed != null;
+      const found = seen.get(change.path) ?? { created: status === 'A', status, added: 0, removed: 0, known: true, steps: 0 };
+      found.status = found.created ? (status === 'D' ? 'D' : 'A') : (status === 'A' && found.steps ? 'M' : status);
+      found.known &&= known;
+      if (known) { found.added += change.added; found.removed += change.removed; }
+      found.steps += 1;
+      found.last = change;
+      seen.set(change.path, found);
+    }
+    if (c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !seen.has(c.proposed)) unsnapshotted.add(c.proposed);
+  }
+  const files = new Map();
+  for (const [path, f] of seen) {
+    if (f.created && f.status === 'D') continue;
+    let added = null;
+    let removed = null;
+    if (f.steps === 1) ({ added = null, removed = null } = f.last);
+    else if (chained && f.known && f.status === 'A' && f.added >= f.removed) { added = f.added - f.removed; removed = 0; }
+    else if (chained && f.known && f.status === 'D' && f.removed >= f.added) { added = 0; removed = f.removed - f.added; }
+    files.set(path, { status: f.status, added, removed, steps: f.steps });
+  }
+  for (const path of unsnapshotted) if (!files.has(path)) files.set(path, { status: null });
+  return files;
+}
+
 /** What the comment says, worked out from a trace (proxy/trace-view.mjs). */
 export function summarize(trace) {
   const calls = trace.callVerifications ?? [];
   const commands = calls.filter((c) => c.kind === 'command' && c.proposed).map((c) => ({ text: c.proposed, ...outcome(c) }));
-  const files = new Map();
-  for (const c of calls) {
-    for (const change of c.snapshot?.changes ?? []) {
-      if (typeof change?.path === 'string') files.set(change.path, { status: change.status ?? null, added: change.added ?? null, removed: change.removed ?? null });
-    }
-    if (c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !files.has(c.proposed)) files.set(c.proposed, { status: null });
-  }
+  const files = netFileChanges(calls);
   const fileViolations = [];
   const seenViolations = new Set();
   for (const c of calls) {
@@ -190,7 +237,8 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
   if (files.length) {
     lines.push(`<details><summary>Files changed (${files.length})</summary>`, '');
     for (const f of files.slice(0, MAX_FILES)) {
-      const size = f.added != null || f.removed != null ? ` +${f.added ?? 0} −${f.removed ?? 0}` : '';
+      const size = f.added != null || f.removed != null ? ` +${f.added ?? 0} −${f.removed ?? 0}`
+        : f.steps > 1 ? ` (changed in ${f.steps} steps; net lines not known)` : '';
       lines.push(`- ${cell(oneLine(redact(f.path), 200))}${f.status ? ` ${f.status}` : ''}${size}`);
     }
     if (files.length > MAX_FILES) lines.push(`- …and ${files.length - MAX_FILES} more`);

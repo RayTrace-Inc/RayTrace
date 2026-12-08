@@ -251,6 +251,10 @@ raytrace report <trace-id> --pr 42 --dry-run   # show what would be posted
 
 - **Only command text and file paths go in**, never tool output. API keys,
   tokens and passwords are hidden, and the comment says how many were.
+- **Files are compared with the start of the run.** A file created and then
+  edited is listed as added, and a temporary file created and deleted is left
+  out. A file that already existed and was edited in several steps shows how
+  many steps changed it instead of line counts.
 - **Running it again updates the same comment.** It only ever edits its own.
 - **Cloud runs:** add `--sandbox <rtp-id>` (needs sign-in). `--link` adds a
   share link, which uses one of your plan's expiring links.
