@@ -246,7 +246,7 @@ async function contextWindow(model) {
 }
 /** The context analysis for one prompt, from the last request of its turn. */
 async function promptContextFor(traceId) {
-  const trace = (await readTraces(true, { evidence: false })).find((item) => item.id === traceId);
+  const trace = (await readTraces(true, { evidence: false, turnId: traceId })).find((item) => item.id === traceId);
   const last = trace?.requests?.at(-1);
   const entry = last ? await savedOrLive(last.id) : null;
   if (!entry) return null;
@@ -689,7 +689,7 @@ const server = createServer(async (req, res) => {
   // its own tab: /raytace/prompt-context/<trace>/item/<input index | instructions | tools>
   const itemRoute = req.url?.match(/^\/raytace\/prompt-context\/([A-Za-z0-9_-]{1,80})\/item\/(\d{1,6}|instructions|tools)$/);
   if (req.method === 'GET' && itemRoute) {
-    const trace = (await readTraces(true, { evidence: false })).find((item) => item.id === itemRoute[1]);
+    const trace = (await readTraces(true, { evidence: false, turnId: itemRoute[1] })).find((item) => item.id === itemRoute[1]);
     const last = trace?.requests?.at(-1);
     const entry = last ? await savedOrLive(last.id) : null;
     const text = entry ? contextItemText(entry, itemRoute[2]) : null;
