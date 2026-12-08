@@ -389,8 +389,9 @@ export function runSearch(db, { q = '', fromMs = null, toMs = null, limit = 50, 
 
   const summaryRow = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN se.outcome = 'failed' THEN 1 ELSE 0 END) AS failed,
-      SUM(CASE WHEN se.outcome_reported != 'unknown' AND se.outcome_observed != 'unknown'
-        AND se.outcome_reported != se.outcome_observed THEN 1 ELSE 0 END) AS mismatched,
+      SUM(CASE WHEN (se.outcome_reported != 'unknown' AND se.outcome_observed != 'unknown'
+          AND se.outcome_reported != se.outcome_observed)
+        OR (se.reported_check IS NOT NULL AND se.reported_check != 'agrees') THEN 1 ELSE 0 END) AS mismatched,
       SUM(CASE WHEN se.http_status >= 400 THEN 1 ELSE 0 END) AS http_errors
     ${MATCHED}`).get();
 
