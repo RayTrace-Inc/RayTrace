@@ -224,14 +224,12 @@ async function localTrace(traceId) {
   if (!existsSync(paths.database)) return null;
   const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
   const { readTraces } = await import('../proxy/trace-view.mjs');
-  const { loadFilePolicy } = await import('./file-policy.mjs');
-  let filePolicy = null;
-  try { filePolicy = loadFilePolicy({ projectRoot: process.cwd() }); } catch { filePolicy = null; }
+  const { localPolicyResolver } = await import('./traces.mjs');
   const store = openEvidenceStore(paths.database, { readOnly: true });
   try {
     return (await readTraces(store, {
       turnId: traceId, includeHistory: true, evidence: true,
-      filePolicy, workspaceRoot: '/workspace', homeDir: '/home/node',
+      policyForSandbox: localPolicyResolver(), workspaceRoot: '/workspace', homeDir: '/home/node',
     })).find((t) => t.id === traceId) ?? null;
   } finally { store.close(); }
 }

@@ -1,6 +1,7 @@
 // `raytrace traces` & `raytrace search`: offline trace listing and Splunk-style
 // search over the local evidence store (~/.raytrace/evidence.db).
 import { existsSync } from 'node:fs';
+import { loadFilePolicy } from './file-policy.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { promptAsWritten } from '../proxy/prompt-traces.mjs';
 import { redactionSettings, redactValue } from '../proxy/redact.mjs';
@@ -46,6 +47,19 @@ export function resolveSandboxRef(ref, boxes = registry()) {
   if (boxes[clean]) return clean;
   const matched = Object.keys(boxes).find((id) => boxes[id]?.name === clean);
   return matched ?? clean;
+}
+
+/** The file policy each trace is judged by, for `readTraces`' policyForSandbox:
+ * a registered local sandbox's run by its project's policy as it is now (not
+ * as it was when the run was recorded), as the dashboard does
+ * (proxy/raytace-proxy.mjs), wherever the command runs; any other run (no
+ * sandbox, a removed sandbox, a fork) by the policy of the current folder. */
+export function localPolicyResolver({ boxes = registry(), cwd = process.cwd() } = {}) {
+  const load = (projectRoot) => { try { return loadFilePolicy({ projectRoot }); } catch { return null; } };
+  return async (sandboxId) => {
+    const root = sandboxId ? boxes[sandboxId]?.root : null;
+    return root ? { policy: load(root), workspaceRoot: '/workspace', homeDir: '/home/node' } : load(cwd);
+  };
 }
 
 function openReadStore(dbPath = paths.database) {

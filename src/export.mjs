@@ -7,6 +7,7 @@ import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { createRedactor, redactionSettings } from '../proxy/redact.mjs';
+import { localPolicyResolver } from './traces.mjs';
 
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
@@ -280,6 +281,8 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
       includeHistory: true,
       evidence: true,
       includeActivity: cleanFormat === 'otlp',
+      // File-policy verdicts as the dashboard gives them, from any folder.
+      policyForSandbox: localPolicyResolver(),
       // Mask complete arguments and answers before their previews are shortened.
       redactPreview: (value) => redactor.redactValue(value).value,
     });
