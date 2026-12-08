@@ -156,3 +156,17 @@ test('raytrace traces and search validate arguments, handle missing DB, and sugg
   assert.equal(typo2.status, 2);
   assert.match(typo2.stderr, /Did you mean: raytrace search\?/);
 });
+
+test('search rejects impossible calendar dates rather than silently shifting the range', (t) => {
+  const home = makeFixture(t);
+  for (const [flag, date] of [['--from', '2026-02-30'], ['--to', '2025-02-29'], ['--from', '2026-04-31T13:00:00Z']]) {
+    const result = runCli(home, ['search', flag, date]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /Invalid --(?:from|to)/);
+  }
+  for (const date of ['2024-02-29', '2026-03-01T00:00:00+05:30']) {
+    const result = runCli(home, ['search', '--from', date, '--json']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotThrow(() => JSON.parse(result.stdout));
+  }
+});

@@ -6,10 +6,13 @@ import { readTraces } from '../proxy/trace-view.mjs';
 import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
-import { redactionSettings, redactValue } from '../proxy/redact.mjs';
+import { createRedactor, redactionSettings } from '../proxy/redact.mjs';
 
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
+
+// Same wording the HTML export's Files changed table uses.
+const CHANGE_WORDS = { A: 'added', D: 'deleted', M: 'modified', T: 'type changed', U: 'unmerged', X: 'unknown', '?': 'changed' };
 
 function escapeHtml(str) {
   if (typeof str !== 'string') return '';
@@ -38,6 +41,14 @@ function safeCodeBlock(content, lang = '') {
   }
   const fence = '`'.repeat(maxBackticks);
   return `${fence}${lang}\n${text}\n${fence}`;
+}
+
+// The dashboard's "agent said vs. sandbox saw" verdict (migration 007).
+// 'agrees' and a missing verdict say nothing worth printing.
+function reportedDivergence(reportedCheck) {
+  if (reportedCheck === 'exit_code_differs') return 'the agent reported a different exit code than the sandbox observed';
+  if (reportedCheck === 'duration_differs') return 'the agent reported a different run time than the sandbox observed';
+  return null;
 }
 
 export function formatTraceJson(trace) {
@@ -73,14 +84,19 @@ export function formatTraceJson(trace) {
         return {
           kind: e.kind,
           title: e.title,
-          status: e.status,
+          ...(typeof e.detail === 'string' && e.detail.length ? { detail: e.detail } : {}),
+          ...(e.status !== undefined ? { status: e.status } : {}),
           timestamp: e.time ?? e.timestamp,
           raw,
+          // The injection signs the dashboard and the HTML export already show
+          // on this tool result (proxy/injection-check.mjs).
+          ...(Array.isArray(e.injection) && e.injection.length ? { injection: e.injection } : {}),
         };
       }),
       evidence: trace.evidence ?? [],
       claim_flags: trace.claimFlags ?? [],
       file_claims: (trace.events ?? []).flatMap((event) => (event.fileClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
+      test_claims: (trace.events ?? []).flatMap((event) => (event.testClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
       call_verifications: trace.callVerifications ?? [],
     },
   };
@@ -143,7 +159,8 @@ export function formatTraceMarkdown(trace) {
     for (const ev of trace.events) {
       lines.push(`### ${escapeHtml(ev.title)}`);
       lines.push(`- **Kind:** \`${ev.kind}\``);
-      lines.push(`- **Status:** \`${ev.status || 'unknown'}\``);
+      if (ev.status) lines.push(`- **Status:** ${inlineCode(ev.status)}`);
+      if (ev.detail) lines.push(`- **Detail:** ${inlineCode(ev.detail)}`);
       lines.push(`- **Timestamp:** ${ev.time ?? ev.timestamp ?? 'unknown'}`);
 
       let rawObj = null;
@@ -151,6 +168,12 @@ export function formatTraceMarkdown(trace) {
         try { rawObj = typeof ev.raw === 'string' ? JSON.parse(ev.raw) : ev.raw; } catch { rawObj = ev.raw; }
       }
 
+      if (Array.isArray(ev.injection) && ev.injection.length) {
+        lines.push(`- **Possible prompt injection:** ${ev.injection.map((sign) => {
+          const label = `${escapeHtml(sign.label)}${sign.count > 1 ? ` (${sign.count}×)` : ''}`;
+          return `${label}: ${escapeHtml(sign.excerpt).replace(/[\\`*_\[\]]/g, '\\$&')}`;
+        }).join('; ')}`);
+      }
       if (rawObj?.call_id) {
         lines.push(`- **Call ID:** ${inlineCode(rawObj.call_id)}`);
       }
@@ -171,11 +194,42 @@ export function formatTraceMarkdown(trace) {
     lines.push('## Observed Execution');
     lines.push('');
     for (const v of trace.callVerifications) {
+      // The dashboard warns when the agent's own report of the result
+      // disagrees with what the sandbox observed (migration 007); keep that
+      // warning in the export too, next to the observation it contradicts.
+      const divergence = reportedDivergence(v.reported_check);
       lines.push(`- **${escapeHtml(v.name || 'tool')}** (${inlineCode(v.call_id)}): ` +
         `status=\`${v.status || (v.verified ? 'verified' : 'unverified')}\`` +
         `${v.proposed ? ` · proposed: ${inlineCode(v.proposed)}` : ''}` +
-        `${v.error ? ` · error: ${inlineCode(v.error)}` : ''}`);
+        `${v.error ? ` · error: ${inlineCode(v.error)}` : ''}` +
+        `${divergence ? ` · **${divergence}**` : ''}`);
     }
+    lines.push('');
+  }
+
+  // The evidence the HTML export lists in its Files changed and Network
+  // destinations sections: a Markdown export must not lose it.
+  const changedFiles = new Map();
+  const tooBig = new Set();
+  for (const call of trace.callVerifications ?? []) {
+    for (const change of call.snapshot?.changes ?? []) changedFiles.set(change.path, change);
+    for (const path of call.snapshot?.too_big ?? []) tooBig.add(path);
+  }
+  if (changedFiles.size || tooBig.size) {
+    lines.push('## Files changed');
+    lines.push('');
+    for (const file of changedFiles.values()) {
+      const delta = [file.added != null ? `+${file.added}` : '', file.removed != null ? `−${file.removed}` : ''].filter(Boolean).join(' ');
+      lines.push(`- ${inlineCode(file.path)} — ${CHANGE_WORDS[file.status] ?? 'changed'}${delta ? ` · ${delta}` : ''}`);
+    }
+    if (tooBig.size) lines.push(`- Too big to diff: ${[...tooBig].map(inlineCode).join(', ')}`);
+    lines.push('');
+  }
+  const destinations = [...new Set((trace.callVerifications ?? []).flatMap((call) => call.network ?? []))].sort();
+  if (destinations.length) {
+    lines.push('## Network destinations');
+    lines.push('');
+    for (const destination of destinations) lines.push(`- ${inlineCode(destination)}`);
     lines.push('');
   }
 
@@ -204,10 +258,21 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
   }
 
+  const redaction = redactionSettings(process.env);
+  for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+  const redactor = createRedactor(redaction.options);
+
   const store = openEvidenceStore(dbPath, { readOnly: true });
   let trace;
   try {
-    const traces = await readTraces(store, { turnId: cleanId, includeHistory: true, evidence: true, includeActivity: cleanFormat === 'otlp' });
+    const traces = await readTraces(store, {
+      turnId: cleanId,
+      includeHistory: true,
+      evidence: true,
+      includeActivity: cleanFormat === 'otlp',
+      // Mask complete arguments and answers before their previews are shortened.
+      redactPreview: (value) => redactor.redactValue(value).value,
+    });
     trace = traces.find((t) => t.id === cleanId) || traces[0];
   } finally {
     store.close();
@@ -217,12 +282,8 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
     throw new Error(`Trace not found: ${cleanId}`);
   }
 
-  // New traces are masked when they're saved. This second pass covers traces
-  // recorded before that (or with masking off at the time), so an export never
-  // leaks a secret. Same settings as recording: RAYTACE_REDACT=off skips it.
-  const redaction = redactionSettings(process.env);
-  for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
-  trace = redactValue(trace, redaction.options).value;
+  // Also mask the rest of the trace, including legacy raw evidence.
+  trace = redactor.redactValue(trace).value;
 
   const content = cleanFormat === 'json' ? formatTraceJson(trace)
     : cleanFormat === 'html' ? formatTraceHtml(trace)

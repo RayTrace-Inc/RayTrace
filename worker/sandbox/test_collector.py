@@ -51,6 +51,19 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(event['dropped_count'], 9)
         self.assertIn('payload_base64', event)
 
+    def test_env_injection_sets_boolean_flag_without_storing_values(self):
+        context = field(4, 20) + field(5, 999) + field(6, 'sandbox') + field(10, 1)
+        clean = decode(packet(3, field(1, context) + field(2, '/usr/local/bin/node') + field(3, 'node')
+                              + field(4, 'HOME=/home/node') + field(4, 'NODE_OPTIONS=')))
+        self.assertNotIn('env_inject', clean)
+        injected = decode(packet(3, field(1, context) + field(2, '/usr/local/bin/node') + field(3, 'node')
+                                 + field(4, 'NODE_OPTIONS=--require=/tmp/evil.js')
+                                 + field(4, 'RAYTRACE_CALL_ID=call_1')))
+        self.assertTrue(injected.get('env_inject'))
+        self.assertEqual(injected.get('markers'), {'RAYTRACE_CALL_ID': 'call_1'})
+        self.assertEqual(injected.get('raw_withheld'), 'envv')
+        self.assertNotIn('evil.js', str(injected))
+
 
 if __name__ == '__main__':
     unittest.main()

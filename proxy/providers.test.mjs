@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { providerConfig, routeRequest, openrouterModels, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
-import { codexArgs, TOKEN_ENV } from './codex-config.mjs';
+import { codexArgs, codexEnv, HIDDEN_FROM_CODEX, TOKEN_ENV } from './codex-config.mjs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const config = providerConfig({ RAYTACE_PROVIDER: 'openrouter', OPENROUTER_API_KEY: 'router-test' });
 const request = { method: 'POST', url: '/v1/responses', headers: { authorization: 'Bearer native-secret', 'openai-organization': 'private-org', 'x-api-key': 'private-key' } };
@@ -164,4 +169,32 @@ test('routeRequest routes and validates endpoints regardless of query strings', 
     () => routeRequest(config, { ...request, url: '/v1/responses?beta=1' }, body('coder', { store: true })),
     /full conversation/,
   );
+});
+
+test('codex gets the local token, never the OpenRouter or RayTrace keys', () => {
+  const env = codexEnv({ PATH: '/usr/bin', HOME: '/home/u', OPENROUTER_API_KEY: 'real-router-key', RAYTRACE_API_KEY: 'rt-key', RAYTACE_PORT: '9123' }, 'local-token');
+  assert.deepEqual(HIDDEN_FROM_CODEX, ['OPENROUTER_API_KEY', 'RAYTRACE_API_KEY']);
+  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/home/u', RAYTACE_PORT: '9123', [TOKEN_ENV]: 'local-token' });
+  assert.equal(codexEnv({}, null)[TOKEN_ENV], '');
+});
+
+test('raytrace codex launches Codex without the OpenRouter key in its environment', { skip: process.platform === 'win32' && 'needs a POSIX shell for the fake codex' }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-codex-env-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A stand-in for Codex that writes out the environment it was given.
+  const seen = join(dir, 'seen.json');
+  writeFileSync(join(dir, 'codex'), `#!/bin/sh\nexec "${process.execPath}" -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' "${seen}"\n`);
+  chmodSync(join(dir, 'codex'), 0o755);
+  writeFileSync(join(dir, 'api-token'), 'local-token\n');
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./codex.mjs', import.meta.url)), 'exec', 'hi'], {
+    cwd: dir,
+    env: { PATH: `${dir}${delimiter}${process.env.PATH}`, RAYTACE_DATA_DIR: dir, RAYTACE_PORT: '9123',
+      RAYTACE_PROVIDER: 'openrouter', OPENROUTER_API_KEY: 'real-router-key', RAYTRACE_API_KEY: 'rt-key' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const env = JSON.parse(readFileSync(seen, 'utf8'));
+  assert.equal(env[TOKEN_ENV], 'local-token');
+  assert.equal(Object.hasOwn(env, 'OPENROUTER_API_KEY'), false);
+  assert.equal(Object.hasOwn(env, 'RAYTRACE_API_KEY'), false);
 });

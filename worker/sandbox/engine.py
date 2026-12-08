@@ -132,6 +132,13 @@ CALL_MARKER = re.compile(r'(?:^|[\s;\'"])export RAYTRACE_CALL_ID=([A-Za-z0-9_-]{
 # RayTrace's own hook in the sandbox: after each tool call it runs git over the
 # whole project to keep a snapshot. What it and its children do is not the agent's doing.
 OWN_HOOK = '/opt/raytace-claude/hook.mjs'
+# Root-owned system binaries allowed to execute the hook and its helpers.
+# Checking the kernel-resolved executable (not untrusted argv[0]) stops
+# argv[0] spoofing and writable PATH hijacks (e.g. /opt/env/bin/node).
+OWN_NODE_EXECUTABLES = frozenset(('/usr/local/bin/node', '/usr/bin/node'))
+OWN_GIT_EXECUTABLES = frozenset(('/usr/bin/git', '/bin/git'))
+OWN_TRUE_EXECUTABLES = frozenset(('/bin/true', '/usr/bin/true'))
+OWN_HELPER_EXECUTABLES = OWN_GIT_EXECUTABLES | OWN_TRUE_EXECUTABLES
 # The hook announces a file tool's call around the tool, as a program it starts:
 # `true raytrace-tool begin|end <tool> <path>`, with the call id in its environment.
 # The agent's file tools run inside the agent itself, which carries no call id.
@@ -766,16 +773,30 @@ class Engine(threading.Thread):
         pid, argv = event.get('pid'), [str(part) for part in event.get('argv') or []]
         known = box.processes.get(pid) or {}
         parent = box.processes.get(event.get('ppid')) or {}
+        executable = normalize_posix(event.get('executable') or '')
         # The call id travels in the environment, and for the shell that runs a
         # command in its own text (claude-hook.mjs): the forwarder reads both the same way.
         marker = (event.get('markers') or {}).get('RAYTRACE_CALL_ID') or (CALL_MARKER.search(' '.join(argv)) or [None, None])[1]
+        is_hook = (
+            not event.get('env_inject')
+            and executable in OWN_NODE_EXECUTABLES
+            and len(argv) == 2
+            and posixpath.basename(argv[0]) == 'node'
+            and argv[1] == OWN_HOOK
+        )
+        is_helper = (
+            not event.get('env_inject')
+            and bool(parent.get('own'))
+            and executable in OWN_HELPER_EXECUTABLES
+        )
         box.processes[pid] = {'start_ns': event.get('process_start_ns'), 'ppid': event.get('ppid'),
                               'name': posixpath.basename(event.get('executable') or (argv[0] if argv else '')) or event.get('process_name'),
                               'argv': [part[:400] for part in argv[:24]],
                               'call_id': marker or known.get('call_id') or parent.get('call_id'),
-                              'own': bool(known.get('own') or parent.get('own')
-                                          or (len(argv) > 1 and argv[1] == OWN_HOOK and posixpath.basename(argv[0]) == 'node'))}
-        if box.processes[pid]['own'] and argv[1:2] == [TOOL_MARK] and len(argv) == 5 and marker:
+                              'own': is_hook or is_helper}
+        if (is_helper and executable in OWN_TRUE_EXECUTABLES
+                and argv[1:2] == [TOOL_MARK] and len(argv) == 5
+                and argv[2] in ('begin', 'end') and marker):
             self.announced(box, pid, marker, argv[2], argv[4], int(event.get('timestamp_ns') or 0) or time.time_ns())
         if len(box.processes) > 20_000:   # exits that never arrived: forget the oldest half
             for stale in list(box.processes)[:10_000]:
@@ -837,9 +858,10 @@ class Engine(threading.Thread):
         if known.get('start_ns') and event.get('process_start_ns') and known['start_ns'] != event['process_start_ns']:
             known = {}   # the pid was used again
         parent = box.processes.get(event.get('ppid')) or {}
+        own = bool(known['own']) if 'own' in known else bool(parent.get('own'))
         return {'pid': pid, 'start_ns': known.get('start_ns') or event.get('process_start_ns'),
                 'name': known.get('name') or event.get('process_name') or None, 'argv': known.get('argv') or [],
-                'call_id': known.get('call_id') or parent.get('call_id'), 'own': bool(known.get('own') or parent.get('own'))}
+                'call_id': known.get('call_id') or parent.get('call_id'), 'own': own}
 
     # ------------------------------------------------------------ facts
 

@@ -112,6 +112,14 @@ function commandText(call) {
   return call.proposed ?? call.category_command ?? '';
 }
 
+// The dashboard's "agent said vs. sandbox saw" verdict (migration 007):
+// 'agrees' and a missing verdict say nothing worth printing.
+function reportedDivergence(reportedCheck) {
+  if (reportedCheck === 'exit_code_differs') return 'the agent reported a different exit code than the sandbox observed';
+  if (reportedCheck === 'duration_differs') return 'the agent reported a different run time than the sandbox observed';
+  return null;
+}
+
 function commandsSection(calls) {
   const commands = calls.filter((c) => c.kind === 'command' || (Array.isArray(c.argv) && c.argv.length));
   if (!commands.length) return '<p class="muted">No commands were recorded.</p>';
@@ -119,7 +127,9 @@ function commandsSection(calls) {
     const exit = c.exit_code == null ? '<span class="muted">—</span>' : badge(String(c.exit_code), c.exit_code === 0 ? 'ok' : 'failed');
     const status = c.status || (c.verified ? 'verified' : 'not observed');
     const error = c.error ? `<div class="error">${escapeHtml(c.error)}</div>` : '';
-    return `<tr><td><code>${escapeHtml(commandText(c))}</code>${c.description ? `<div class="muted">${escapeHtml(c.description)}</div>` : ''}${error}</td><td>${exit}</td><td>${badge(status)}</td></tr>`;
+    const divergence = reportedDivergence(c.reported_check);
+    const warn = divergence ? `<div class="error">⚠ ${escapeHtml(divergence)}</div>` : '';
+    return `<tr><td><code>${escapeHtml(commandText(c))}</code>${c.description ? `<div class="muted">${escapeHtml(c.description)}</div>` : ''}${error}${warn}</td><td>${exit}</td><td>${badge(status)}</td></tr>`;
   });
   return `<table><thead><tr><th>Command</th><th>Exit code</th><th>What the sandbox saw</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }

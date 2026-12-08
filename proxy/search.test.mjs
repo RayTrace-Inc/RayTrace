@@ -52,6 +52,13 @@ test('parser: fields, phrases, negation, pipes, unknown fields', () => {
   assert.deepEqual(parseSearchQuery('failed | stats count by tool').pipe, { type: 'stats', agg: 'count', by: 'tool' });
   assert.deepEqual(parseSearchQuery('x | timechart count by model span=1d').pipe, { type: 'timechart', by: 'model', spanMs: 86_400_000 });
   assert.equal(parseSearchQuery('perm*').text[0].prefix, true);
+  for (const url of ['http://127.0.0.1:8797/raytace/version', 'https://api.example.com/v1/health']) {
+    const urlParsed = parseSearchQuery(url);
+    assert.deepEqual(urlParsed.filters, []);
+    assert.deepEqual(urlParsed.errors, []);
+    assert.deepEqual(urlParsed.text, [{ value: url, phrase: false, prefix: false, negated: false }]);
+  }
+  assert.deepEqual(parseSearchQuery('http:200').filters, [{ field: 'http_status', value: '200', negated: false }]);
 });
 
 test('outcome truth table: missing evidence stays unknown', () => {
@@ -159,3 +166,19 @@ test('backfill fills the index for captures that predate it; reindex rebuilds', 
     } finally { reopened.close(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('searching bare URLs filters matching events instead of misparsing http: or https:', () => withStore((store) => {
+  const urlCall = { type: 'function_call', call_id: 'call_url', name: 'bash', arguments: '{"cmd":"curl -s http://127.0.0.1:8797/health"}' };
+  const otherCall = { type: 'function_call', call_id: 'call_other', name: 'bash', arguments: '{"cmd":"ls -la src/"}' };
+  store.recordExchange(exchange('e_url', [PROMPT], [urlCall]));
+  store.recordExchange(exchange('e_other', [PROMPT], [otherCall]));
+
+  const httpHit = store.search({ q: 'http://127.0.0.1' });
+  assert.deepEqual(httpHit.errors, []);
+  assert.equal(httpHit.total, 1);
+  assert.equal(httpHit.hits[0].external_call_id, 'call_url');
+
+  const httpsMiss = store.search({ q: 'https://api.example.com/v1/health' });
+  assert.deepEqual(httpsMiss.errors, []);
+  assert.equal(httpsMiss.total, 0);
+}));

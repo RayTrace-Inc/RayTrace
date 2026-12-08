@@ -28,7 +28,13 @@ function parseDateBound(raw, name, upper) {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim();
   const ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  if (!Number.isFinite(ms)) throw new TracesUsageError(`Invalid --${name} "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  // Date.parse normalizes impossible dates such as February 30 to March 2.
+  // Reject those inputs instead of silently searching a different time range.
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(text)?.[1];
+  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
+  if (!Number.isFinite(ms) || (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay))) {
+    throw new TracesUsageError(`Invalid --${name} "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  }
   return upper && /^\d{4}-\d{2}-\d{2}$/.test(text) ? ms + 86_399_999 : ms;
 }
 

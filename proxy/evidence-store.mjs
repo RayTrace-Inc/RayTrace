@@ -360,8 +360,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const envelope = request ? Object.fromEntries(Object.entries(request).filter(([key]) => key !== inputKey && key !== 'tools')) : null;
     const startedMs = toMs(row.timestamp) ?? Date.now();
     const completedMs = Math.max(startedMs, toMs(row.completed_at) ?? startedMs);
-    const output = Array.isArray(response?.output) ? response.output : [];
-    const proposals = output.map((item, index) => [item, index]).filter(([item]) => item?.call_id && CALL_TYPES.test(item?.type || ''));
+    const output = Array.isArray(response?.output) ? response.output : Array.isArray(response?.content) ? response.content : [];
+    const callIdOf = (item) => item?.call_id || item?.id || null;
+    const proposals = output.map((item, index) => [item, index]).filter(([item]) => CALL_TYPES.test(item?.type || '') && callIdOf(item));
 
     const answered = transaction(() => {
       if (selectExchangeId.get(row.span_id)) return [];
@@ -379,18 +380,27 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       for (const [position, item] of items.entries()) {
         const payloadSha = putPayload(item);
         const chatResult = inputKey === 'messages' && item?.role === 'tool' && typeof item.tool_call_id === 'string' && item.tool_call_id;
-        const resultId = chatResult || item?.call_id;
+        const resultId = chatResult || item?.call_id || item?.tool_use_id;
         const kind = chatResult ? 'tool_result' : item?.type;
         insertContext.run(row.span_id, position, item?.role ?? null, kind ?? null, resultId ?? null, payloadSha, previewOf(item));
         // A tool result the agent sends back is its report of what the call
         // did -- recorded on the call as a report, never as evidence.
-        if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
+        const nestedResults = (item?.role === 'user' && Array.isArray(item.content))
+          ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type) && (part?.tool_use_id || part?.call_id))
+          : [];
+        if (nestedResults.length) {
+          for (const part of nestedResults) {
+            const nestedId = part.tool_use_id || part.call_id;
+            const call = selectAnsweredCall.get(nestedId, sessionId, startedMs);
+            if (call) { setReportedResult.run(putPayload(part), call.id); answeredCalls.push(call.id); }
+          }
+        } else if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
           const call = selectAnsweredCall.get(resultId, sessionId, startedMs);
           if (call) { setReportedResult.run(payloadSha, call.id); answeredCalls.push(call.id); }
         }
       }
       for (const [item, outputIndex] of proposals) {
-        insertToolCall.run(randomUUID(), row.span_id, item.call_id, outputIndex, item.name ?? item.function?.name ?? 'tool',
+        insertToolCall.run(randomUUID(), row.span_id, callIdOf(item), outputIndex, item.name ?? item.function?.name ?? 'tool',
           putPayload(item.arguments ?? item.input ?? item.function?.arguments ?? null), completedMs);
       }
       if (turnId) {

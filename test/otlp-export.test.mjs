@@ -40,6 +40,21 @@ test('scopes reused call IDs to their exchange and clamps reversed timestamps', 
   assert.equal(tools[1].startTimeUnixNano, tools[1].endTimeUnixNano);
 });
 
+test('scopes reused IDs in one exchange by output position', () => {
+  const trace = { ...sample,
+    events: [{ ...sample.events[0], output_index: 0 }, { ...sample.events[0], output_index: 1 }],
+    callVerifications: [{ ...sample.callVerifications[0], output_index: 0, pid: 42 },
+      { ...sample.callVerifications[0], output_index: 1, pid: 99 }] };
+  const tools = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans.filter(s => s.name === 'execute_tool bash');
+  assert.deepEqual(tools.map(s => s.events[0].attributes.find(a => a.key === 'process.pid').value.intValue), ['42', '99']);
+});
+
+test('does not guess when old records omit positions for reused IDs', () => {
+  const trace = { ...sample, events: [sample.events[0], sample.events[0]] };
+  const tools = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans.filter(s => s.name === 'execute_tool bash');
+  assert.ok(tools.every(s => !s.events));
+});
+
 test('posts OTLP JSON and reports HTTP and partial rejection errors', async (t) => {
   const received = [];
   const server = createServer((req, res) => {

@@ -8,10 +8,11 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import { insideManagedSandbox, modelFields, modelHeaders, parseMaxSpend, parseModel } from '../src/models.mjs';
 
-const BIN = new URL('../bin/raytrace.mjs', import.meta.url).pathname;
+const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const SID = `rtp-${'a'.repeat(32)}`;
 const CHILD = `rtp-${'b'.repeat(32)}`;
 const MODELS = { models: [
