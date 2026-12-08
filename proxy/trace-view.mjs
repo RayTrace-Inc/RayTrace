@@ -443,9 +443,11 @@ export async function readTraces(db, {
         filePolicy: activeFilePolicy,
         workspaceRoot: policyWorkspaceRoot,
         homeDir: policyHomeDir,
-        // Sandbox paths are virtual: on macOS `/home` is a firmlink and must
-        // not turn `/home/node/.ssh` into `/System/Volumes/Data/home/node/.ssh`.
-        virtualRoots: isSandboxTrace ? [policyHomeDir, policyWorkspaceRoot].filter(Boolean) : undefined,
+        // A sandbox's paths name its own filesystem, never this machine's:
+        // resolving them here follows the host's symlinks (on macOS `/home`
+        // is a firmlink and `/tmp`, `/etc`, `/var` lead to `/private/...`),
+        // so every guest path is canonicalized lexically.
+        virtualRoots: isSandboxTrace ? ['/'] : undefined,
       });
       return {
         call_id: origin.call_id,

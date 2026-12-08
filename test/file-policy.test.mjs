@@ -601,3 +601,68 @@ test('wrapped shell and inline script commands catch cat and eval file accesses'
   assert.equal(evalViolations[0].rule, '**/.env*');
 });
 
+
+// A sandbox trace's paths are the sandbox's own. Resolving them through this
+// machine's filesystem rewrote them wherever the host has a symlink: on macOS
+// `/tmp`, `/etc` and `/var` became `/private/...`, so `/etc/**` rules missed
+// and allow rules for `/tmp` did not apply.
+function guestPathDb(observedPath, sessionId = SESSION) {
+  return {
+    ...fakeDb(),
+    exchangeRows: async () => [{ ...fakeRow(), session_id: sessionId }],
+    fileTargetsForCalls: async () => new Map([['call_1', [{
+      observed_path: observedPath, syscall_name: 'openat', target_role: 'target', outcome: 'succeeded',
+    }]]]),
+    toolCallContexts: () => new Map(),
+  };
+}
+
+test('sandbox and fork trace paths are not resolved through host symlinks; host traces still are', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, realpathSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'rt-guest-'));
+  try {
+    mkdirSync(join(dir, 'real'));
+    symlinkSync(join(dir, 'real'), join(dir, 'link'));
+    const guestPath = join(dir, 'link', 'secret');
+    const parsed = policy(`rules:\n  - pattern: "${join(dir, 'link')}/**"\n    action: deny\n`);
+    const violations = async (sessionId) => (await readTraces(guestPathDb(guestPath, sessionId), {
+      includeHistory: true, filePolicy: parsed, workspaceRoot: '/workspace', homeDir: '/home/node',
+    }))[0].callVerifications[0].file_violations.filter((v) => v.canonical_path.endsWith('/secret'));
+    for (const sessionId of [SESSION, `rtf-${'b'.repeat(32)}`]) {
+      const [violation] = await violations(sessionId);
+      assert.equal(violation.canonical_path, guestPath, sessionId);
+      assert.equal(violation.action, 'deny', sessionId);
+    }
+    // A trace recorded on this machine names this machine's files: its symlinks still count.
+    const [host] = await violations('local-session');
+    assert.equal(host.canonical_path, join(realpathSync(join(dir, 'real')), 'secret'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sandbox paths are normalized lexically, so dot segments cannot dodge a rule', async () => {
+  const parsed = policy('rules:\n  - pattern: "/etc/**"\n    action: deny\n');
+  const path = '/tmp/../etc//shadow';
+  const [trace] = await readTraces(guestPathDb(path), {
+    includeHistory: true, filePolicy: parsed, workspaceRoot: '/workspace', homeDir: '/home/node',
+  });
+  const [violation] = trace.callVerifications[0].file_violations.filter((v) => v.canonical_path.endsWith('shadow'));
+  assert.equal(violation.canonical_path, '/etc/shadow');
+  assert.equal(violation.action, 'deny');
+});
+
+test('sandbox system paths keep their names and match their rules on every host', async () => {
+  const parsed = policy('rules:\n  - pattern: "/etc/**"\n    action: deny\n  - pattern: "/tmp/**"\n    action: allow\n');
+  const read = async (path) => (await readTraces(guestPathDb(path), {
+    includeHistory: true, filePolicy: parsed, workspaceRoot: '/workspace', homeDir: '/home/node',
+  }))[0].callVerifications[0].file_violations.filter((v) => v.path === path);
+  const [denied] = await read('/etc/passwd');
+  assert.equal(denied.canonical_path, '/etc/passwd');
+  assert.equal(denied.action, 'deny');
+  assert.deepEqual(await read('/tmp/claude-1a2b-cwd'), []);
+  const [outside] = await read('/var/log/app.log');
+  assert.equal(outside.canonical_path, '/var/log/app.log');
+});
