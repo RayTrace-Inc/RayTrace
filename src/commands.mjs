@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { install, paths } from './paths.mjs';
 import { portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
@@ -27,7 +27,11 @@ function openUrl(url) {
   spawn(command, args, { stdio: 'ignore', detached: true }).on('error', () => say(`Open ${url} in your browser.`)).unref();
 }
 
-const claudeCodePresent = () => onPath('claude') || existsSync(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'));
+// Claude Code's folder, in one order for setup, status, doctor and uninstall:
+// CLAUDE_CONFIG_DIR, else the folder setup saved (a shell without the variable
+// still finds it), else ~/.claude (undefined here).
+const hookFolder = () => process.env.CLAUDE_CONFIG_DIR || readConfig().CLAUDE_CONFIG_DIR || undefined;
+const claudeCodePresent = () => onPath('claude') || existsSync(hookFolder() || join(homedir(), '.claude'));
 
 // ------------------------------------------------------------------ setup
 
@@ -38,12 +42,13 @@ export async function setup(flags) {
   say(`RayTrace setup. Settings go in ${paths.config}.\n`);
 
   // Claude Code: recorded through its hook, no proxy routing needed.
-  const hooks = hookState();
+  const claudeDir = hookFolder();
+  const hooks = hookState({ dir: claudeDir });
   let hookClaude = !flags['no-claude-code'];
   if (hookClaude && !yes) hookClaude = await confirm(hooks.installed ? 'Keep recording Claude Code sessions?' : 'Record Claude Code sessions?', true);
   else if (hookClaude && !claudeCodePresent()) hookClaude = false;
-  if (hookClaude) { const file = setHook(); say(`  Claude Code: hook ${hooks.installed ? 'kept' : 'added'} in ${file}`); }
-  else if (hooks.installed) { setHook({ remove: true }); say('  Claude Code: hook removed'); }
+  if (hookClaude) { const file = setHook({ dir: claudeDir }); say(`  Claude Code: hook ${hooks.installed ? 'kept' : 'added'} in ${file}`); }
+  else if (hooks.installed) { setHook({ remove: true, dir: claudeDir }); say('  Claude Code: hook removed'); }
   else say('  Claude Code: not recorded');
   if (hooks.repoHook) say('  Note: the RayTrace repo\'s own Claude Code hook is also installed; sessions will be reported by both.');
 
@@ -55,6 +60,10 @@ export async function setup(flags) {
     ...config,
     RAYTACE_PROVIDER: openrouter ? 'openrouter' : 'native',
     OPENROUTER_API_KEY: openrouter,
+    // The Claude Code folder the hook was just put in. The proxy reads only
+    // that folder's transcripts, and it is often started from a shell that
+    // lacks CLAUDE_CONFIG_DIR, so it gets it from here (proxyEnv).
+    CLAUDE_CONFIG_DIR: hookClaude ? (claudeDir && resolve(claudeDir)) : config.CLAUDE_CONFIG_DIR,
   });
   say(`\n  Settings saved (only you can read ${paths.config}).`);
   say('\n  Cloud sandboxes (preview): run your agent on RayTrace\'s servers, no API key to add.');
@@ -95,7 +104,7 @@ export async function stopCommand() {
 
 export async function statusCommand() {
   const state = await status();
-  const hooks = hookState();
+  const hooks = hookState({ dir: hookFolder() });
   say(`proxy        ${state.healthy ? `running  ${state.url}${state.pid ? ` (pid ${state.pid})` : ' (started outside this CLI)'}` : state.pid ? `pid ${state.pid}, not answering` : 'stopped'}`);
   say(`claude code  ${hooks.installed ? 'recording' : 'not recorded (raytrace setup)'}`);
   say(`data         ${paths.home}`);
@@ -249,7 +258,7 @@ export async function doctor(flags = {}) {
   line(onPath('raytrace') ? true : false, 'raytrace on PATH', onPath('raytrace') ? 'yes' : `no: Claude Code's hook cannot run it (${install.add})`);
 
   try {
-    const hooks = hookState();
+    const hooks = hookState({ dir: hookFolder() });
     if (!hooks.installed) {
       line(null, 'claude code hook', `not installed (${hooks.file}); run \`raytrace setup\``);
     } else if (!hooks.valid) {
@@ -358,7 +367,14 @@ export async function uninstall(flags) {
   const yes = flags.yes || !interactive();
   const stopped = await stop();
   if (stopped.stopped) say('Stopped RayTrace.');
-  if (hookState().installed) say(`Removed the Claude Code hook from ${setHook({ remove: true })}.`);
+  // Every folder the hook may be in: one left behind keeps Claude Code running
+  // a raytrace command that is gone.
+  const folders = new Set([process.env.CLAUDE_CONFIG_DIR, readConfig().CLAUDE_CONFIG_DIR, join(homedir(), '.claude')]
+    .filter(Boolean).map((dir) => resolve(dir)));
+  for (const dir of folders) {
+    try { if (hookState({ dir }).installed) say(`Removed the Claude Code hook from ${setHook({ remove: true, dir })}.`); }
+    catch (error) { say(`The Claude Code hook was not removed from ${dir}: ${error.message}`); }
+  }
   if (existsSync(paths.home)) {
     const purge = flags.purge || (!yes && await confirm(`Delete ${paths.home} (recorded sessions and settings)?`, false));
     if (purge) {

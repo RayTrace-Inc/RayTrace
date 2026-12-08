@@ -12,15 +12,15 @@ import { dirname, join } from 'node:path';
 // After each tool, when Claude finishes answering, and when the session ends.
 const EVENTS = ['PostToolUse', 'Stop', 'SubagentStop', 'SessionEnd'];
 export const HOOK_COMMAND = 'raytrace hook claude-code';
-const settingsFile = () => join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json');
+// `dir`: Claude Code's folder; by default CLAUDE_CONFIG_DIR, else ~/.claude.
+const settingsFile = (dir = process.env.CLAUDE_CONFIG_DIR) => join(dir || join(homedir(), '.claude'), 'settings.json');
 
 const isOurs = (hook) => hook?.command === HOOK_COMMAND;
 // The RayTrace repo's own hook (proxy/claude-code-install.mjs). Left alone,
 // but worth knowing about: both would report the same sessions.
 const isRepoHook = (hook) => typeof hook?.command === 'string' && hook.command.includes('claude-code-hook.mjs');
 
-function readSettings() {
-  const file = settingsFile();
+function readSettings(file = settingsFile()) {
   if (!existsSync(file)) return {};
   try { return JSON.parse(readFileSync(file, 'utf8')); }
   catch (error) { throw new Error(`${file} is not valid JSON (${error.message}); fix it, then try again.`); }
@@ -30,8 +30,9 @@ function allHooks(settings) {
   return EVENTS.flatMap((event) => (settings.hooks?.[event] ?? []).flatMap((group) => group.hooks ?? []));
 }
 
-export function hookState() {
-  const settings = readSettings();
+export function hookState({ dir } = {}) {
+  const file = settingsFile(dir);
+  const settings = readSettings(file);
   const hooks = allHooks(settings);
   const repoHook = hooks.some(isRepoHook);
 
@@ -62,7 +63,7 @@ export function hookState() {
   const valid = installed && !invalidType && !invalidMatcher && !duplicates;
 
   return {
-    file: settingsFile(),
+    file,
     installed,
     valid,
     missingEvents,
@@ -74,9 +75,9 @@ export function hookState() {
 }
 
 /** Installs (or with remove, removes) the hook. Returns the settings file. */
-export function setHook({ remove = false } = {}) {
-  const file = settingsFile();
-  const settings = readSettings();
+export function setHook({ remove = false, dir } = {}) {
+  const file = settingsFile(dir);
+  const settings = readSettings(file);
   settings.hooks ??= {};
   for (const event of EVENTS) {
     const groups = (settings.hooks[event] ?? [])
