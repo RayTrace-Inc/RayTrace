@@ -158,3 +158,20 @@ test('readTraces attaches testClaims chronologically per Model answer', async ()
   // Second answer came after exit-0 npm test -> must not flag.
   assert.equal(answers[1].testClaims, undefined);
 });
+
+test('recognizes test runners behind uv run flags, timeout flags, and dotenv flags', () => {
+  for (const cmd of [
+    'uv run --frozen pytest',
+    'uv run --with pytest-cov pytest -q',
+    'uv --directory apps/api run --extra dev pytest',
+    'timeout --foreground 30s npm test',
+    'timeout -k 5s 30 pytest',
+    'dotenv -e .env.test -- vitest run',
+  ]) {
+    assert.equal(
+      checkTestClaims('All tests passed.', [{ kind: 'command', name: 'Bash', proposed: cmd, exit_code: 0, verified: true }], true).length,
+      0,
+      cmd,
+    );
+  }
+});

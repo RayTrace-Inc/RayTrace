@@ -32,9 +32,15 @@ const PREFIX_TOKENS = new Set(['sudo', 'command', 'exec', 'builtin', 'env', 'noh
 // pytest run, `bundle exec rspec` an rspec run. Value = how many words to
 // skip before that command.
 const LAUNCHERS = new Map([
+  ['uv', ['run']],
   ['poetry', ['run']], ['pipenv', ['run']], ['pdm', ['run']], ['hatch', ['run']], ['rye', ['run']],
   ['conda', ['run']], ['bundle', ['exec']], ['dotenv', []], ['xvfb-run', []],
 ]);
+const LAUNCHER_VALUED_FLAGS = new Set([
+  '--with', '--with-requirements', '--from', '--directory', '--project', '--python', '--env-file', '--extra',
+  '-p', '-e', '-n', '-s', '-w', '-C', '--command', '--override',
+]);
+const TIMEOUT_VALUED_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
 // Programs whose `test` subcommand runs the project's tests.
 const TEST_SUBCOMMAND = new Set(['deno', 'playwright', 'cargo', 'go', 'dotnet', 'mix', 'swift', 'flutter', 'dart', 'sbt',
   'stack', 'cabal', 'bazel', 'bazelisk', 'rails', 'composer', 'nx', 'turbo', 'rye', 'hatch', 'bun', 'zig', 'lerna']);
@@ -123,7 +129,16 @@ function isSegmentTestRunner(words) {
     if (/^\w+=/.test(head) || PREFIX_TOKENS.has(head)) { tokens.shift(); afterPrefix = true; continue; }
     // A prefix's own options (`sudo -E npm test`, `env -i npm test`).
     if (afterPrefix && head.startsWith('-')) { tokens.splice(0, ['-u', '-g', '-C'].includes(head) ? 2 : 1); continue; }
-    if (head === 'timeout') { tokens.splice(0, /^\d/.test(tokens[1] ?? '') ? 2 : 1); continue; }
+    if (head === 'timeout') {
+      tokens.shift();
+      while (tokens.length && tokens[0].startsWith('-')) {
+        const flag = tokens.shift();
+        if (flag === '--') break;
+        if (!flag.includes('=') && TIMEOUT_VALUED_FLAGS.has(flag) && tokens.length) tokens.shift();
+      }
+      if (tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[0])) tokens.shift();
+      continue;
+    }
     break;
   }
   if (!tokens.length) return false;
@@ -138,18 +153,25 @@ function isSegmentTestRunner(words) {
     const rest = args.filter((a) => !a.startsWith('-'));
     return rest.length > 0 && isSegmentTestRunner(rest);
   }
-  if (prog === 'uv' && args[0] === 'run') return isSegmentTestRunner(args.slice(1));
   if (LAUNCHERS.has(prog)) {
     const words = LAUNCHERS.get(prog);
     let index = 0;
     for (const word of words) {
-      while (index < args.length && args[index].startsWith('-')) index += 1;
+      while (index < args.length && args[index].startsWith('-')) {
+        const flag = args[index++];
+        if (!flag.includes('=') && LAUNCHER_VALUED_FLAGS.has(flag) && index < args.length) index += 1;
+      }
       if (args[index] !== word) return TEST_SUBCOMMAND.has(prog) && args.find((a) => !a.startsWith('-')) === 'test';
       index += 1;
     }
-    while (index < args.length && args[index].startsWith('-')) index += 1;
+    while (index < args.length && (args[index].startsWith('-') || args[index] === '--')) {
+      const flag = args[index];
+      index += 1;
+      if (flag === '--') break;
+      if (!flag.includes('=') && LAUNCHER_VALUED_FLAGS.has(flag) && index < args.length) index += 1;
+    }
     const rest = args.slice(index);
-    // `hatch run test` / `pdm run test`: a project script named like a test script.
+    // `hatch run test` / `pdm run test` / `uv run --frozen pytest`: skip launcher flags.
     return rest.length > 0 && (isSegmentTestRunner(rest) || (rest.length === 1 && TEST_SCRIPT.test(rest[0])));
   }
   if (TEST_RUNNERS.has(prog)) return true;
