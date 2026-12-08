@@ -17,6 +17,7 @@ import { injectionSignals, toolResultText } from './injection-check.mjs';
 import { checkFileClaims } from './file-claims.mjs';
 import { evaluateCallFileViolations, loadFilePolicy } from '../src/file-policy.mjs';
 import { checkTestClaims } from './test-claims.mjs';
+import { normalizeGeminiExchange } from './gemini-adapter.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -92,7 +93,9 @@ export async function readTraces(db, {
   projectRoot = undefined,
   policyForSandbox = null,
 } = {}) {
-  let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory })).map(omitToolChunkIds);
+  let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory }))
+    .map(omitToolChunkIds)
+    .map(normalizeGeminiExchange);
   const truncated=Boolean(turnId && rows.length>2000);
   if(turnId) rows=rows.slice(0,2000);
   // Rows arrive already grouped: each carries its turn as trace_id and the
