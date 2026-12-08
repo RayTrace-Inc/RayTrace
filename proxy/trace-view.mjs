@@ -16,6 +16,7 @@ import { detectBuildInstallClaims } from './build-install-claims.mjs';
 import { injectionSignals, toolResultText } from './injection-check.mjs';
 import { checkFileClaims } from './file-claims.mjs';
 import { evaluateCallFileViolations, loadFilePolicy } from '../src/file-policy.mjs';
+import { evaluateCallEgressViolations, loadEgressPolicy } from '../src/egress-policy.mjs';
 import { checkTestClaims } from './test-claims.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
@@ -87,6 +88,7 @@ export async function readTraces(db, {
   turnId = null,
   includeActivity = false,
   filePolicy = undefined,
+  egressPolicy = undefined,
   workspaceRoot = undefined,
   homeDir = undefined,
   projectRoot = undefined,
@@ -256,6 +258,11 @@ export async function readTraces(db, {
     if (activeFilePolicy === undefined) {
       try { activeFilePolicy = loadFilePolicy({ projectRoot: projectRoot ?? process.cwd() }); }
       catch { activeFilePolicy = null; }
+    }
+    let activeEgressPolicy = egressPolicy;
+    if (activeEgressPolicy === undefined) {
+      try { activeEgressPolicy = loadEgressPolicy({ projectRoot: projectRoot ?? process.cwd() }); }
+      catch { activeEgressPolicy = null; }
     }
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
     const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
@@ -431,6 +438,14 @@ export async function readTraces(db, {
         // not turn `/home/node/.ssh` into `/System/Volumes/Data/home/node/.ssh`.
         virtualRoots: isSandboxTrace ? [policyHomeDir, policyWorkspaceRoot].filter(Boolean) : undefined,
       });
+      const callNetwork = [...new Set((isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [])
+        .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
+        .map((fact) => String(fact.subject)))];
+      const egressViolations = evaluateCallEgressViolations({
+        network: callNetwork,
+        activityFacts: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [],
+        egressPolicy: activeEgressPolicy,
+      });
       return {
         call_id: origin.call_id,
         exchange_id: origin.exchange_id,
@@ -462,11 +477,10 @@ export async function readTraces(db, {
         descendants: callDescendants,
         snapshot: callSnapshot,
         file_violations: fileViolations,
+        egress_violations: egressViolations,
         // Where this call connected to, from host-observed network/dns facts
         // (hosted store only today), so exports can list destinations.
-        network: [...new Set((isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [])
-          .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
-          .map((fact) => String(fact.subject)))],
+        network: callNetwork,
         ...(includeActivity ? { activity: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [] } : {}),
       };
     });
