@@ -28,3 +28,8 @@ test('CLI: sumMetric ignores undefined metric fields instead of returning NaN', 
   assert.equal(sumMetric([{ id: '1', model: 'm', startedAt: '2026-12-08T00:00:00Z', completedAt: null, cost: 0.001 }], 'input'), null);
   assert.equal(sumMetric([{ id: '1', model: 'm', startedAt: '2026-12-08T00:00:00Z', completedAt: null, cost: 0.001, durationMs: null, input: 180, output: 45 }, { id: '2', model: 'm', startedAt: '2026-12-08T00:00:01Z', completedAt: null, cost: 0.002 }], 'input'), 180);
 });
+
+test('CLI: reportedResult matches Chat Completions tool_call_id when call_id is absent', () => {
+  const res = reportedResult([{ title: 'Tool result: bash', raw: JSON.stringify({ role: 'tool', tool_call_id: 'call_chat_1', content: 'Process exited with code 0' }) }], 'call_chat_1');
+  assert.deepEqual(res, { state: 'ok', code: 0, output: 'Process exited with code 0' });
+});

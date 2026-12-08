@@ -63,7 +63,10 @@ export type Reported = { state: 'ok' | 'failed' | 'rejected' | 'none'; code: num
 export function reportedResult(events: TraceEvent[], callId: string): Reported {
   const event = events.find((item) => {
     if (!item.title.startsWith('Tool result:')) return false;
-    try { return JSON.parse(item.raw).call_id === callId; } catch { return false; }
+    try {
+      const raw = JSON.parse(item.raw);
+      return (raw.call_id ?? raw.tool_call_id) === callId;
+    } catch { return false; }
   });
   if (!event) return { state: 'none', code: null, output: '' };
   let output = '';
