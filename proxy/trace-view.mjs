@@ -82,6 +82,7 @@ export function splitExchange(row, replayReason = () => undefined) {
 }
 export async function readTraces(db, {
   includeHistory = false,
+  limit = undefined,
   evidence = true,
   replayReason = () => undefined,
   turnId = null,
@@ -507,7 +508,8 @@ export async function readTraces(db, {
   // Codex requests include a large tool schema. Return recent traces only so the
   // live dashboard stays responsive instead of repeatedly transferring history.
   const sorted = [...grouped.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-  const result = turnId ? sorted : sorted.slice(0, includeHistory ? 100 : 10);
+  const maxTraces = limit === undefined ? (includeHistory ? 100 : 10) : limit;
+  const result = turnId || !maxTraces ? sorted : sorted.slice(0, maxTraces);
   // Every request resends the whole conversation, so each earlier item comes
   // back once per later request: a long Claude Code session made one prompt
   // tens of MB, fetched every few seconds. An item is sent in full once; a

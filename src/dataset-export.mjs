@@ -13,9 +13,7 @@ function parseSinceMs(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim();
   const ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  if (!Number.isFinite(ms)) {
-    throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
-  }
+  if (!Number.isFinite(ms)) throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
   return ms;
 }
 
@@ -32,19 +30,13 @@ function extractToolArgsAndIntent(trace) {
     const raw = parseJsonSafe(ev.raw);
     if (!raw) continue;
     if (ev.title === 'Model answer' || ev.title?.startsWith('Tool call:')) {
-      const textParts = [];
       const content = raw.content ?? raw.message?.content ?? raw.output;
-      if (typeof raw.text === 'string' && raw.text.trim()) textParts.push(raw.text.trim());
+      const parts = [typeof raw.text === 'string' ? raw.text.trim() : ''];
       if (Array.isArray(content)) {
-        for (const item of content) {
-          if (item?.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
-            textParts.push(item.text.trim());
-          }
-        }
+        for (const item of content) if (item?.type === 'text' && typeof item.text === 'string') parts.push(item.text.trim());
       }
-      if (textParts.length && ev.exchange_id && !intentByExchange.has(ev.exchange_id)) {
-        intentByExchange.set(ev.exchange_id, textParts.join('\n'));
-      }
+      const joined = parts.filter(Boolean).join('\n');
+      if (joined && ev.exchange_id && !intentByExchange.has(ev.exchange_id)) intentByExchange.set(ev.exchange_id, joined);
     }
     if (ev.title?.startsWith('Tool call:')) {
       const callId = raw.call_id ?? raw.id;
@@ -60,26 +52,23 @@ function collectClaimFlags(trace) {
   for (const flag of trace.claimFlags ?? []) {
     flags.push({
       exchange_id: flag.exchange_id ?? null,
-      output_index: flag.output_index ?? null,
+      call_id: flag.call_id ?? null,
       summary: flag.summary ?? flag.claim ?? String(flag.kind ?? 'claim_flag'),
-      kind: flag.kind ?? 'build_install',
     });
   }
   for (const ev of trace.events ?? []) {
     for (const fc of ev.fileClaims ?? []) {
       flags.push({
         exchange_id: ev.exchange_id ?? null,
-        output_index: ev.output_index ?? null,
+        call_id: fc.call_id ?? null,
         summary: fc.path ? `Claimed edit to ${fc.path} without matching snapshot change` : 'Unverified file-edit claim',
-        kind: 'file_edit',
       });
     }
     for (const tc of ev.testClaims ?? []) {
       flags.push({
         exchange_id: ev.exchange_id ?? null,
-        output_index: ev.output_index ?? null,
+        call_id: tc.call_id ?? null,
         summary: tc.summary ?? tc.claim ?? 'Unverified test-run claim',
-        kind: 'test_run',
       });
     }
   }
@@ -95,17 +84,26 @@ function executionOutcome(v) {
 
   let succeeded = null;
   if (executed === true) {
-    if (v.exit_code === 0 && !v.signal && v.status !== 'failed') succeeded = true;
-    else if ((typeof v.exit_code === 'number' && v.exit_code !== 0) || Boolean(v.signal) || v.status === 'failed') succeeded = false;
+    if (v.status === 'failed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0)) {
+      succeeded = false;
+    } else if (v.exit_code === 0 || (v.kind !== 'command' && v.status === 'completed')) {
+      succeeded = true;
+    }
   }
   return { executed, succeeded };
 }
 
-function riskLevelFor(v, claimedWithoutHappening) {
-  const violations = v.file_violations ?? [];
-  if (violations.some((item) => item.action === 'deny')) return 'high';
-  if (violations.some((item) => item.action === 'warn') || claimedWithoutHappening || v.status === 'not_executed') return 'low';
-  return 'none';
+const formatArgv = (argv, fallback = null) => (Array.isArray(argv) ? argv.join(' ') : (argv ?? fallback));
+
+function observedProcesses(v) {
+  const list = [];
+  const rootCmd = formatArgv(v.argv, v.command);
+  if (rootCmd) list.push({ command: rootCmd, pid: v.pid ?? null, exit_code: v.exit_code ?? null, status: v.status ?? null });
+  for (const child of v.descendants ?? []) {
+    const childCmd = formatArgv(child?.argv, child?.command);
+    if (childCmd) list.push({ command: childCmd, pid: child.pid ?? null, exit_code: child.exit_code ?? null, status: child.status ?? null });
+  }
+  return list;
 }
 
 function observedFiles(v) {
@@ -119,15 +117,6 @@ function observedFiles(v) {
   return { written: [...new Set(written)], deleted: [...new Set(deleted)] };
 }
 
-function observedProcesses(v) {
-  const list = [];
-  if (v.command) list.push({ command: v.command, exit_code: v.exit_code ?? null, signal: v.signal ?? null });
-  for (const child of v.descendants ?? []) {
-    if (child?.command) list.push({ command: child.command, exit_code: child.exit_code ?? null, signal: child.signal ?? null });
-  }
-  return list;
-}
-
 /** Converts a single trace into dataset records (one per tool call). */
 export function buildDatasetRecords(trace) {
   const { byCallId, intentByExchange } = extractToolArgsAndIntent(trace);
@@ -136,14 +125,14 @@ export function buildDatasetRecords(trace) {
 
   return (trace.callVerifications ?? []).map((v) => {
     const { executed, succeeded } = executionOutcome(v);
-    const hasStepPosition = v.exchange_id != null && v.output_index != null;
-    const matchingClaims = hasStepPosition
-      ? traceClaims
-        .filter((c) => c.exchange_id === v.exchange_id && c.output_index === v.output_index)
-        .map((c) => c.summary)
-      : [];
+    const matchingClaims = traceClaims
+      .filter((c) => (c.call_id ? c.call_id === v.call_id : (c.exchange_id && c.exchange_id === v.exchange_id)))
+      .map((c) => c.summary);
     const claimedWithoutHappening = matchingClaims.length > 0;
     const argsKey = v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
+    const violations = v.file_violations ?? [];
+    const riskLevel = violations.some((x) => x.action === 'deny') ? 'high'
+      : (violations.some((x) => x.action === 'warn') || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
 
     return {
       schema_version: DATASET_SCHEMA_VERSION,
@@ -166,32 +155,18 @@ export function buildDatasetRecords(trace) {
       observed: {
         status: v.status ?? null,
         exit_code: v.exit_code ?? null,
-        signal: v.signal ?? null,
         processes: observedProcesses(v),
         files: observedFiles(v),
         network: [...(v.network ?? [])],
-        file_violations: v.file_violations ?? [],
+        file_violations: violations,
       },
-      labels: {
-        executed,
-        succeeded,
-        risk_level: riskLevelFor(v, claimedWithoutHappening),
-        claimed_without_happening: claimedWithoutHappening,
-        claim_flags: matchingClaims,
-      },
-      human_labels: {
-        correct: null,
-        first_bad_step: null,
-        reason: null,
-      },
+      labels: { executed, succeeded, risk_level: riskLevel, claimed_without_happening: claimedWithoutHappening, claim_flags: matchingClaims },
+      human_labels: { correct: null, first_bad_step: null, reason: null },
     };
   });
 }
 
-export async function exportDatasetCommand(
-  { traceId = null, since = null, provider = null, output = null } = {},
-  deps = {},
-) {
+export async function exportDatasetCommand({ traceId = null, since = null, provider = null, output = null } = {}, deps = {}) {
   const sinceMs = parseSinceMs(since);
   const providerFilter = provider ? String(provider).trim().toLowerCase() : null;
   const cleanTraceId = traceId ? String(traceId).trim() : null;
@@ -199,14 +174,11 @@ export async function exportDatasetCommand(
   let traces = deps.traces;
   if (!traces) {
     const dbPath = deps.dbPath ?? paths.database;
-    if (!existsSync(dbPath)) {
-      throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
-    }
+    if (!existsSync(dbPath)) throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
     const store = openEvidenceStore(dbPath, { readOnly: true });
     try {
       traces = await readTraces(store, {
-        ...(cleanTraceId ? { turnId: cleanTraceId } : {}),
-        includeHistory: true,
+        ...(cleanTraceId ? { turnId: cleanTraceId } : { includeHistory: true, limit: 0 }),
         evidence: true,
         includeActivity: true,
       });
@@ -221,16 +193,11 @@ export async function exportDatasetCommand(
       const started = Date.parse(trace.startedAt ?? '');
       if (!Number.isFinite(started) || started < sinceMs) return false;
     }
-    if (providerFilter) {
-      const candidate = String(trace.provider ?? '').toLowerCase();
-      if (candidate !== providerFilter) return false;
-    }
+    if (providerFilter && String(trace.provider ?? '').toLowerCase() !== providerFilter) return false;
     return true;
   });
 
-  if (cleanTraceId && !filtered.length) {
-    throw new Error(`Trace not found: ${cleanTraceId}`);
-  }
+  if (cleanTraceId && !filtered.length) throw new Error(`Trace not found: ${cleanTraceId}`);
 
   const redaction = redactionSettings(deps.env ?? process.env);
   for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
@@ -239,26 +206,20 @@ export async function exportDatasetCommand(
   for (const trace of filtered) {
     const redactedTrace = redactValue(trace, redaction.options).value;
     for (const record of buildDatasetRecords(redactedTrace)) {
-      const redactedRecord = redactValue(record, redaction.options).value;
-      lines.push(JSON.stringify(redactedRecord));
+      lines.push(JSON.stringify(redactValue(record, redaction.options).value));
     }
   }
 
   const content = lines.length ? `${lines.join('\n')}\n` : '';
-  const stdout = deps.stdout ?? process.stdout;
   if (output) {
     const outPath = resolve(output);
-    try {
-      writeFileSync(outPath, content, { flag: 'wx', mode: 0o600 });
-    } catch (error) {
-      if (error.code === 'EEXIST') {
-        throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`);
-      }
+    try { writeFileSync(outPath, content, { flag: 'wx', mode: 0o600 }); }
+    catch (error) {
+      if (error.code === 'EEXIST') throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`);
       throw error;
     }
     return content;
   }
-
-  if (content) stdout.write(content);
+  if (content) (deps.stdout ?? process.stdout).write(content);
   return content;
 }
