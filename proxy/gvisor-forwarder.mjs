@@ -205,8 +205,8 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
     const event=clock.measured && Number.isFinite(sourceEvent.received_ms) ? {...sourceEvent,
       recorded_at_ms:Math.round(sourceEvent.received_ms-clock.offsetMs),
       ...(Number.isFinite(sourceEvent.gap_from_ms)?{gap_from_ms:Math.round(sourceEvent.gap_from_ms-clock.offsetMs)}:{})} : sourceEvent;
-    const previousLive = new Map(tracker.live);
-    const restoreLive = () => { tracker.live.clear(); for (const [pid,entry] of previousLive) tracker.live.set(pid,entry); };
+    let undoLive = null;
+    const restoreLive = () => { if (undoLive) undoLive(); };
     let failed = false;
     try {
     if (event.kind === 'exec_succeeded') {
@@ -228,6 +228,7 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
       if (owner) {
         await descend({ exec, parent_call_id: owner.callId, tier: owner.callId ? 'corroborated' : 'unverified', session_id: sessionId });
         tracker.live.set(exec.pid, { execId: exec.id, callId: owner.callId });
+        undoLive = () => tracker.live.delete(exec.pid);
         counts.descendants += 1;
         continue;
       }
@@ -238,6 +239,7 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
       if (match) {
         counts.matched += 1;
         tracker.live.set(exec.pid, { execId: exec.id, callId: match.call_id });
+        undoLive = () => tracker.live.delete(exec.pid);
       } else {
         // Ran inside the agent's own sandbox, matched no proposed call. Either
         // the correlator failed or nothing proposed it; both are worth seeing
@@ -269,6 +271,7 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
       const entry = tracker.live.get(pid);
       if (entry) {
         tracker.live.delete(pid);
+        undoLive = () => tracker.live.set(pid, entry);
         await finish({ id: entry.execId, ...exitRow });
         counts.finished += 1;
       } else if (exitRow.start_time_ns) {
@@ -283,7 +286,9 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
       // A later exit on a new connection still closes them (see
       // finishExecutionByProcess), since real evidence beats "lost".
       counts.lost += Number(await lose({ container_id: event.container_id, session_id: sessionId, reason: 'collector disconnected', raw: event })) || 0;
+      const cleared = new Map(tracker.live);
       tracker.live.clear();
+      undoLive = () => { tracker.live.clear(); for (const [pid, entry] of cleared) tracker.live.set(pid, entry); };
     }
     } catch (error) { failed = true; restoreLive(); throw error; }
     finally {

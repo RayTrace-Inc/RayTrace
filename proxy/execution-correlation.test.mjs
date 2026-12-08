@@ -180,3 +180,105 @@ test('matchBatch over overlapping open windows does not let short tail children 
   const results = matchBatch(execs, candidates);
   assert.equal(results.size, 0, `expected no loose matches, got ${JSON.stringify([...results.entries()])}`);
 });
+
+test('matchBatch attributes overlapping prefix-similar parallel commands without greedy stealing', () => {
+  const candidates = [
+    { call_id: 'c1', timestamp: 1_000, window_start: 1_000, window_end: 5_000,
+      args: { command: 'npm test -- --grep auth' } },
+    { call_id: 'c2', timestamp: 1_005, window_start: 1_005, window_end: 5_000,
+      args: { command: 'npm test -- --grep auth-token-refresh-integration' } },
+  ];
+  const execs = [
+    { id: 'e1', command: 'npm test -- --grep auth', timestamp: 1_100, margin: 250 },
+    { id: 'e2', command: 'npm test -- --grep auth-token-refresh-integration', timestamp: 1_120, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.get('e1')?.call_id, 'c1');
+  assert.equal(results.get('e2')?.call_id, 'c2');
+  // Single-call matching also prefers exact command length over a longer prefix superset.
+  assert.equal(matchExecutionToCall(execs[0], candidates)?.call_id, 'c1');
+});
+
+test('matchBatch finds globally optimal bipartite assignment when greedy would drop an execution', () => {
+  // e1 matches c2 slightly higher than c1, while e2 only matches c2 above threshold.
+  const candidates = [
+    { call_id: 'c1', timestamp: 1_000, window_start: 1_000, window_end: 5_000,
+      args: { command: 'node scripts/deploy-service-alpha.mjs --region=us-east' } },
+    { call_id: 'c2', timestamp: 1_005, window_start: 1_005, window_end: 5_000,
+      args: { command: 'node scripts/deploy-service-alpha.mjs --region=eu-west --dry-run' } },
+  ];
+  const execs = [
+    { id: 'e1', command: 'node scripts/deploy-service-alpha.mjs --region=eu', timestamp: 1_100, margin: 250 },
+    { id: 'e2', command: 'node scripts/deploy-service-alpha.mjs --region=eu-west --dry-run --verbose', timestamp: 1_110, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.get('e1')?.call_id, 'c1');
+  assert.equal(results.get('e2')?.call_id, 'c2');
+});
+
+test('matchBatch locks exact call_id matches before fuzzy text matching', () => {
+  const candidates = [
+    { call_id: 'call_exact', timestamp: 1_000, window_start: 1_000, window_end: 5_000, args: { command: 'npm test -- --run' } },
+  ];
+  const execs = [
+    { id: 'exec_early_fuzzy', command: 'npm test -- --run', timestamp: 1_050, margin: 250 },
+    { id: 'call_exact', command: 'npm test -- --run', timestamp: 1_200, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.size, 1);
+  assert.equal(results.get('call_exact')?.call_id, 'call_exact');
+  assert.equal(results.get('call_exact')?.basis, 'id');
+});
+
+test('similarity Suffix Automaton matches exact LCS across partial, high-degree ASCII/Unicode, and capped strings', () => {
+  const base = Array.from({ length: 120 }, (_, i) => `seg${i}_token`).join(' ');
+  const modified = `${base.slice(0, 450)} XXX ${base.slice(455)}`;
+  const expectedLcs = base.length - 455;
+  assert.equal(similarity(modified, { command: `prefix ${base} suffix` }), expectedLcs / modified.length);
+
+  // High-degree state (>16 outgoing transitions) in both ASCII and non-ASCII Unicode
+  let hiAscii = 'cmd_';
+  let hiUni = 'cmd_';
+  for (let i = 0; i < 40; i++) {
+    hiAscii += `a${String.fromCharCode(48 + i)}`;
+    hiUni += `a${String.fromCharCode(0x03b1 + i)}`;
+  }
+  const hiAsciiEdit = `${hiAscii.slice(0, 30)}!${hiAscii.slice(31)}`;
+  const hiUniEdit = `${hiUni.slice(0, 30)}\u0500${hiUni.slice(31)}`;
+  assert.equal(similarity(hiAsciiEdit, { command: hiAscii }), (hiAscii.length - 31) / hiAsciiEdit.length);
+  assert.equal(similarity(hiUniEdit, { command: hiUni }), (hiUni.length - 31) / hiUniEdit.length);
+
+  // Exact match on capped 4000 vs 20000 strings
+  const longCmd = `node ${'x'.repeat(3995)}`;
+  const longArgs = { command: `${'p'.repeat(5000)} ${longCmd} ${'s'.repeat(5000)}` };
+  assert.equal(similarity(longCmd, longArgs), 1);
+});
+
+test('matchBatch sweep-line handles mixed margins, omitted candidate timestamp, and large multi-component batches', () => {
+  const cands = [
+    { call_id: 'c_no_ts', window_start: 10_000, window_end: 12_000, args: { command: 'python3 scripts/check.py --strict' } },
+    { call_id: 'c_far', timestamp: 50_000, window_start: 50_000, window_end: 52_000, args: { command: 'python3 scripts/check.py --strict' } },
+  ];
+  const execs = [
+    // margin 5000 reaches c_no_ts (10000 - 5000 = 5000), while tight margin 100 on e_tight must not reach c_far
+    { id: 'e_wide', command: 'python3 scripts/check.py --strict', timestamp: 6_000, margin: 5_000 },
+    { id: 'e_tight', command: 'python3 scripts/check.py --strict', timestamp: 49_500, margin: 100 },
+  ];
+  const res = matchBatch(execs, cands);
+  assert.equal(res.get('e_wide')?.call_id, 'c_no_ts');
+  assert.equal(res.has('e_tight'), false);
+
+  // Large 400x400 batch with distinct non-overlapping windows
+  const bigCands = [];
+  const bigExecs = [];
+  for (let i = 0; i < 400; i++) {
+    const ts = 1_000_000 + i * 10_000;
+    const cmd = `node scripts/job-${i}.mjs --run`;
+    bigCands.push({ call_id: `call_${i}`, timestamp: ts, window_start: ts, window_end: ts + 3_000, args: { command: cmd } });
+    bigExecs.push({ id: `exec_${i}`, command: `/bin/bash -lc ${cmd}`, timestamp: ts + 500, margin: 250 });
+  }
+  const bigRes = matchBatch(bigExecs, bigCands);
+  assert.equal(bigRes.size, 400);
+  assert.equal(bigRes.get('exec_0')?.call_id, 'call_0');
+  assert.equal(bigRes.get('exec_399')?.call_id, 'call_399');
+});

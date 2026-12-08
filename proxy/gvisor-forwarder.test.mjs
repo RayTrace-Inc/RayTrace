@@ -441,3 +441,37 @@ test('the hook announcing a file tool call is not a process of that call', () =>
   assert.equal(toExecutionEvent({ ...announce, executable: '/workspace/true' }).call_marker, 'toolu_1');
   assert.equal(toExecutionEvent({ ...announce, argv: ['true', 'something-else'] }).call_marker, 'toolu_1');
 });
+
+test('a failed recordCapture rolls back live pid mutations for exec_succeeded, descendants, and collector_disconnected', async () => {
+  // 1. Matched top-level exec rollback
+  const tracker = new SandboxTracker();
+  const topEvent = exec(1, 100, 1, ['npm', 'test']);
+  await assert.rejects(processEvents([topEvent], {
+    sessionId: SESSION, tracker,
+    ingest: async (batch) => new Map([[batch[0].id, { call_id: 'call_1', score: 1, basis: 'window' }]]),
+    finish: () => {},
+    recordCapture: async () => { throw new Error('capture fail'); },
+  }), /capture fail/);
+  assert.equal(tracker.live.has(100), false);
+  assert.equal(tracker.cursor, 0);
+
+  // 2. Descendant exec rollback (preserves existing parent entry)
+  tracker.live.set(100, { execId: 'parent_exec', callId: 'call_1' });
+  const childEvent = exec(2, 101, 100, ['node', 'test.js']);
+  await assert.rejects(processEvents([childEvent], {
+    sessionId: SESSION, tracker, ingest: async () => new Map(), finish: () => {},
+    recordCapture: async () => { throw new Error('capture fail'); },
+  }), /capture fail/);
+  assert.equal(tracker.live.has(101), false);
+  assert.equal(tracker.live.get(100)?.execId, 'parent_exec');
+
+  // 3. collector_disconnected rollback restores cleared live map
+  const discEvent = { event_id: 3, kind: 'collector_disconnected', container_id: CONTAINER };
+  await assert.rejects(processEvents([discEvent], {
+    sessionId: SESSION, tracker, ingest: async () => new Map(), finish: () => {},
+    lose: async () => 1,
+    recordCapture: async () => { throw new Error('capture fail'); },
+  }), /capture fail/);
+  assert.equal(tracker.live.size, 1);
+  assert.equal(tracker.live.get(100)?.execId, 'parent_exec');
+});
