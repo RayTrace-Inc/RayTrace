@@ -480,9 +480,13 @@ if (command === 'export') {
     console.error(exportUsage);
     process.exit(2);
   }
-  const format = parsed.values.format ?? 'markdown';
+  const format = String(parsed.values.format ?? 'markdown').toLowerCase();
   if (!['markdown', 'json', 'html', 'otlp'].includes(format)) {
-    console.error(`Invalid format: ${format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
+    console.error(`Invalid format: ${parsed.values.format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
+    process.exit(2);
+  }
+  if (parsed.values.output !== undefined && !parsed.values.output.trim()) {
+    console.error('Invalid --output path: value must not be empty.');
     process.exit(2);
   }
   const { exportCommand } = await import('../src/export.mjs');

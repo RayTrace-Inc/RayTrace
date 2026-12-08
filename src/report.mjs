@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs';
 import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
+import { safeOneLine as oneLine } from './text-safe.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -61,11 +62,6 @@ export function redactSecrets(text) {
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   return { text: out, count };
 }
-
-const oneLine = (text, max) => {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-};
 // Text inside an HTML <code> tag is still read as Markdown on GitHub, so
 // `__init__.py` turned bold, `2*3*4` italic, a backtick opened a second code
 // span and `[text](url)` became a link. Characters that could do that become

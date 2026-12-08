@@ -12,6 +12,7 @@
  */
 
 import { claimWarnings } from './claim-warnings.mjs';
+import { safeSlice } from './text-safe.mjs';
 
 const VERSION = '1.0.0';
 // One tool output can be megabytes (a test log, a file dump). Keep the report
@@ -41,7 +42,7 @@ function block(value) {
   const text = asText(value);
   if (!text) return '';
   const cut = text.length > MAX_BLOCK;
-  const shown = cut ? text.slice(0, MAX_BLOCK) : text;
+  const shown = cut ? safeSlice(text, MAX_BLOCK) : text;
   const note = cut ? `<p class="muted">Showing the first ${MAX_BLOCK.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')} characters. The JSON export has the rest.</p>` : '';
   return `<pre>${escapeHtml(shown)}</pre>${note}`;
 }
@@ -214,7 +215,7 @@ export function formatTraceHtml(trace, { exportedAt = new Date().toISOString() }
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>RayTrace · ${escapeHtml(String(title).slice(0, 80))}</title>
+<title>RayTrace · ${escapeHtml(safeSlice(title, 80))}</title>
 <style>${STYLE}</style>
 </head>
 <body>

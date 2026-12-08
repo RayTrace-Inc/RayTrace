@@ -262,6 +262,9 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   if (!FORMATS.includes(cleanFormat)) {
     throw new Error(`Invalid format: ${format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
   }
+  if (output !== null && output !== undefined && !String(output).trim()) {
+    throw new Error('Invalid --output path: value must not be empty.');
+  }
 
   const dbPath = paths.database;
   if (!existsSync(dbPath)) {

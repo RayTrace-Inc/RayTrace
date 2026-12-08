@@ -6,6 +6,7 @@ import { promptAsWritten } from '../proxy/prompt-traces.mjs';
 import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { registry } from './local-sandbox.mjs';
 import { paths } from './paths.mjs';
+import { safeOneLine as oneLine } from './text-safe.mjs';
 
 const SANDBOX_ID = /^rt[pf]-[a-f0-9]{32}$/;
 
@@ -60,11 +61,6 @@ function redactorOptions(env = process.env) {
   for (const warning of settings.warnings) console.error(`[raytace] ${warning}`);
   return settings.options;
 }
-
-const oneLine = (text, max = 96) => {
-  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-};
 
 const shortTime = (iso) => (iso ? iso.replace('T', ' ').slice(0, 16) : '-');
 
