@@ -14,15 +14,25 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createExternalServiceRegistry } from './external-services.mjs';
+import { createGithubConnector } from './connectors/github.mjs';
 
 const MAX_BODY = 4_500_000;
 
-export function startSandboxBridge({ dataDir, port, ingest, maxBody = MAX_BODY }) {
-  async function sandboxFor(token) {
+export function startSandboxBridge({
+  dataDir,
+  port,
+  ingest,
+  maxBody = MAX_BODY,
+  externalServices = createExternalServiceRegistry([createGithubConnector()]),
+  recordExternalAccess = () => {},
+}) {
+  async function sandboxEntryFor(token) {
     if (typeof token !== 'string' || token.length < 40) return null;
     try {
       const boxes = JSON.parse(await readFile(join(dataDir, 'sandboxes.json'), 'utf8'));
-      return Object.keys(boxes).find((id) => boxes[id]?.token === token) ?? null;
+      const id = Object.keys(boxes).find((k) => boxes[k]?.token === token) ?? null;
+      return id ? { id, sandbox: boxes[id] } : null;
     } catch { return null; }
   }
 
@@ -32,8 +42,25 @@ export function startSandboxBridge({ dataDir, port, ingest, maxBody = MAX_BODY }
     if (req.method === 'GET' && pathname === '/raytace/identity') {
       return json(200, { service: 'raytrace-bridge', version: 1 });
     }
+    if (pathname.startsWith('/raytace/external/')) {
+      const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
+      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      try {
+        const handled = await externalServices.dispatch(req, res, {
+          pathname,
+          sandboxId: entry.id,
+          sandbox: entry.sandbox,
+          recordAccess: recordExternalAccess,
+        });
+        if (!handled) return json(404, { error: 'Unknown external service.' });
+      } catch (error) {
+        if (!res.headersSent) json(500, { error: error.message });
+      }
+      return;
+    }
     if (req.method !== 'POST' || pathname !== '/raytace/ingest/claude-code') return json(404, { error: 'Unknown endpoint.' });
-    const sandbox = await sandboxFor(req.headers['x-raytace-sandbox-token']);
+    const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
+    const sandbox = entry?.id ?? null;
     if (!sandbox) return json(403, { error: 'Unknown sandbox token.' });
     const chunks = []; let size = 0;
     for await (const part of req) {
