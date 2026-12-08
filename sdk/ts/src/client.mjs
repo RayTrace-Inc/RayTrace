@@ -79,6 +79,45 @@ export function buildMultipartSandboxBody(metadata, archive) {
   };
 }
 
+// One 512-byte ustar header. `name` must fit the 100-byte name field.
+function tarHeader(name, size, mode, type) {
+  const header = Buffer.alloc(512, 0);
+  header.write(name, 0, 100, 'utf8');
+  writeOctal(header, 100, 8, mode);
+  writeOctal(header, 108, 8, 1000);
+  writeOctal(header, 116, 8, 1000);
+  writeOctal(header, 124, 12, size);
+  writeOctal(header, 136, 12, Math.floor(Date.now() / 1000));
+  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header[156] = type.charCodeAt(0);
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) sum += header[i];
+  header.write(sum.toString(8).padStart(6, '0'), 148, 6, 'ascii');
+  header[154] = 0;
+  header[155] = 0x20;
+  return header;
+}
+
+function pushData(chunks, data) {
+  if (!data.length) return;
+  chunks.push(data);
+  const pad = (512 - (data.length % 512)) % 512;
+  if (pad) chunks.push(Buffer.alloc(pad, 0));
+}
+
+// A pax extended header carrying the full `path`, for names longer than the
+// ustar name field (the same format Python's tarfile writes for them).
+function paxPathRecord(path) {
+  const body = ` path=${path}\n`;
+  let length = Buffer.byteLength(body, 'utf8');
+  while (String(length).length + Buffer.byteLength(body, 'utf8') !== length) {
+    length = String(length).length + Buffer.byteLength(body, 'utf8');
+  }
+  return Buffer.from(`${length}${body}`, 'utf8');
+}
+
 function buildTarGzWithModes(files, modes = new Map()) {
   const chunks = [];
   const entries = Object.entries(files || {});
@@ -87,33 +126,20 @@ function buildTarGzWithModes(files, modes = new Map()) {
   }
   for (const [rawPath, content] of entries) {
     const rel = String(rawPath).replace(/^\/+/, '');
-    if (!rel || rel.split(/[\\/]/).includes('..') || Buffer.byteLength(rel, 'utf8') > 99) {
+    if (!rel || rel.split(/[\\/]/).includes('..') || rel.includes('\0')) {
       throw new Error(`Invalid archive file path: ${rawPath}`);
     }
     const data = Buffer.isBuffer(content) ? content : Buffer.from(content);
-    const header = Buffer.alloc(512, 0);
-    header.write(rel, 0, 100, 'utf8');
-    writeOctal(header, 100, 8, modes.get(rawPath) ?? 0o644);
-    writeOctal(header, 108, 8, 1000);
-    writeOctal(header, 116, 8, 1000);
-    writeOctal(header, 124, 12, data.length);
-    writeOctal(header, 136, 12, Math.floor(Date.now() / 1000));
-    header.fill(0x20, 148, 156); // checksum placeholder spaces
-    header[156] = 0x30; // '0' regular file
-    header.write('ustar\0', 257, 6, 'ascii');
-    header.write('00', 263, 2, 'ascii');
-    let sum = 0;
-    for (let i = 0; i < 512; i += 1) sum += header[i];
-    const chk = sum.toString(8).padStart(6, '0');
-    header.write(chk, 148, 6, 'ascii');
-    header[154] = 0;
-    header[155] = 0x20;
-    chunks.push(header);
-    if (data.length > 0) {
-      chunks.push(data);
-      const pad = (512 - (data.length % 512)) % 512;
-      if (pad) chunks.push(Buffer.alloc(pad, 0));
+    let name = rel;
+    if (Buffer.byteLength(rel, 'utf8') > 99) {
+      const record = paxPathRecord(rel);
+      chunks.push(tarHeader('././@PaxHeader', record.length, 0o644, 'x'));
+      pushData(chunks, record);
+      // Readers use the pax path; this is only what a pax-unaware reader shows.
+      name = Buffer.from(rel, 'utf8').subarray(0, 99).toString('utf8').replace(/\uFFFD+$/, '');
     }
+    chunks.push(tarHeader(name, data.length, modes.get(rawPath) ?? 0o644, '0'));
+    pushData(chunks, data);
   }
   chunks.push(Buffer.alloc(1024, 0));
   return gzipSync(Buffer.concat(chunks));

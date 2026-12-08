@@ -25,8 +25,11 @@ test('buildTarGz preserves complete UTF-8 file names', () => {
   assert.deepEqual(readFiles(buildTarGz(files)), files);
 });
 
-test('the tar name limit counts UTF-8 bytes', () => {
+test('the tar name field limit counts UTF-8 bytes', () => {
   const name = 'é'.repeat(49) + 'a';
   assert.deepEqual(readFiles(buildTarGz({ [name]: 'full name' })), { [name]: 'full name' });
-  assert.throws(() => buildTarGz({ ['é'.repeat(50)]: 'too long' }), /Invalid archive file path/);
+  // 100 bytes no longer fits the name field, so the full name goes in a pax header first.
+  const tar = gunzipSync(buildTarGz({ ['é'.repeat(50)]: 'long name' }));
+  assert.equal(String.fromCharCode(tar[156]), 'x');
+  assert.match(tar.subarray(512, 1024).toString('utf8'), new RegExp(` path=${'é'.repeat(50)}\\n`));
 });
