@@ -23,19 +23,41 @@ function parseSinceMs(raw) {
 const parseJsonSafe = (raw) => (!raw || typeof raw === 'object' ? (raw ?? null) : (() => { try { return JSON.parse(raw); } catch { return null; } })());
 const formatArgv = (argv, fallback = null) => (Array.isArray(argv) ? argv.join(' ') : (argv ?? fallback));
 
+function collectTextParts(node, out = []) {
+  if (!node) return out;
+  if (typeof node === 'string') {
+    const trimmed = node.trim();
+    if (trimmed) out.push(trimmed);
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectTextParts(item, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  if ((node.type === undefined || node.type === 'text' || node.type === 'output_text' || node.type === 'input_text') && typeof node.text === 'string') {
+    const trimmed = node.text.trim();
+    if (trimmed) out.push(trimmed);
+  }
+  if (node.content !== undefined) collectTextParts(node.content, out);
+  if (node.message?.content !== undefined) collectTextParts(node.message.content, out);
+  if (node.parts !== undefined) collectTextParts(node.parts, out);
+  if (node.output !== undefined) collectTextParts(node.output, out);
+  return out;
+}
+
 function extractToolArgsAndIntent(trace) {
-  const byCallId = new Map(), intentByExchange = new Map();
+  const byCallId = new Map(), intentPartsByExchange = new Map();
   for (const ev of trace.events ?? []) {
     const raw = parseJsonSafe(ev.raw);
     if (!raw) continue;
-    if (ev.title === 'Model answer' || ev.title?.startsWith('Tool call:')) {
-      const content = raw.content ?? raw.message?.content ?? raw.output;
-      const parts = [...new Set([
-        typeof raw.text === 'string' ? raw.text.trim() : '',
-        typeof content === 'string' ? content.trim() : '',
-        ...(Array.isArray(content) ? content.filter((i) => i?.type === 'text' && typeof i.text === 'string').map((i) => i.text.trim()) : []),
-      ].filter(Boolean))];
-      if (parts.length && ev.exchange_id && !intentByExchange.has(ev.exchange_id)) intentByExchange.set(ev.exchange_id, parts.join('\n'));
+    if ((ev.title === 'Model answer' || ev.title?.startsWith('Tool call:')) && ev.exchange_id) {
+      const parts = [...new Set(collectTextParts(raw))];
+      if (parts.length) {
+        const list = intentPartsByExchange.get(ev.exchange_id) ?? [];
+        for (const part of parts) if (!list.includes(part)) list.push(part);
+        intentPartsByExchange.set(ev.exchange_id, list);
+      }
     }
     if (ev.title?.startsWith('Tool call:')) {
       const callId = raw.call_id ?? raw.id;
@@ -43,6 +65,7 @@ function extractToolArgsAndIntent(trace) {
       if (callId && ev.exchange_id) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
     }
   }
+  const intentByExchange = new Map([...intentPartsByExchange].map(([id, parts]) => [id, parts.join('\n')]));
   return { byCallId, intentByExchange };
 }
 

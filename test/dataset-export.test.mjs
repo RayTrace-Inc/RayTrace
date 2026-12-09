@@ -231,3 +231,25 @@ test('exportDatasetCommand applies sandbox project file policy outside project c
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('buildDatasetRecords extracts output_text blocks, nested output messages, and Gemini parts for model_intent', () => {
+  const [responsesRecord, geminiRecord] = buildDatasetRecords({
+    id: 'turn_multiformat',
+    startedAt: '2026-12-10T01:00:00.000Z',
+    provider: 'openai',
+    model: 'gpt-5',
+    events: [
+      { exchange_id: 'ex_resp', title: 'Model answer', raw: JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Checking package scripts.' }] }) },
+      { exchange_id: 'ex_resp', title: 'Model answer', raw: JSON.stringify({ output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Then running tests.' }] }] }) },
+      { exchange_id: 'ex_resp', output_index: 1, title: 'Tool call: Bash', raw: JSON.stringify({ call_id: 'c_resp', arguments: '{"command":"npm test"}' }) },
+      { exchange_id: 'ex_gem', title: 'Model answer', raw: JSON.stringify({ parts: [{ text: 'Reading schema via Gemini.' }] }) },
+      { exchange_id: 'ex_gem', output_index: 0, title: 'Tool call: Read', raw: JSON.stringify({ call_id: 'c_gem', arguments: '{"file_path":"schema.sql"}' }) },
+    ],
+    callVerifications: [
+      { call_id: 'c_resp', exchange_id: 'ex_resp', output_index: 1, name: 'Bash', kind: 'command', status: 'completed', exit_code: 0 },
+      { call_id: 'c_gem', exchange_id: 'ex_gem', output_index: 0, name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
+    ],
+  });
+  assert.equal(responsesRecord.call.model_intent, 'Checking package scripts.\nThen running tests.');
+  assert.equal(geminiRecord.call.model_intent, 'Reading schema via Gemini.');
+});
