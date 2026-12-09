@@ -240,7 +240,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
       onOpenTrace={(id) => go({ view: 'calls', trace: id })}
       onOpenScan={shows('scan') ? (id) => go({ view: 'scan', trace: place.trace, box: id }) : undefined} />}
 
-    {place.view === 'scan' && shows('scan') && <InitialScanView box={place.box} traces={traces}
+    {place.view === 'scan' && shows('scan') && <InitialScanView key={place.box} box={place.box} traces={traces}
       onSelect={(id) => go({ view: 'scan', trace: place.trace, box: id })}
       onOpenCall={(traceId, callId) => go({ view: 'calls', trace: traceId, call: callId })}
       onAlertsSeen={() => setAlertsRead((count) => count + 1)} />}

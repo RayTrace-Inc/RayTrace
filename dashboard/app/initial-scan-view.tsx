@@ -15,11 +15,10 @@ import { api } from './api';
 import { type FileAlert, type FileScore, type FileUpdate, type Scan, LEVEL_ACTIONS, LEVEL_WORDS, forgetFileLevels, loadAlerts, loadNotify, loadScan, markSeen, saveFiles, saveNotify } from './file-scan';
 import { SandboxActivity } from './sandbox-activity';
 import { scanTabs } from './scan-tabs';
-import { INITIAL_SCAN_PAGE, applyReloadedScanFiles, applySavedScanFiles, isCurrentScanRequest, resetScanViewFilters } from './initial-scan-state';
 import { type Trace } from './types';
 
 type Box = { id: string; name: string; status: string; created: number | string };
-const PAGE = INITIAL_SCAN_PAGE;
+const PAGE = 200;
 const FLAG_WORDS: Record<string, [string, string]> = {
   untested: ['no test', 'No test file is named after this file.'],
   unreferenced: ['not imported', 'No other file imports this one, and nothing was found that starts it.'],
@@ -122,26 +121,19 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
   const [alerts, setAlerts] = useState<FileAlert[]>([]);
   /** Whether alerts are emailed; null where there is no account (the local dashboard). */
   const [email, setEmail] = useState<boolean | null>(null);
-  const activeBox = useRef(box);
-  activeBox.current = box;
-  const boxEpoch = useRef(0);
   const saveSeq = useRef(0);
   const pathSaveSeq = useRef(new Map<string, number>());
   useEffect(() => { let closed = false; void loadNotify().then((on) => { if (!closed) setEmail(on); }); return () => { closed = true; }; }, []);
 
   useEffect(() => {
-    boxEpoch.current += 1;
     saveSeq.current = 0;
     pathSaveSeq.current.clear();
-    const fresh = resetScanViewFilters();
-    setScan(null); setError(null); setProblem(null);
-    setTab(fresh.tab); setLevel(fresh.level); setOnly(fresh.only); setSearch(fresh.search);
-    setShown(fresh.shown); setClosedLevels(fresh.closedLevels);
-    if (!box) return () => { boxEpoch.current += 1; };
+    setScan(null); setError(null); setProblem(null); setShown(PAGE); setClosedLevels(new Set([5, 4, 3, 2, 1]));
+    if (!box) return;
     let closed = false;
     loadScan(box).then((found) => { if (!closed) { setScan(found); setTab('files'); } },
       (failed: Error) => { if (!closed) { setError(failed.message); setTab(scanTabs({ scan: null, error: failed.message }).first ?? 'files'); } });
-    return () => { closed = true; boxEpoch.current += 1; };
+    return () => { closed = true; };
   }, [box]);
   const tabs = scanTabs({ scan, error });
 
@@ -158,26 +150,31 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
 
   // Shown at once, then confirmed by what the control plane kept; a refusal puts the scan back as it is there.
   const change = useCallback(async (update: FileUpdate, optimistic: Partial<FileScore>) => {
-    const targetBox = box;
-    const targetEpoch = boxEpoch.current;
     const reqSeq = saveSeq.current + 1;
     saveSeq.current = reqSeq;
     pathSaveSeq.current.set(update.path, reqSeq);
     setProblem(null);
     setScan((prev) => prev && { ...prev, files: prev.files.map((file) => (file.path === update.path ? { ...file, ...optimistic } : file)) });
     try {
-      const saved = await saveFiles(targetBox, [update]);
-      forgetFileLevels(targetBox);
-      if (!isCurrentScanRequest(activeBox.current, targetBox, boxEpoch.current, targetEpoch)) return;
-      setScan((prev) => applySavedScanFiles(prev, saved, { reqSeq, latestSeq: saveSeq.current, pathSeq: pathSaveSeq.current }));
+      const saved = await saveFiles(box, [update]);
+      forgetFileLevels(box);
+      const kept = new Map(saved.files.filter((file) => (pathSaveSeq.current.get(file.path) ?? 0) === reqSeq).map((file) => [file.path, file]));
+      const isLatest = reqSeq === saveSeq.current;
+      setScan((prev) => prev && (!isLatest && !kept.size ? prev : {
+        ...prev,
+        guardrails: isLatest ? (saved.guardrails ?? prev.guardrails) : prev.guardrails,
+        files: prev.files.map((file) => kept.get(file.path) ?? file),
+      }));
     } catch (failed) {
-      if (!isCurrentScanRequest(activeBox.current, targetBox, boxEpoch.current, targetEpoch)) return;
       if (pathSaveSeq.current.get(update.path) === reqSeq) {
         setProblem(failed instanceof Error ? failed.message : 'That change could not be saved.');
       }
-      loadScan(targetBox).then((found) => {
-        if (!isCurrentScanRequest(activeBox.current, targetBox, boxEpoch.current, targetEpoch)) return;
-        setScan((prev) => applyReloadedScanFiles(prev, found, { reqSeq, latestSeq: saveSeq.current, pathSeq: pathSaveSeq.current }));
+      loadScan(box).then((found) => {
+        setScan((prev) => {
+          if (!prev || reqSeq === saveSeq.current) return found;
+          const byPath = new Map(found.files.map((file) => [file.path, file]));
+          return { ...prev, files: prev.files.map((file) => ((pathSaveSeq.current.get(file.path) ?? 0) <= reqSeq ? (byPath.get(file.path) ?? file) : file)) };
+        });
       }, () => undefined);
     }
   }, [box]);
