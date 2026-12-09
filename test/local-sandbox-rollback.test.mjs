@@ -65,6 +65,11 @@ if (idx >= 0) {
     console.log(JSON.stringify({ container_id: 'd'.repeat(64), has_env: false }));
     process.exit(0);
   }
+  if (action === 'exec' && s.execResult) {
+    fs.writeFileSync(file, JSON.stringify(s));
+    console.log(JSON.stringify(s.execResult));
+    process.exit(0);
+  }
   if (action === s.failAction) {
     fs.writeFileSync(file, JSON.stringify(s));
     console.error('simulated ' + action + ' failure');
@@ -207,4 +212,40 @@ test('CLI local sandbox branch rolls back container and registry when post-branc
   assert.deepEqual(Object.keys(await reg()), [PARENT_ID]);
   const deleteCall = state.calls.find((c) => c[0] === 'delete');
   assert.ok(deleteCall && deleteCall.includes('--forget-evidence'));
+});
+
+test('CLI local sandbox create --connect removes the new sandbox when the clone fails, so the same command can be rerun', async (t) => {
+  const { vmState, saveVmState, reg, cli, createWithoutPreflight } = await setupHarness(t, { failAction: null });
+  await saveVmState({ ...(await vmState()), execResult: { exit_code: 128, timed_out: false, output: "fatal: repository 'https://github.com/owner/missing.git/' not found\n" } });
+  const flags = { local: true, name: 'connect-box', connect: true, repo: 'owner/missing' };
+
+  const failed = createWithoutPreflight(flags);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Could not connect connect-box to GitHub \(owner\/missing\): fatal: repository .* not found/);
+  assert.match(failed.stderr, /The new sandbox was removed; your project folder is unchanged\. Run the same command again/);
+  const state = await vmState();
+  assert.deepEqual(state.containers.map((c) => c.id), [PARENT_ID], 'the half-connected container is removed');
+  assert.ok(state.calls.some((c) => c[0] === 'delete' && c.includes('--forget-evidence')));
+  assert.deepEqual(Object.keys(await reg()), [PARENT_ID], 'and so is its registry entry');
+  assert.ok(!cli(['sandbox', 'list', '--local']).stdout.includes('connect-box'));
+
+  // Once GitHub answers, the very same command succeeds under the same name.
+  await saveVmState({ ...(await vmState()), execResult: { exit_code: 0, timed_out: false, output: 'Connected to owner/missing.\n' } });
+  const retried = createWithoutPreflight(flags);
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.match(retried.stdout, /Local sandbox connect-box \(rtp-[a-f0-9]{32}\) is running\. GitHub relay: owner\/missing/);
+  assert.equal((await vmState()).containers.length, 2);
+});
+
+test('CLI local sandbox create --connect names the sandbox to destroy when the rollback itself fails', async (t) => {
+  const { vmState, saveVmState, reg, createWithoutPreflight } = await setupHarness(t, { failAction: null });
+  await saveVmState({ ...(await vmState()), failDelete: true, execResult: { exit_code: 128, timed_out: false, output: 'fatal: could not read Username' } });
+
+  const failed = createWithoutPreflight({ local: true, name: 'stuck-connect', connect: true, repo: 'owner/private' });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Could not connect stuck-connect to GitHub \(owner\/private\): fatal: could not read Username/);
+  assert.match(failed.stderr, /The new sandbox stuck-connect \(rtp-[a-f0-9]{32}\) could not be removed\. Remove it: raytrace sandbox destroy stuck-connect/);
+  const kept = Object.entries(await reg()).filter(([id]) => id !== PARENT_ID);
+  assert.equal(kept.length, 1, 'kept in the registry so destroy can still find it');
+  assert.equal(kept[0][1].name, 'stuck-connect');
 });

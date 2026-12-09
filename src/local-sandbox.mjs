@@ -389,8 +389,10 @@ function rollbackNewSandbox(id) {
       delete boxes[id];
       save(boxes);
     }
+    return true;
   } catch {
     // Keep the registry entry when VM cleanup fails so `destroy` can still find it.
+    return false;
   }
 }
 
@@ -418,9 +420,21 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   }
   await ensureBridge();
   if (connect?.repo) {
-    const out = projects(['exec', id], { input: JSON.stringify({ argv: ['/bin/sh', '-c', connectScript({ repo: connect.repo, sandboxId: id, ref: connect.ref, commit: connect.commit })], mode: 'capture' }) }).stdout;
-    const res = JSON.parse(out.trim().split('\n').at(-1) || '{}');
-    if (res.exit_code !== 0) throw new Error(res.output || `Could not connect ${connect.repo}`);
+    let res;
+    try {
+      const out = projects(['exec', id], { input: JSON.stringify({ argv: ['/bin/sh', '-c', connectScript({ repo: connect.repo, sandboxId: id, ref: connect.ref, commit: connect.commit })], mode: 'capture' }) }).stdout;
+      res = JSON.parse(out.trim().split('\n').at(-1) || '{}');
+    } catch (err) { res = { exit_code: null, output: err.message }; }
+    if (res.exit_code !== 0) {
+      // A failed clone leaves /workspace a Git repository with no commits, which a
+      // second connect would leave as it is: the new sandbox is removed instead,
+      // so the same command can simply be run again.
+      const reason = String(res.output || 'the clone failed').trim();
+      throw new Error(`Could not connect ${name} to GitHub (${connect.repo}): ${reason}\n`
+        + (rollbackNewSandbox(id)
+          ? 'The new sandbox was removed; your project folder is unchanged. Run the same command again once that is fixed.'
+          : `The new sandbox ${name} (${id}) could not be removed. Remove it: raytrace sandbox destroy ${name}`));
+    }
   }
   say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
