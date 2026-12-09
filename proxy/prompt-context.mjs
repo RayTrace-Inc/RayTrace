@@ -19,6 +19,7 @@
  * proxy's JSON redaction blanks any field whose name contains "token".)
  */
 import { digest, proposedCommand, textOf } from './experiment-engine.mjs';
+import { normalizeGeminiToolName } from './gemini-adapter.mjs';
 import { nativeFileOperation } from './tool-metadata.mjs';
 
 const MAX_EXCERPT_CHARS = 1200;
@@ -27,12 +28,63 @@ const MAX_EVIDENCE_WORDS = 3;
 const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use']);
 const resultTypes = new Set(['function_call_output', 'custom_tool_call_output', 'tool_result']);
 
+const geminiPartsText = (parts) => (Array.isArray(parts)
+  ? parts.filter((part) => typeof part?.text === 'string' && !part?.thought).map((part) => part.text).join('\n')
+  : '');
+
 const extractSystemText = (payload) => {
   if (typeof payload?.instructions === 'string') return payload.instructions;
   if (typeof payload?.system === 'string') return payload.system;
   if (Array.isArray(payload?.system)) return payload.system.map((part) => (typeof part === 'string' ? part : part?.text || '')).filter(Boolean).join('\n');
+  if (typeof payload?.systemInstruction === 'string') return payload.systemInstruction;
+  if (typeof payload?.systemInstruction?.text === 'string') return payload.systemInstruction.text;
+  if (Array.isArray(payload?.systemInstruction?.parts)) return geminiPartsText(payload.systemInstruction.parts) || null;
   return null;
 };
+
+/** Converts Gemini `contents` turns (including functionCall/functionResponse) into normalized context items. */
+function geminiContentsToInput(contents) {
+  const input = [];
+  const callIdsByName = new Map();
+  let seq = 0;
+  for (const turn of contents) {
+    const parts = Array.isArray(turn?.parts) ? turn.parts : [];
+    const text = geminiPartsText(parts);
+    if (text) input.push({ role: turn?.role === 'model' ? 'assistant' : 'user', type: 'message', content: text });
+    for (const part of parts) {
+      if (part?.functionCall) {
+        const raw = part.functionCall.name || 'tool';
+        const callId = part.functionCall.id || `gemini_${seq++}_${raw}`;
+        (callIdsByName.get(raw) ?? callIdsByName.set(raw, []).get(raw)).push(callId);
+        input.push({
+          type: 'function_call',
+          call_id: callId,
+          name: normalizeGeminiToolName(raw),
+          arguments: JSON.stringify(part.functionCall.args ?? {}),
+        });
+      } else if (part?.functionResponse) {
+        const raw = part.functionResponse.name || 'tool';
+        const queue = callIdsByName.get(raw);
+        const callId = part.functionResponse.id || (queue?.length ? queue.shift() : `gemini_${seq++}_${raw}`);
+        const resp = part.functionResponse.response;
+        const output = typeof resp === 'string' ? resp
+          : typeof resp?.output === 'string' ? resp.output
+          : typeof resp?.content === 'string' ? resp.content
+          : typeof resp?.result === 'string' ? resp.result
+          : JSON.stringify(resp ?? {});
+        input.push({ type: 'function_call_output', call_id: callId, output });
+      }
+    }
+  }
+  return input;
+}
+
+const contextInputItems = (payload) => (
+  Array.isArray(payload?.contents) ? geminiContentsToInput(payload.contents)
+    : Array.isArray(payload?.input) ? payload.input
+      : Array.isArray(payload?.messages) ? payload.messages
+        : null
+);
 
 const blockOutputText = (value) => (typeof value === 'string' ? value : Array.isArray(value) ? value.map((p) => p?.text || '').filter(Boolean).join('\n') : JSON.stringify(value ?? ''));
 
@@ -178,7 +230,7 @@ const isOnlyToolResults = (item) => Array.isArray(item?.content) && item.content
 
 export function promptContext(entry, promptText, finalAnswer = '') {
   const payload = entry?.payload ?? {};
-  const input = Array.isArray(payload.input) ? payload.input : Array.isArray(payload.messages) ? payload.messages : [];
+  const input = contextInputItems(payload) ?? [];
   const prompt = String(promptText ?? '').trim();
   const lengths = input.map((item) => itemText(item).length);
   const instructions = extractSystemText(payload) ?? '';
@@ -234,7 +286,9 @@ export function promptContext(entry, promptText, finalAnswer = '') {
     }
   });
   if (tools.length) internals.push({ kind: 'Tools', context_index: 'tools', chars: toolsChars, share: share(toolsChars),
-    names: tools.flatMap((tool) => (tool.type === 'namespace' ? (tool.tools ?? []).map((inner) => inner.name) : [tool.name ?? tool.function?.name ?? tool.type])).filter(Boolean) });
+    names: tools.flatMap((tool) => (tool?.type === 'namespace' ? (tool.tools ?? []).map((inner) => inner.name)
+      : Array.isArray(tool?.functionDeclarations) ? tool.functionDeclarations.map((fn) => fn?.name)
+        : [tool?.name ?? tool?.function?.name ?? tool?.type])).filter(Boolean) });
 
   // Everything the model wrote after a given point: later call arguments and
   // answers, plus the final answer. "Used later" looks for a file's words here.
@@ -329,7 +383,7 @@ export function contextItemText(entry, index) {
   const payload = entry?.payload ?? {};
   if (index === 'instructions') return extractSystemText(payload);
   if (index === 'tools') return Array.isArray(payload.tools) ? JSON.stringify(payload.tools, null, 2) : null;
-  const items = Array.isArray(payload.input) ? payload.input : Array.isArray(payload.messages) ? payload.messages : null;
+  const items = contextInputItems(payload);
   const item = items ? items[Number(index)] : null;
   if (!item) return null;
   return (resultTypes.has(item.type) || item.role === 'tool' || isOnlyToolResults(item)) ? outputBody(itemText(item)) : itemText(item);
