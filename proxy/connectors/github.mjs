@@ -132,7 +132,9 @@ export function createGithubConnector({ getToken = defaultHostToken, fetchImpl =
         ...(req.headers['content-type'] ? { 'content-type': req.headers['content-type'] } : {}),
         ...(req.headers['content-encoding'] ? { 'content-encoding': req.headers['content-encoding'] } : {}),
       };
-      const upstreamRes = await fetchImpl(`${upstreamBase}/${repoName}.git${endpoint}${urlObj.search}`, { method: req.method, headers, ...(bodyStream ? { body: bodyStream, duplex: 'half' } : {}) });
+      let upstreamRes;
+      try { upstreamRes = await fetchImpl(`${upstreamBase}/${repoName}.git${endpoint}${urlObj.search}`, { method: req.method, headers, ...(bodyStream ? { body: bodyStream, duplex: 'half' } : {}) }); }
+      catch (err) { recordAccess({ action: isPush ? 'push' : 'fetch', target: repoName, allowed: false, status: 502, detail: err?.message || 'upstream error' }); return json(502, { error: err?.message || 'GitHub upstream request failed.' }); }
       const contentType = upstreamRes.headers.get('content-type');
       res.writeHead(upstreamRes.status, contentType ? { 'content-type': contentType } : {});
       if (upstreamRes.body) for await (const chunk of upstreamRes.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
