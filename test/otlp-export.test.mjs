@@ -129,6 +129,19 @@ test('marks span kinds and leaves status unset unless verified or errored', () =
   assert.equal(unverified[2].status.code, 0);
 });
 
+test('does not mark verified execution as success before an outcome is known', () => {
+  for (const status of ['join_pending', 'running', 'unknown']) {
+    const trace = { ...sample, callVerifications: [{ ...sample.callVerifications[0], kind: 'command', verified: true, status, exit_code: null }] };
+    const spans = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
+    assert.equal(spans.find((span) => span.name === 'execute_tool bash').status.code, 0, status);
+  }
+  for (const [kind, status, exit_code, expected] of [['command', 'completed', 0, 1], ['command', 'failed', 1, 2], ['file', 'completed', null, 1]]) {
+    const trace = { ...sample, callVerifications: [{ ...sample.callVerifications[0], kind, status, exit_code }] };
+    const spans = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
+    assert.equal(spans.find((span) => span.name === 'execute_tool bash').status.code, expected);
+  }
+});
+
 test('carries the GenAI conventions and cost on model spans, without faking response.model', () => {
   const [request] = JSON.parse(formatTraceOtlp(sample)).resourceSpans[0].scopeSpans[0].spans.slice(1);
   const attribute = (key) => request.attributes.find((a) => a.key === key)?.value;

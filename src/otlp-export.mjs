@@ -91,12 +91,14 @@ export function formatTraceOtlp(trace) {
           kind: 3, error: fact.effect === 'deny' || fact.effect === 'blocked',
         }));
     }
-    const toolError = verification?.status === 'failed' || verification?.exit_code > 0;
+    const toolError = verification?.status === 'failed' || (typeof verification?.exit_code === 'number' && verification.exit_code !== 0);
+    const toolOk = verification?.verified === true && (verification.exit_code === 0
+      || (verification.kind === 'file' && verification.status === 'completed'));
     spans.push(span(toolSpanId, requestIds.get(event.exchange_id) || rootId,
       `execute_tool ${raw.name || event.title.slice(11).trim()}`, verification?.started_at || event.time, verification?.ended_at || verification?.started_at || event.time,
       { 'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': raw.name || event.title.slice(11).trim(), 'gen_ai.tool.call.id': callId,
         'raytrace.verified': verification?.verified, 'raytrace.runtime.status': verification?.status }, evidence,
-      { kind: 3, error: toolError, ok: !toolError && verification?.verified === true }));
+      { kind: 3, error: toolError, ok: !toolError && toolOk }));
     spans.push(...children);
   }
   return JSON.stringify({ resourceSpans: [{ resource: { attributes: attrs({ 'service.name': 'raytrace' }) }, scopeSpans: [{ scope: { name: 'raytrace.export' }, spans }] }] }, null, 2);
