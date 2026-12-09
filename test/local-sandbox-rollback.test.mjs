@@ -120,12 +120,22 @@ console.log('{}');
   const reg = async () => JSON.parse(await readFile(regFile, 'utf8'));
   const cli = (args, cwd = projDir) => spawnSync(process.execPath, [join(REPO, 'bin/raytrace.mjs'), ...args], {
     cwd,
-    env: { ...process.env, HOME: dir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}:${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
+    env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}:${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
+    encoding: 'utf8',
+    timeout: 10000,
+  });
+  const createWithoutPreflight = (flags, cwd = projDir) => spawnSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `import { create } from ${JSON.stringify(join(REPO, 'src/sandbox.mjs'))}; await create(${JSON.stringify(flags)}, { preflight: async () => {} });`,
+  ], {
+    cwd,
+    env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}:${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
     encoding: 'utf8',
     timeout: 10000,
   });
 
-  return { dataDir, projDir, boxes: localSandboxes({ dataDir }), vmState, saveVmState, reg, cli };
+  return { dataDir, projDir, boxes: localSandboxes({ dataDir }), vmState, saveVmState, reg, cli, createWithoutPreflight };
 }
 
 test('localSandboxes.branch rolls back container and registry when post-branch setup fails', async (t) => {
@@ -165,9 +175,9 @@ test('localSandboxes.branch retains registry entry if rollback delete fails', as
 });
 
 test('CLI local sandbox create rolls back container and registry on setup failure and allows name reuse', async (t) => {
-  const { vmState, saveVmState, reg, cli } = await setupHarness(t, { failAction: 'set-token' });
+  const { vmState, saveVmState, reg, cli, createWithoutPreflight } = await setupHarness(t, { failAction: 'set-token' });
 
-  const failed = cli(['sandbox', 'create', '--local', '--name', 'retry-box']);
+  const failed = createWithoutPreflight({ local: true, name: 'retry-box' });
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /simulated set-token failure/);
 
@@ -175,17 +185,20 @@ test('CLI local sandbox create rolls back container and registry on setup failur
   assert.deepEqual(state.containers.map((c) => c.id), [PARENT_ID]);
   assert.deepEqual(Object.keys(await reg()), [PARENT_ID]);
 
-  // Clear failure and retry with identical name (skip ensureBridge proxy spawn check? bridge fails only if proxy can't start)
+  // Clear failure and verify failed sandbox is gone and name reuse succeeds.
   await saveVmState({ ...state, failAction: null });
   const listed = cli(['sandbox', 'list', '--local']);
   assert.equal(listed.status, 0);
   assert.ok(!listed.stdout.includes('retry-box'), 'failed sandbox must not remain listed');
+  const retried = createWithoutPreflight({ local: true, name: 'retry-box' });
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.equal((await vmState()).containers.length, 2);
 });
 
 test('CLI local sandbox branch rolls back container and registry when post-branch setup fails', async (t) => {
-  const { vmState, reg, cli } = await setupHarness(t, { failAction: 'enable-claude' });
+  const { vmState, reg, createWithoutPreflight } = await setupHarness(t, { failAction: 'enable-claude' });
 
-  const failed = cli(['sandbox', 'create', '--local', '--from', 'parent-box', '--name', 'retry-branch']);
+  const failed = createWithoutPreflight({ local: true, from: 'parent-box', name: 'retry-branch' });
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /simulated enable-claude failure/);
 
