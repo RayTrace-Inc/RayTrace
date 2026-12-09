@@ -113,3 +113,12 @@ test('raytrace export --dataset accepts case-insensitive --format JSONL and reje
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('dataset export rejects impossible calendar dates in --since', async () => {
+  for (const since of ['2026-02-30', '2026-02-30T12:00:00Z']) {
+    await assert.rejects(() => exportDatasetCommand({ since }, { traces: [] }), /Invalid --since/);
+  }
+  for (const since of ['2024-02-29', '2024-02-29T12:00:00Z', '0']) {
+    assert.equal(await exportDatasetCommand({ since }, { traces: [] }), '');
+  }
+});

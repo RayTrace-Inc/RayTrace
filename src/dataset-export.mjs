@@ -11,7 +11,11 @@ export const DATASET_SCHEMA_VERSION = '1.0.0';
 function parseSinceMs(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim(), ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  if (!Number.isFinite(ms)) throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(text)?.[1];
+  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
+  if (!Number.isFinite(ms) || (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay))) {
+    throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  }
   return ms;
 }
 
