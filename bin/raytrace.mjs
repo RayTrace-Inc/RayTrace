@@ -55,9 +55,9 @@ Sandboxes (cloud or --local):
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
                                             auth, or none; defaults to workspace,env)
-  raytrace connect [id] [--local] [--claude|--codex|--gemini]
+  raytrace connect [id] [--local] [--claude|--codex|--gemini|--aider]
                                             open a shell (alias: raytrace sandbox shell [id]);
-                                            --claude, --codex, or --gemini launches that agent directly
+                                            --claude, --codex, --gemini, or --aider launches that agent directly
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
   raytrace sandbox start [id] [--size small|medium|large]
                                             start a stopped or archived sandbox (optionally resize)
@@ -213,10 +213,10 @@ if (command === 'auth') {
 
 // `raytrace connect <id>`: the sandbox's terminal, by the id the dashboard shows.
 if (command === 'connect') {
-  const agents = ['claude', 'codex', 'gemini'].filter((agent) => rest.includes(`--${agent}`));
+  const agents = ['claude', 'codex', 'gemini', 'aider'].filter((agent) => rest.includes(`--${agent}`));
   const flags = { local: rest.includes('--local'), agent: agents[0] };
-  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--gemini'].includes(arg));
-  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini]'); process.exit(2); }
+  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--gemini', '--aider'].includes(arg));
+  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini | --aider]'); process.exit(2); }
   const sandbox = await import('../src/sandbox.mjs');
   try { await sandbox.shell(args[0], flags); process.exit(0); }
   catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(1); }

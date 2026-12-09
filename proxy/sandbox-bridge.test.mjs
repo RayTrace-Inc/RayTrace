@@ -134,6 +134,11 @@ test('sandbox bridge forwards authenticated OpenAI compatible requests with thei
     assert.equal(forwarded.body, '{"model":"openai/gpt-4o"}');
     const denied = await fetch(`http://127.0.0.1:${bridge.address().port}/raytace/openai/${'c'.repeat(48)}/v1/chat/completions`, { method: 'POST', body: '{}' });
     assert.equal(denied.status, 403);
+    for (const blockedPath of ['/v1/files', '/v1/fine_tuning/jobs']) {
+      const blocked = await fetch(`http://127.0.0.1:${bridge.address().port}/raytace/openai/${token}${blockedPath}`, { method: 'POST', body: '{}' });
+      assert.equal(blocked.status, 404);
+    }
+    assert.equal(forwarded.url, '/v1/chat/completions?stream=true', 'disallowed paths are never forwarded upstream');
   } finally {
     await Promise.all([new Promise((resolve) => bridge.close(resolve)), new Promise((resolve) => upstream.close(resolve))]);
     rmSync(dir, { recursive: true, force: true });

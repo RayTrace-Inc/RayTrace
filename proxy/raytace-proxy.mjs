@@ -2,7 +2,6 @@
 import { requestMetrics } from './request-metrics.mjs';
 import { redact, parseSseResponse } from './capture.mjs';
 import { normalizeChatCompletion } from './chat-completions.mjs';
-import { normalizeAiderExchange } from './aider-adapter.mjs';
 import { trustedOrigin as originAllowed, trustedRequest, hasToken, hasSession, sessionFor, sessionCookie, viewerTokenFor } from './request-policy.mjs';
 import { ensureToken } from './local-token.mjs';
 /** Local API recorder. Point a compatible client at http://127.0.0.1:8797. */
@@ -360,8 +359,7 @@ function claudeCodeTranscriptPath(value) {
   if (typeof value !== 'string' || !value.endsWith('.jsonl')) return null;
   try {
     const real = realpathSync(value);
-    const projectsRoot = realpathSync(claudeProjects);
-    return real.startsWith(projectsRoot.endsWith(sep) ? projectsRoot : `${projectsRoot}${sep}`) ? real : null;
+    return real.startsWith(`${realpathSync(claudeProjects)}/`) ? real : null;
   } catch { return null; }
 }
 // One job at a time per transcript (a write, then a read); later rings queue.
@@ -1096,7 +1094,7 @@ const server = createServer(async (req, res) => {
       if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
-    if (reqPathname === '/v1/chat/completions') responsePayload = normalizeAiderExchange(normalizeChatCompletion(responsePayload));
+    if (reqPathname === '/v1/chat/completions') responsePayload = normalizeChatCompletion(responsePayload);
     const replayHeaders = routed.headers;
     if (requestPayload && responsePayload && reqPathname.endsWith('/responses') && response.ok) {
       liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });

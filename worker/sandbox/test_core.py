@@ -82,13 +82,13 @@ class ContainerTests(unittest.TestCase):
 
 class AgentTests(unittest.TestCase):
     def test_aider_is_an_installed_agent_and_uses_the_authenticated_chat_completions_bridge(self):
-        self.assertEqual(mechanics.AGENTS['aider'], ('Aider', 'aider --model openai/gpt-4o --edit-format diff-func --yes-always'))
+        self.assertEqual(mechanics.AGENTS['aider'], ('Aider', 'aider --edit-format diff-func --yes-always'))
         with (mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799'),
               mock.patch.object(mechanics.subprocess, 'run') as run):
             mechanics.shell(SID, 'aider')
         command = run.call_args.args[0][-1]
         self.assertIn('AIDER_OPENAI_API_BASE="http://172.30.60.1:8799/raytace/openai/$(cat /home/node/.raytace/sandbox-token)/v1"', command)
-        self.assertIn('aider --model openai/gpt-4o --edit-format diff-func --yes-always', command)
+        self.assertIn('aider --edit-format diff-func --yes-always', command)
 
 
 class ReleaseTests(unittest.TestCase):

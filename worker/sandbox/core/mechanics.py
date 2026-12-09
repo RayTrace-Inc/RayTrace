@@ -176,7 +176,7 @@ def stage_archive(sid):
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
           'gemini': ('Gemini CLI', 'gemini --yolo'),
-          'aider': ('Aider', 'aider --model openai/gpt-4o --edit-format diff-func --yes-always')}
+          'aider': ('Aider', 'aider --edit-format diff-func --yes-always')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 
 def install_claude_hooks(container, hook):

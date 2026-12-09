@@ -22,6 +22,7 @@ const MAX_BODY = 4_500_000;
 const GEMINI_ROUTE = /^\/raytace\/gemini\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
 const GEMINI_PATH = /^\/v1(?:beta)?\/models\/[^/]+:(?:stream)?(?:generateContent|countTokens)$|^\/v1beta\/models(?:\/[^/]+)?$/;
 const OPENAI_ROUTE = /^\/raytace\/openai\/([A-Za-z0-9_-]{40,100})(\/v1(?:\/.*)?)$/;
+const OPENAI_PATH = /^\/v1\/(?:models|chat\/completions|responses)$/;
 
 export function startSandboxBridge({
   dataDir,
@@ -72,6 +73,7 @@ export function startSandboxBridge({
     if (openai) {
       const entry = await sandboxEntryFor(openai[1]);
       if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      if (!OPENAI_PATH.test(openai[2])) return json(404, { error: 'Unsupported OpenAI bridge path.' });
       const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
       if (!base) return json(503, { error: 'Proxy URL unavailable.' });
       const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k) && !k.toLowerCase().startsWith('x-raytace-')));
