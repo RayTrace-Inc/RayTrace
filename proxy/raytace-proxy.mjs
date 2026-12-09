@@ -32,7 +32,8 @@ import { redactionSettings } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
-import { loadEgressPolicy } from '../src/egress-policy.mjs';
+import { loadEgressPolicy, sandboxEgressRules } from '../src/egress-policy.mjs';
+import { inVm } from '../src/local-sandbox.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
@@ -197,16 +198,46 @@ function sandboxPolicyResolver() {
   };
 }
 
-/** The trace view's egress resolver: the project's policy, read from the same
- * sandboxes.json the file policy's resolver uses. It only reports the policy:
- * this build audits what a call reached and blocks nothing. */
+/** What the VM's firewall was last told (network.py's report). A machine asleep,
+ * or a proxy with no VM beside it, has no answer -- and this is asked while
+ * serving traces, so it must answer, not wait. */
+async function appliedEgress() {
+  const raw = await Promise.race([inVm(['cat', '/run/raytace/egress-applied.json'], { check: false }),
+    new Promise((resolve) => setTimeout(() => resolve(null), 1500))]).catch(() => null);
+  try { return raw?.stdout ? JSON.parse(raw.stdout) : null; } catch { return null; }
+}
+
+/** The project's egress policy, and whether the sandbox's own firewall was given
+ * it: `active` needs network.py's report to carry the sha of exactly the rules
+ * the CLI would write for this policy now -- the mode alone is not evidence. */
+async function egressPolicyFor(sandboxId, root) {
+  let policy;
+  try { policy = sandboxId && root ? loadEgressPolicy({ projectRoot: root, env: {} }) : null; } catch { return null; }
+  if (!policy) return null;
+  const applied = await appliedEgress();
+  const sha = createHash('sha256').update(`${JSON.stringify(sandboxEgressRules(policy))}\n`).digest('hex');
+  return { policy, active: Boolean(applied?.applied_ms && applied.policy_sha === sha) };
+}
+
+/** The trace view's egress resolver: the same sandboxes.json the file policy's
+ * reads, since the policy is the project's too. */
 function sandboxEgressResolver() {
   return (sandboxId) => {
-    try {
-      const root = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8'))[sandboxId]?.root;
-      return root ? loadEgressPolicy({ projectRoot: root, env: {} }) : null;
-    } catch { return null; }
+    let boxes;
+    try { boxes = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8')); } catch { return null; }
+    const root = sandboxId && boxes[sandboxId]?.root;
+    return root ? egressPolicyFor(sandboxId, root) : null;
   };
+}
+
+/** Hands a policy to the VM's firewall (it prints what it took); no policy clears. */
+async function applyEgressToVm(rules) {
+  const body = JSON.stringify(rules ?? { mode: 'audit', default: 'allow', rules: [] });
+  await inVm(['sh', '-c', 'umask 077; cat > /etc/raytace/egress.json'], { input: `${body}\n` });
+  const applied = await inVm(['python3', '/opt/raytace/network.py'], { check: false });
+  if (applied?.status !== 0) throw new Error((applied?.stderr || 'network.py refused').trim().split('\n').at(-1));
+  // `network.py` rebuilds the whole firewall and prints the policy's report last.
+  return JSON.parse(applied.stdout.trim().split('\n').at(-1));
 }
 
 /** The trace view over this proxy's store; a replay is offered for exchanges
@@ -544,6 +575,17 @@ const server = createServer(async (req, res) => {
       if (!box) return json(404, { error: 'No such local sandbox.' });
       return json(200, { id: box.id, name: box.name, ...(await sandboxes.activity(box.id, window)) });
     } catch { return json(503, { error: NO_VM }); }
+  }
+  // Enforcing is a deliberate act: the CLI's parsed rules go to the VM's
+  // firewall, and the answer is what it took (never what it was asked to).
+  const egressRoute = req.method === 'POST' && req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/egress$/);
+  if (egressRoute) {
+    const box = await sandboxes.list().then((list) => list.find((item) => item.id === egressRoute[1]), () => null);
+    if (!box) return json(404, { error: 'No such local sandbox.' });
+    const { policy } = (await egressPolicyFor(box.id, box.root)) ?? {};
+    const written = await applyEgressToVm(policy ? sandboxEgressRules(policy) : null)
+      .catch((error) => ({ error: error.message }));
+    return written?.error ? json(503, { error: `Enforcement did not start: ${written.error}` }) : json(200, written);
   }
   const externalAccessRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/external-access$/);
   if (req.method === 'GET' && externalAccessRoute) {

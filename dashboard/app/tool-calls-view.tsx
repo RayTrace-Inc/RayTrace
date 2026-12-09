@@ -169,19 +169,23 @@ function FileViolations({ violations }: { violations: FileViolation[] }) {
   </>;
 }
 
-/** A badge for the connections an egress policy denies: what the rules say,
- * which is all this build knows, since nothing is blocked yet. */
+/** A badge for the connections an egress policy denies. "would block" is audit
+ * mode and "blocked" is a firewall behind it: the same rules, a different
+ * claim, and they must not read alike. */
 function EgressFlag({ violations }: { violations?: EgressViolation[] }) {
   const list = violations ?? [];
+  const blocked = list.filter((violation) => violation.enforced).length;
   if (!list.length) return null;
-  return <span className="rt-flag rt-warn" title={list.map((v) => v.destination).join('\n')}>egress would block{list.length > 1 ? ` ×${list.length}` : ''}</span>;
+  const text = blocked ? `egress blocked ×${blocked}` : `egress would block${list.length > 1 ? ` ×${list.length}` : ''}`;
+  return <span className={`rt-flag ${blocked ? 'rt-fail' : 'rt-warn'}`} title={list.map((v) => v.destination).join('\n')}>{text}</span>;
 }
 
 /** What the run's egress policy is and what it saw; only when the project has
- * one (a run without it is not "clean", it is unjudged). "enforce · audited"
- * is a policy no firewall holds yet: the rules are reported, nothing blocked. */
+ * one (a run without it is not "clean", it is unjudged). "enforce · not active"
+ * is a policy this sandbox's firewall never took: audited, nothing blocked. */
 function EgressSummaryLine({ egress }: { egress: EgressSummary }) {
-  const mode = egress.mode === 'audit' ? 'audit · nothing blocked' : 'enforce · audited, nothing blocked yet';
+  const mode = egress.mode === 'audit' ? 'audit · nothing blocked'
+    : egress.enforced ? 'enforce · rules active' : 'enforce · not active on this sandbox, audited only';
   return <div className="rt-egress-summary">
     <span className="rt-flag rt-warn">egress {mode}</span>
     <span>{egress.rules} rule{egress.rules === 1 ? '' : 's'}, default {egress.default}; {egress.destinations.length} destination{egress.destinations.length === 1 ? '' : 's'} audited, {egress.violations ? `${egress.violations} denied` : 'none denied'}.</span>
@@ -372,7 +376,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                   {expanded && <tr className="rt-expand"><td colSpan={6}>
                     {call.file_violations?.length ? <FileViolations violations={call.file_violations} /> : null}
                     {call.egress_violations?.length ? <><h4>Network policy</h4><ul className="rt-violations">{call.egress_violations.map((v) =>
-                      <li key={v.destination}><span className="rt-flag rt-warn">would block</span><code>{v.destination}</code><small>matched <code>{v.rule}</code></small></li>)}</ul></> : null}
+                      <li key={v.destination}><span className={`rt-flag ${v.enforced ? 'rt-fail' : 'rt-warn'}`}>{v.enforced ? 'blocked' : 'would block'}</span><code>{v.destination}</code><small>matched <code>{v.rule}</code></small></li>)}</ul></> : null}
                     <h4>Arguments</h4><pre>{argumentsOf(trace, call)}</pre>
                     <h4>Output the agent got back</h4><pre>{reported.output.trim() || '(no result captured)'}</pre>
                     {call.snapshot && <div id={`files-${call.call_id}`}><FilesChanged snapshot={call.snapshot} sandbox={trace.sandboxId} /></div>}

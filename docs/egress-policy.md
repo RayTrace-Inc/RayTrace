@@ -5,7 +5,7 @@ Define outbound domain, IPv4/CIDR, and port rules in `.raytrace/egress.yaml` for
 ## Schema & Modes
 
 - **`audit`** (default): `deny` decisions record `action: "audit"`, `would_block: true`, and `enforced: false` in `callVerifications[].egress_violations`.
-- **`enforce`**: audited for now. The mode is reported and warns on `policy.warnings`; every violation still reports `enforced: false` until a firewall holds the same rules.
+- **`enforce`**: the sandbox firewall blocks what the policy denies — inside a local sandbox. Elsewhere (a hosted or remote run has no such firewall) the mode still emits a `policy.warnings` entry and every violation reports `enforced: false`.
 
 ```yaml
 version: 1
@@ -36,5 +36,13 @@ as append-only `activity_fact` events).
 `default: deny` would flag it merely because a port-scoped allow cannot match it. An unresolved
 address is judged as `ip:port`, so it matches no `domain` rule and falls through to `default`.
 
-A connection a sandbox's own firewall refused is recorded as `refused_by_policy` and surfaced as
-`egress_refused` — evidence that a rule acted, not a prediction that one would.
+## Enforcement (local sandboxes)
+
+`POST /raytace/sandboxes/<id>/egress` hands the policy to `worker/sandbox/network.py`, which puts it
+in the VM's `DOCKER-USER` chain: `allow` becomes `ACCEPT`, `default: deny` appends a `REJECT` below
+the resolver and bridge a sandbox needs. Only IPv4 ranges and ports are enforced exactly; a `domain`
+rule uses the addresses the resolver saw that name answer with (a name no lookup answered is
+reported as `missing_hosts`, IPv6 as `unsupported`, never guessed at). `enforced: true` needs the
+VM's report (`/run/raytace/egress-applied.json`) to carry the sha of exactly the rules the CLI would
+write for this policy now — the mode alone is not evidence. A connection the firewall refused is
+recorded as `refused_by_policy` and surfaced as `egress_refused`.

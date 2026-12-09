@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
+import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy, sandboxEgressRules } from '../src/egress-policy.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { sandboxFactPage } from '../proxy/gvisor-forwarder.mjs';
@@ -17,7 +17,7 @@ test('parseEgressPolicy defaults to audit, warns on enforce, and rejects invalid
 
   const enf = parseEgressPolicy('mode: enforce\ndefault: deny\nrules: []\n');
   assert.equal(enf.warnings.length, 1);
-  assert.match(enf.warnings[0], /not active yet/);
+  assert.match(enf.warnings[0], /only enforced inside a local sandbox/);
 
   assert.throws(() => parseEgressPolicy('mode: invalid\n'), /mode must be/);
   assert.throws(() => parseEgressPolicy('default: maybe\n'), /default must be/);
@@ -102,16 +102,19 @@ test('the local store judges the connections its sandbox reported, and stays emp
   // Supplied by a resolver (as the proxy does for a sandbox), the same facts are
   // judged by the policy the project's file names -- the wiring, end to end.
   const policy = parseEgressPolicy('mode: audit\ndefault: deny\nrules:\n  - action: allow\n    domain: api.anthropic.com\n    port: 443\n');
-  const [resolved] = await readTraces(store, { includeHistory: true, includeActivity: true, egressForSandbox: () => policy });
+  const [resolved] = await readTraces(store, { includeHistory: true, includeActivity: true, egressForSandbox: () => ({ policy, active: false }) });
   assert.deepEqual([resolved.egress_policy.mode, resolved.egress_policy.denied],
     ['audit', ['blocked.invalid:443', '93.184.216.34:8443']]);
 });
 
-test('a refused connection is evidence the policy acted, and a policy alone blocks nothing', () => {
+test('enforced is true only with a firewall behind it, and a refused connection is evidence the policy acted', () => {
   const policy = parseEgressPolicy('mode: enforce\ndefault: deny\nrules:\n  - action: allow\n    domain: api.anthropic.com\n    port: 443\n');
   const facts = [{ kind: 'network', subject: 'evil.example:443' },
     { kind: 'network', subject: '169.254.169.254:80', outcomes: { refused_by_policy: 2 } }];
   // Parsed, and nothing else: the mode alone blocks nothing.
   assert.equal(evaluateCallEgressViolations({ activityFacts: facts, egressPolicy: policy }).every((v) => !v.enforced), true);
+  assert.equal(evaluateCallEgressViolations({ activityFacts: facts, egressPolicy: policy, policyActive: true }).every((v) => v.enforced), true);
   assert.deepEqual(refusedByPolicy(facts), ['169.254.169.254:80']);
+  // The rules the sandbox firewall is given are the exact ones, not a summary.
+  assert.deepEqual(sandboxEgressRules(policy).rules, [{ action: 'allow', domain: 'api.anthropic.com', ports: [443], label: 'api.anthropic.com :443' }]);
 });

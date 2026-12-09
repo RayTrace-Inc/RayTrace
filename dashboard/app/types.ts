@@ -86,7 +86,7 @@ export type EgressViolation = {
 export type EgressSummary = {
   mode: 'audit' | 'enforce';
   default: 'allow' | 'deny';
-  enforced: boolean;   // never true here: no firewall was given this policy yet
+  enforced: boolean;   // a firewall was given this policy and took it
   rules: number;
   destinations: string[];
   violations: number;

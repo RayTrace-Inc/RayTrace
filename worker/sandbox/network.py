@@ -1,7 +1,17 @@
-"""Dedicated VM firewall: agent egress cannot reach private networks or VM services."""
+"""Dedicated VM firewall: agent egress cannot reach private networks or VM services.
+
+`policy_apply` puts `.raytrace/egress.yaml` in that chain too, so a denied destination
+is refused before a packet leaves; what cannot be said exactly (IPv6, an unanswered
+name) is reported, never guessed at.
+"""
+import hashlib
+import ipaddress
+import json
 import os
-import subprocess
 from pathlib import Path
+import sqlite3
+import subprocess
+import time
 
 # Lima's user-mode network provides DNS at this address, and the Mac's model
 # bridge behind it.
@@ -27,6 +37,11 @@ BRIDGE = Path('/etc/raytace/bridge')
 # made before the front.
 BRIDGE_FRONT = Path('/etc/raytace/bridge-front')
 BRIDGE_UPSTREAM = Path('/etc/raytace/bridge-upstream')
+# The policy the CLI parsed, and the report of what the firewall took from it.
+POLICY = Path('/etc/raytace/egress.json')
+POLICY_REPORT = Path('/run/raytace/egress-applied.json')
+DATABASE = '/var/lib/raytace/runtime.db'
+COMMENT = 'raytace-egress-policy'
 
 
 def run(*args):
@@ -80,6 +95,89 @@ def write_bridge(direct):
     return None
 
 
+def v4(item):
+    """A range or address as iptables takes it, from the CLI's `{raw}` or text."""
+    try:
+        network = ipaddress.ip_network(str(item.get('raw') if isinstance(item, dict) else item), strict=False)
+    except ValueError:
+        return None
+    return str(network) if network.version == 4 else None
+
+
+def resolved(names, database=DATABASE):
+    """The addresses the resolver saw each name answer with: {name: [ip/32]}."""
+    found, missing = {}, []
+    try:
+        with sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=30) as db:
+            for name in sorted(set(names)):
+                rows = db.execute('SELECT DISTINCT ip FROM dns_cache WHERE lower(name) = ?', (name.lower(),)).fetchall()
+                found[name] = addresses = sorted({v4(ip) for ip in (row[0] for row in rows) if v4(ip)})
+                if not addresses:
+                    del found[name]
+                    missing.append(name)
+    except sqlite3.Error:
+        missing = sorted(set(names))   # no database: nothing is known about any name
+    return found, missing
+
+
+def policy_apply(iptables=None):
+    """Puts the policy file's rules in DOCKER-USER, replacing this module's own.
+
+    `allow` becomes ACCEPT on what it names, on top so it may open what the
+    private-range rejects close; `default: deny` appends a REJECT below the resolver
+    and bridge opened above. The report names the file's sha."""
+    iptables = iptables or (lambda *args: subprocess.run(['iptables', *args], capture_output=True, text=True))
+    removed, ours = 0, lambda row: COMMENT in row and row.startswith('-A ')
+    while line := next((row for row in iptables('-S', 'DOCKER-USER').stdout.splitlines() if ours(row)), None):
+        iptables('-D', 'DOCKER-USER', *line.split()[2:])
+        removed += 1
+    POLICY_REPORT.unlink(missing_ok=True)   # in force only after this run writes it again
+    if not POLICY.exists():
+        return {'policy': 'none', 'removed': removed, 'installed': 0}
+    raw = POLICY.read_bytes()
+    policy = json.loads(raw)
+    addresses_by_host, missing = resolved([r['domain'] for r in policy.get('rules', []) if r.get('domain')])
+    unsupported, installed, applied_rules = [], 0, 0
+
+    def add(*args):
+        nonlocal installed
+        args += ('-m', 'comment', '--comment', COMMENT)
+        if iptables('-C', 'DOCKER-USER', *args).returncode:
+            iptables('-I', 'DOCKER-USER', '1', *args)
+            installed += 1
+
+    for rule in policy.get('rules', []):
+        ports = rule.get('ports') or ([rule['port']] if rule.get('port') else [])
+        destinations = [v4(rule[key]) for key in ('cidr', 'ip') if rule.get(key) and v4(rule[key])]
+        unsupported += [{'label': rule.get('label'), key: str(rule[key]), 'reason': 'not IPv4: not enforced'}
+                        for key in ('cidr', 'ip') if rule.get(key) and not v4(rule[key])]
+        if rule.get('domain'):
+            seen = addresses_by_host.get(rule['domain']) or []
+            destinations += seen
+            if not seen:
+                unsupported.append({'label': rule.get('label'), 'domain': rule['domain'],
+                                    'reason': 'no address seen for this name yet: not enforced'})
+        applied_rules += len(destinations)
+        target = 'ACCEPT' if rule.get('action') == 'allow' else 'REJECT'
+        for destination in destinations:
+            # Both transports: a rule about a port is about whatever travels on it.
+            for protocol in (['tcp', 'udp'] if ports else [None]):
+                for port in (ports or [None]):
+                    extra = ['-p', protocol, '--dport', str(port)] if protocol else []
+                    add('-i', 'br-raytace', '-d', destination, *extra, '-j', target)
+    if policy.get('default') == 'deny':
+        args = ['-i', 'br-raytace', '-j', 'REJECT', '-m', 'comment', '--comment', COMMENT]
+        if iptables('-C', 'DOCKER-USER', *args).returncode:
+            iptables('-A', 'DOCKER-USER', *args)
+            installed += 1
+    report = {'default': policy.get('default'), 'missing_hosts': missing, 'unsupported': unsupported,
+              'rules': applied_rules, 'removed': removed, 'installed': installed,
+              'policy_sha': hashlib.sha256(raw).hexdigest(), 'applied_ms': int(time.time() * 1000)}
+    POLICY_REPORT.parent.mkdir(parents=True, exist_ok=True)
+    POLICY_REPORT.write_text(json.dumps(report))
+    return report
+
+
 if __name__ == '__main__':
     dns = resolver()
     UPSTREAM.write_text(dns + '\n')
@@ -120,3 +218,5 @@ if __name__ == '__main__':
     front = write_bridge(direct)
     if front:
         rule('INPUT', '-i', 'br-raytace', '-d', GATEWAY, '-p', 'tcp', '--dport', str(front), '-j', 'ACCEPT')
+    # The policy last: its allows sit above these rejects, its default deny below them.
+    print(json.dumps(policy_apply()))

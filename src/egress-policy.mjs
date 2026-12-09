@@ -157,7 +157,9 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
   if (!MODES.has(mode)) throw new Error(`egress policy: mode must be "enforce" or "audit" (got "${doc.mode}")`);
   const fallback = String(doc.default).toLowerCase();
   if (!ACTIONS.has(fallback)) throw new Error(`egress policy: default must be "allow" or "deny" (got "${doc.default}")`);
-  const warnings = mode === 'enforce' ? ['mode "enforce" is not active yet: egress connections are not blocked and always report enforced: false.'] : [];
+  // Only a local sandbox has the firewall (worker/sandbox/network.py) that can
+  // enforce this: elsewhere the mode is a wish, and says so.
+  const warnings = mode === 'enforce' ? ['mode "enforce" is only enforced inside a local sandbox: this policy is audited, not blocked, and reports enforced: false.'] : [];
   return { version: Number(doc.version) || 1, mode, default: fallback, rules: doc.rules, warnings, sourcePath };
 }
 
@@ -215,6 +217,19 @@ export function evaluateEgress(policy, { host = null, ip = null, port = null } =
   return { destination: host || ip || '', host, ip, port, action: fallback, mode, would_block: deny, enforced: false, rule: 'default', source: 'default', reason: null };
 }
 
+/** The rules the sandbox firewall is given for this policy (worker/sandbox/network.py). */
+export function sandboxEgressRules(policy) {
+  if (!policy) return null;
+  return {
+    version: policy.version ?? 1,
+    mode: policy.mode,
+    default: policy.default,
+    rules: (policy.rules ?? []).map(({ action, domain, cidr, ip, ports, port, label }) =>
+      ({ action, ...(domain ? { domain } : {}), ...(cidr?.raw ? { cidr: cidr.raw } : {}), ...(ip ? { ip } : {}),
+        ...(ports ? { ports } : {}), ...(!ports && port ? { port } : {}), label })),
+  };
+}
+
 /** Destinations the sandbox's firewall refused: engine.py marks such a
  * connection `refused_by_policy` on the fact, the one witness a rule acted. */
 export function refusedByPolicy(activityFacts = []) {
@@ -228,8 +243,10 @@ export function refusedByPolicy(activityFacts = []) {
  * Only connections: a lookup is how one gets its host, carries no port, and
  * `default: deny` would flag it just because a port-scoped allow cannot match.
  * A connection no lookup named is judged by its address, falling to `default`. */
-export function evaluateCallEgressViolations({ network = [], activityFacts = [], egressPolicy } = {}) {
+export function evaluateCallEgressViolations({ network = [], activityFacts = [], egressPolicy, policyActive = false } = {}) {
   if (!egressPolicy) return [];
+  // `policyActive`: the sandbox's firewall was given these rules and took them.
+  const enforced = policyActive && egressPolicy.mode === 'enforce';
   const subjects = new Set();
   for (const dest of network ?? []) if (dest) subjects.add(String(dest));
   for (const fact of activityFacts ?? []) {
@@ -243,7 +260,7 @@ export function evaluateCallEgressViolations({ network = [], activityFacts = [],
       destination: subject,
       action: egressPolicy.mode === 'audit' ? 'audit' : 'deny',
       would_block: true,
-      enforced: decision.enforced,
+      enforced,
       rule: decision.rule,
       reason: decision.reason,
     });

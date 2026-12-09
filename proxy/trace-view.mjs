@@ -103,7 +103,7 @@ export async function readTraces(db, {
   homeDir = undefined,
   projectRoot = undefined,
   policyForSandbox = null,
-  /** (sandboxId) -> the egress policy its project defines, or null. */
+  /** (sandboxId) -> { policy, active }: the policy, and whether a firewall took it. */
   egressForSandbox = null,
 } = {}) {
   let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory }))
@@ -218,7 +218,7 @@ export async function readTraces(db, {
   // the one field both sides share. Falls back to evidenceFor's regex
   // heuristic (succeeded, based on scanning the result text) wherever no
   // process was tied to the call, e.g. a session run outside the sandbox.
-  const egressResolved = new Map(); // trace -> policy, for the run summary below
+  const egressResolved = new Map(); // trace -> { policy, active }, for the run summary below
   for (const trace of grouped.values()) {
     const shownResults = shownResultsByTrace.get(trace.id) || new Set();
     const traceOrigins = [...origins.values()].filter((origin) => origin.trace_id === trace.id);
@@ -283,16 +283,21 @@ export async function readTraces(db, {
       catch { activeFilePolicy = null; }
     }
     let activeEgressPolicy = egressPolicy;
+    // `enforced` needs a firewall behind it; the mode alone is not one.
+    let egressActive = false;
     if (activeEgressPolicy === undefined && egressForSandbox) {
       // A resolver that answers nothing (a trace with no local sandbox) is no
       // policy, not a failed read: it may answer null, or not a promise at all.
-      try { activeEgressPolicy = (await egressForSandbox(trace.sandboxId ?? null)) ?? null; } catch { activeEgressPolicy = null; }
+      let resolved = null;
+      try { resolved = await egressForSandbox(trace.sandboxId ?? null); } catch { resolved = null; }
+      activeEgressPolicy = resolved?.policy ?? null;
+      egressActive = Boolean(resolved?.active);
     }
     if (activeEgressPolicy === undefined) {
       try { activeEgressPolicy = loadEgressPolicy({ projectRoot: projectRoot ?? process.cwd() }); }
       catch { activeEgressPolicy = null; }
     }
-    egressResolved.set(trace, activeEgressPolicy);
+    egressResolved.set(trace, { policy: activeEgressPolicy, active: egressActive });
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
     const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
     const policyHomeDir = activeHomeDir ?? (isSandboxTrace ? '/home/node' : undefined);
@@ -479,6 +484,7 @@ export async function readTraces(db, {
         network: callNetwork,
         activityFacts: callFacts,
         egressPolicy: activeEgressPolicy,
+        policyActive: egressActive,
       });
       const refused = refusedByPolicy(callFacts);   // the one witness a rule acted
       return {
@@ -578,11 +584,11 @@ export async function readTraces(db, {
     {since:Date.parse(trace.startedAt),until:Date.parse(trace.endedAt)});
     trace.claimFlags = detectBuildInstallClaims(trace);
     // The policy over the whole run: its mode, what it reached, what it denied.
-    const policy = egressResolved.get(trace);
+    const { policy, active } = egressResolved.get(trace) ?? {};
     if (policy) {
       const calls = trace.callVerifications ?? [];
       const denied = calls.flatMap((call) => call.egress_violations ?? []);
-      trace.egress_policy = { mode: policy.mode, default: policy.default, enforced: false,
+      trace.egress_policy = { mode: policy.mode, default: policy.default, enforced: active && policy.mode === 'enforce',
         rules: (policy.rules ?? []).length, destinations: [...new Set(calls.flatMap((call) => call.network ?? []))].sort(),
         violations: denied.length, denied: denied.map((v) => v.destination) };
     }
