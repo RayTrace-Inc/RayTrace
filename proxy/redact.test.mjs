@@ -285,3 +285,35 @@ test('custom patterns with group preserve uncaptured prefix/suffix and handle na
     assignments: false,
   }).count, 0);
 });
+
+test('redaction stays linear on adversarial ReDoS inputs and still masks trailing secrets', () => {
+  const secret = mixed(28, 17);
+  const payloads = [
+    `${'x'.repeat(200_000)} API_KEY=${secret}`,
+    `${'AbCdEf-1234567890_'.repeat(2222)} token: ${secret}`,
+    `${'secret_'.repeat(10_000)} password=${mixed(14, 23)}!`,
+    `${'a_'.repeat(20_000)}x auth-key=>${secret}`,
+    `${'sk-'.repeat(20_000)} ${FAKE.openai}`,
+    `${'token='.repeat(10_000)} client_secret:="${secret}"`,
+  ];
+  const t0 = performance.now();
+  for (const payload of payloads) {
+    const res = redact(payload);
+    assert.equal(res.count, 1);
+    assert.equal(res.text.includes(secret), false);
+    assert.equal(res.text.includes(FAKE.openai), false);
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 1000, `expected linear redaction (< 1000ms for all 6 payloads), took ${elapsedMs.toFixed(1)}ms`);
+});
+
+test('linear assignment scanner preserves := and => operators and segment boundaries', () => {
+  const secret = mixed(28, 17);
+  assert.equal(redact(`token:=${secret}`).text, `token:=${marker('secret')}`);
+  assert.equal(redact(`auth-key=>${secret}`).text, `auth-key=>${marker('secret')}`);
+  assert.equal(redact(`secret__foo=${secret}`).text, `secret__foo=${secret}`);
+  assert.equal(redact(`api.key=${secret}`).text, `api.key=${secret}`);
+  assert.equal(redact(`my_api_key_v2="${secret}"`).text, `my_api_key_v2="${marker('secret')}"`);
+  assert.equal(redact(`token_1=${secret}`).text, `token_1=${marker('secret')}`);
+  assert.equal(redact(`token1=${secret}`).text, `token1=${secret}`);
+});
