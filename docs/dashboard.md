@@ -180,7 +180,9 @@ What gets masked:
 - Long random-looking values right after words like `key`, `token`, `secret`
   or `password` (`API_KEY=...`). Everyday settings such as `max_tokens=4096`
   are left alone.
-- The exact values in your project's `.env` file.
+- Secret values, credential-bearing URLs (`scheme://user:pass@host`), and
+  high-entropy values from your project's `.env` file (ordinary settings such as
+  `NODE_ENV=production` or timezones stay readable).
 
 Git commit hashes and UUIDs are never touched. You can change the behaviour in
 `~/.raytrace/config.env`, then `raytrace stop && raytrace start`:

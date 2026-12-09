@@ -80,7 +80,7 @@ def _build_tar_gz(files: Mapping[str, str | bytes], modes: Mapping[str, int] | N
         with tarfile.open(fileobj=gz, mode='w') as tar:
             for raw_path, content in files.items():
                 rel = str(raw_path).lstrip('/')
-                if not rel or '..' in Path(rel).parts:
+                if not rel or '\0' in rel or '..' in re.split(r'[\\/]', rel):
                     raise ValueError(f'Invalid archive path: {raw_path}')
                 data = content.encode('utf-8') if isinstance(content, str) else bytes(content)
                 info = tarfile.TarInfo(rel)

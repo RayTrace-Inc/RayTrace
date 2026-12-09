@@ -446,7 +446,7 @@ export async function repos(id, flags = {}) {
 
 const GIT_INHERIT_MODES = ['none', 'read', 'write'];
 
-async function createFromParent(parentRef, flags = {}) {
+async function createFromParent(parentRef, flags = {}, { preflight = local.preflight } = {}) {
   const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
   const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
   const model = modelFields(flags, { branch: true });
@@ -463,7 +463,7 @@ async function createFromParent(parentRef, flags = {}) {
     if (flags.size) {
       throw new UsageError('--size applies to cloud sandboxes only.');
     }
-    await local.preflight(flags, { confirm, interactive });
+    await preflight(flags, { confirm, interactive });
     return local.branch(parentRef, {
       name: flags.name || null,
       inheritWorkspace: scopes.workspace,
@@ -544,7 +544,7 @@ export async function envProfile(id, profileRef, flags = {}) {
   say(`Env profile on ${targetId}: ${prof.name} (${prof.id}) · keys: ${(prof.keys || []).join(', ') || '(empty)'}`);
 }
 
-export async function create(flags) {
+export async function create(flags, { preflight = local.preflight } = {}) {
   if (flags.from && flags['from-master']) {
     throw new UsageError('Pick one: --from <parent-id> or --from-master <master>.');
   }
@@ -552,7 +552,7 @@ export async function create(flags) {
     throw new UsageError('--inherit, --inherit-git, and --parent-turn require --from <parent-id>.');
   }
   if (flags.from) {
-    return createFromParent(flags.from, flags);
+    return createFromParent(flags.from, flags, { preflight });
   }
   const masterRef = flags['from-master'] || null;
   if (flags.agent && !Object.hasOwn(AGENTS, flags.agent)) {
@@ -581,7 +581,7 @@ export async function create(flags) {
   const requestedSize = flags.local ? null : validateSize(flags.size);
   // What the machine lacks is said before the project is read, and Lima fetched if agreed.
   const localName = flags.local ? local.sandboxName(flags, root) : null;
-  if (flags.local) await local.preflight(flags, { confirm, interactive });
+  if (flags.local) await preflight(flags, { confirm, interactive });
   const project = root ? policyProject(root, listProject(root)) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
   if (flags.local) return local.create(localName, { root, ...project, agent: flags.agent || null, archive: await pack(root, project.files), connect: connecting });

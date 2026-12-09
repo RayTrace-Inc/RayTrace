@@ -49,19 +49,15 @@ export function startSandboxBridge({
     if (req.method === 'GET' && pathname === '/raytace/identity') {
       return json(200, { service: 'raytrace-bridge', version: 1 });
     }
-    const gem = GEMINI_ROUTE.exec(pathname);
-    if (gem) {
-      const entry = await sandboxEntryFor(gem[1]);
-      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
-      if (!GEMINI_PATH.test(gem[2])) return json(403, { error: 'Unsupported Gemini bridge path.' });
+    async function relayToProxy(entry, targetPath) {
       const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
       if (!base) return json(503, { error: 'Proxy URL unavailable.' });
-      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k) && !k.toLowerCase().startsWith('x-raytace-')));
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k.toLowerCase()) && !k.toLowerCase().startsWith('x-raytace-')));
       headers['x-raytace-session-id'] = entry.id;
       headers['x-raytace-session-started-at'] = entry.sandbox?.created || new Date().toISOString();
       const hasBody = !['GET', 'HEAD'].includes(req.method || '');
       try {
-        const up = await fetch(`${base.replace(/\/$/, '')}${gem[2]}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
+        const up = await fetch(`${base.replace(/\/$/, '')}${targetPath}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
         const down = Object.fromEntries(up.headers);
         delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
         res.writeHead(up.status, down);

@@ -221,3 +221,46 @@ test('an exchange the client cancelled reads as cancelled, not complete', () => 
   assert.equal(splitExchange(row).at(-1).title, 'Exchange complete · 200');
   assert.equal(splitExchange({ ...row, cancelled: true }).at(-1).title, 'Exchange cancelled · 200');
 });
+
+test('readTraces extracts Chat Completions role:tool results, tool_call_id attribution, and evidence', async () => {
+  const msgs = [
+    { role: 'user', content: 'Inspect README and summarize' },
+    { role: 'assistant', content: 'Running bash.', tool_calls: [{ id: 'call_chat_1', type: 'function', function: { name: 'bash', arguments: '{"command":"cat README.md"}' } }] },
+    { role: 'tool', tool_call_id: 'call_chat_1', content: 'Process exited with code 0\nREADME contents' },
+  ];
+  const rows = [
+    {
+      span_id: 'ex_c1',
+      trace_id: 'turn_c1',
+      session_id: 'sess_c1',
+      provider: 'openrouter',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-08T00:00:00.000Z',
+      completed_at: '2026-12-08T00:00:01.000Z',
+      promptTitle: 'Inspect README and summarize',
+      request: { payload: { model: 'openai/gpt-4o-mini', messages: [msgs[0]] } },
+      response: { payload: { status: 'completed', output: [{ type: 'function_call', call_id: 'call_chat_1', name: 'bash', arguments: '{"command":"cat README.md"}' }] } },
+    },
+    {
+      span_id: 'ex_c2',
+      trace_id: 'turn_c1',
+      session_id: 'sess_c1',
+      provider: 'openrouter',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-08T00:00:02.000Z',
+      completed_at: '2026-12-08T00:00:03.000Z',
+      promptTitle: 'Inspect README and summarize',
+      request: { payload: { model: 'openai/gpt-4o-mini', messages: msgs } },
+      response: { payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Summary.' }] }] } },
+    },
+  ];
+  const db = { exchangeRows: async () => rows, divergence: async () => [], descendants: async () => [], snapshotsForCalls: async () => new Map() };
+  const [trace] = await readTraces(db, { includeHistory: true });
+  const resultEvent = trace.events.find((e) => e.title === 'Tool result: bash');
+  assert.ok(resultEvent, 'role:tool mapped back to Tool result: bash');
+  assert.equal(JSON.parse(resultEvent.raw).call_id, 'call_chat_1');
+  const toolEv = trace.evidence.find((item) => item.exchange_id === 'ex_c2' && item.kind === 'tool result');
+  assert.ok(toolEv);
+  assert.equal(toolEv.call_id, 'call_chat_1');
+  assert.equal(toolEv.source_call.name, 'bash');
+});

@@ -17,7 +17,7 @@ import { basename, join, posix } from 'node:path';
 import { AGENTS } from './agents.mjs';
 import { paths } from './paths.mjs';
 import { portInUse, runningPid, start as startProxy, stop as stopProxy } from './proxy-process.mjs';
-import { portOf, readConfig } from './config.mjs';
+import { bridgePortOf, portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
@@ -288,7 +288,8 @@ async function ensureBridge() {
     return;
   }
   // A proxy from before local sandboxes is reused as it is, and has no bridge.
-  if (!(await portInUse(Number(readConfig().RAYTRACE_BRIDGE_PORT || 8799)))) {
+  const bridgePort = bridgePortOf(readConfig(), process.env, { allowZero: true });
+  if (bridgePort > 0 && !(await portInUse(bridgePort))) {
     say('Note: the running RayTrace proxy has no sandbox bridge (it predates local sandboxes). '
       + 'Restart it so Claude Code sessions reach the dashboard: raytrace stop && raytrace start');
   }
@@ -378,6 +379,23 @@ export function sandboxName(flags, root) {
   return name;
 }
 
+/** Best-effort cleanup when a newly created container fails initialization. */
+function rollbackNewSandbox(id) {
+  try {
+    projects(['stop', id], { check: false });
+    projects(['delete', id, '--confirm', id, '--forget-evidence']);
+    const boxes = registry();
+    if (id in boxes) {
+      delete boxes[id];
+      save(boxes);
+    }
+    return true;
+  } catch {
+    // Keep the registry entry when VM cleanup fails so `destroy` can still find it.
+    return false;
+  }
+}
+
 export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null, agent = null }) {
   await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
@@ -386,20 +404,37 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
-  // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
-  // Before the sandbox starts: that is when the host can make denied project
-  // files immutable. `allFiles` includes files the pack left out, so a
-  // glob-denied file still reaches the hook and the lock.
-  await applyFilePolicy(id, root, allFiles);
-  projects(['start', id]);
-  projects(['enable-claude', id], { input: readFileSync(HOOK) });
-  projects(['set-token', id], { input: token });
+  try {
+    // Recorded before post-create steps so destroy can find it if cleanup fails.
+    save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
+    // Before the sandbox starts: that is when the host can make denied project
+    // files immutable. `allFiles` includes files the pack left out, so a
+    // glob-denied file still reaches the hook and the lock.
+    await applyFilePolicy(id, root, allFiles);
+    projects(['start', id]);
+    projects(['enable-claude', id], { input: readFileSync(HOOK) });
+    projects(['set-token', id], { input: token });
+  } catch (err) {
+    rollbackNewSandbox(id);
+    throw err;
+  }
   await ensureBridge();
   if (connect?.repo) {
-    const out = projects(['exec', id], { input: JSON.stringify({ argv: ['/bin/sh', '-c', connectScript({ repo: connect.repo, sandboxId: id, ref: connect.ref, commit: connect.commit })], mode: 'capture' }) }).stdout;
-    const res = JSON.parse(out.trim().split('\n').at(-1) || '{}');
-    if (res.exit_code !== 0) throw new Error(res.output || `Could not connect ${connect.repo}`);
+    let res;
+    try {
+      const out = projects(['exec', id], { input: JSON.stringify({ argv: ['/bin/sh', '-c', connectScript({ repo: connect.repo, sandboxId: id, ref: connect.ref, commit: connect.commit })], mode: 'capture' }) }).stdout;
+      res = JSON.parse(out.trim().split('\n').at(-1) || '{}');
+    } catch (err) { res = { exit_code: null, output: err.message }; }
+    if (res.exit_code !== 0) {
+      // A failed clone leaves /workspace a Git repository with no commits, which a
+      // second connect would leave as it is: the new sandbox is removed instead,
+      // so the same command can simply be run again.
+      const reason = String(res.output || 'the clone failed').trim();
+      throw new Error(`Could not connect ${name} to GitHub (${connect.repo}): ${reason}\n`
+        + (rollbackNewSandbox(id)
+          ? 'The new sandbox was removed; your project folder is unchanged. Run the same command again once that is fixed.'
+          : `The new sandbox ${name} (${id}) could not be removed. Remove it: raytrace sandbox destroy ${name}`));
+    }
   }
   say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
@@ -445,23 +480,28 @@ export async function branch(parentRef, {
   }).stdout;
   const info = JSON.parse(resRaw.trim().split('\n').at(-1) || '{}');
   const now = new Date().toISOString();
-  save({
-    ...registry(),
-    [childId]: {
-      name: childName,
-      root: inheritWorkspace ? (parent.root ?? null) : null,
-      token,
-      created: now,
-      parent_sandbox_id: parentId,
-      parent_sandbox_name: parent.name,
-      parent_turn_id: parentTurnId || null,
-      branched_at: now,
-      has_env: Boolean(info.has_env),
-    },
-  });
-  projects(['start', childId]);
-  projects(['enable-claude', childId], { input: readFileSync(HOOK) });
-  projects(['set-token', childId], { input: token });
+  try {
+    save({
+      ...registry(),
+      [childId]: {
+        name: childName,
+        root: inheritWorkspace ? (parent.root ?? null) : null,
+        token,
+        created: now,
+        parent_sandbox_id: parentId,
+        parent_sandbox_name: parent.name,
+        parent_turn_id: parentTurnId || null,
+        branched_at: now,
+        has_env: Boolean(info.has_env),
+      },
+    });
+    projects(['start', childId]);
+    projects(['enable-claude', childId], { input: readFileSync(HOOK) });
+    projects(['set-token', childId], { input: token });
+  } catch (err) {
+    rollbackNewSandbox(childId);
+    throw err;
+  }
   await ensureBridge();
   const details = [inheritWorkspace ? 'workspace cloned' : 'empty workspace'];
   if (info.has_env) details.push('/opt/env cloned');

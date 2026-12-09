@@ -24,13 +24,38 @@ import { nativeFileOperation } from './tool-metadata.mjs';
 const MAX_EXCERPT_CHARS = 1200;
 const MAX_EVIDENCE_WORDS = 3;
 
-const callTypes = new Set(['function_call', 'custom_tool_call']);
-const resultTypes = new Set(['function_call_output', 'custom_tool_call_output']);
+const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use']);
+const resultTypes = new Set(['function_call_output', 'custom_tool_call_output', 'tool_result']);
+
+const extractSystemText = (payload) => {
+  if (typeof payload?.instructions === 'string') return payload.instructions;
+  if (typeof payload?.system === 'string') return payload.system;
+  if (Array.isArray(payload?.system)) return payload.system.map((part) => (typeof part === 'string' ? part : part?.text || '')).filter(Boolean).join('\n');
+  return null;
+};
+
+const blockOutputText = (value) => (typeof value === 'string' ? value : Array.isArray(value) ? value.map((p) => p?.text || '').filter(Boolean).join('\n') : JSON.stringify(value ?? ''));
 
 const itemText = (item) => {
-  if (resultTypes.has(item?.type)) return typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? '');
+  if (resultTypes.has(item?.type)) return blockOutputText(item.output ?? item.content);
+  if (item?.role === 'tool') return blockOutputText(item.content);
   if (callTypes.has(item?.type)) return String(item.arguments ?? item.input ?? '');
-  return textOf(item) || '';
+  const base = textOf(item) || '';
+  const extra = [];
+  if (Array.isArray(item?.tool_calls)) {
+    for (const tc of item.tool_calls) {
+      const args = tc?.function?.arguments ?? tc?.arguments ?? '';
+      if (args) extra.push(String(args));
+    }
+  }
+  if (Array.isArray(item?.content)) {
+    for (const block of item.content) {
+      if (block?.type === 'tool_use') extra.push(typeof block.input === 'string' ? block.input : JSON.stringify(block.input ?? ''));
+      else if (block?.type === 'tool_result') extra.push(blockOutputText(block.content ?? block.output));
+    }
+  }
+  if (extra.length) return base ? `${base}\n${extra.join('\n')}` : extra.join('\n');
+  return base;
 };
 
 // Claude Code attachments, as claude-code-adapter.mjs tags them.
@@ -149,12 +174,14 @@ function distinctiveWords(text, exclude) {
  * returns it); `promptText` is the turn's prompt. Pass `finalAnswer` (the
  * turn's answer text) so words the model used in it count as "used later".
  */
+const isOnlyToolResults = (item) => Array.isArray(item?.content) && item.content.length > 0 && item.content.every((part) => part?.type === 'tool_result');
+
 export function promptContext(entry, promptText, finalAnswer = '') {
   const payload = entry?.payload ?? {};
-  const input = Array.isArray(payload.input) ? payload.input : [];
+  const input = Array.isArray(payload.input) ? payload.input : Array.isArray(payload.messages) ? payload.messages : [];
   const prompt = String(promptText ?? '').trim();
   const lengths = input.map((item) => itemText(item).length);
-  const instructions = typeof payload.instructions === 'string' ? payload.instructions : '';
+  const instructions = extractSystemText(payload) ?? '';
   const tools = Array.isArray(payload.tools) ? payload.tools : [];
   const toolsChars = JSON.stringify(tools).length;
   const totalChars = instructions.length + toolsChars + lengths.reduce((sum, length) => sum + length, 0);
@@ -162,7 +189,7 @@ export function promptContext(entry, promptText, finalAnswer = '') {
 
   // The current prompt: the last real user message matching the turn's title,
   // else the last real user message.
-  const userIndexes = input.map((item, index) => (item?.role === 'user' && !internalKind(item) ? index : -1)).filter((index) => index >= 0);
+  const userIndexes = input.map((item, index) => (item?.role === 'user' && !internalKind(item) && !isOnlyToolResults(item) ? index : -1)).filter((index) => index >= 0);
   const promptIndex = userIndexes.findLast((index) => (textOf(input[index]) || '').trim() === prompt)
     ?? userIndexes.findLast((index) => prompt && (textOf(input[index]) || '').trim().startsWith(prompt.slice(0, 200)))
     ?? userIndexes.at(-1) ?? -1;
@@ -179,18 +206,35 @@ export function promptContext(entry, promptText, finalAnswer = '') {
     if (kind) {
       internals.push({ kind, context_index: index, chars: text.length, share: share(text.length), excerpt: text.slice(0, MAX_EXCERPT_CHARS),
         ...(kind === 'Environment' ? { fields: environmentFields(text) } : {}) });
-    } else if (item?.role === 'user' && index < promptIndex) {
+    } else if (item?.role === 'user' && index < promptIndex && !isOnlyToolResults(item)) {
       earlierPrompts.push({ index, text: text.slice(0, MAX_EXCERPT_CHARS), chars: text.length });
     } else if (item?.role === 'assistant' && (item.type === 'message' || !item.type)) {
-      answers.push({ index, when: when(index), text: text.slice(0, MAX_EXCERPT_CHARS), chars: text.length });
+      if (text) answers.push({ index, when: when(index), text: text.slice(0, MAX_EXCERPT_CHARS), chars: text.length });
     } else if (callTypes.has(item?.type)) {
       const native = nativeFileOperation(item.name, item.arguments ?? item.input ?? '');
       calls.set(item.call_id, { index, name: item.name, native,
         command: native ? `${item.name} ${native.text}` : fullCommand(item.arguments ?? item.input ?? '') });
     }
+    if (Array.isArray(item?.tool_calls)) {
+      for (const tc of item.tool_calls) {
+        const name = tc?.function?.name || tc?.name;
+        const args = tc?.function?.arguments ?? tc?.arguments ?? '';
+        if (!tc?.id || !name) continue;
+        const native = nativeFileOperation(name, args);
+        calls.set(tc.id, { index, name, native, command: native ? `${name} ${native.text}` : fullCommand(args) });
+      }
+    }
+    if (Array.isArray(item?.content)) {
+      for (const block of item.content) {
+        if (block?.type !== 'tool_use' || !block?.id || !block?.name) continue;
+        const args = block.input ?? '';
+        const native = nativeFileOperation(block.name, args);
+        calls.set(block.id, { index, name: block.name, native, command: native ? `${block.name} ${native.text}` : fullCommand(args) });
+      }
+    }
   });
   if (tools.length) internals.push({ kind: 'Tools', context_index: 'tools', chars: toolsChars, share: share(toolsChars),
-    names: tools.flatMap((tool) => (tool.type === 'namespace' ? (tool.tools ?? []).map((inner) => inner.name) : [tool.name ?? tool.type])).filter(Boolean) });
+    names: tools.flatMap((tool) => (tool.type === 'namespace' ? (tool.tools ?? []).map((inner) => inner.name) : [tool.name ?? tool.function?.name ?? tool.type])).filter(Boolean) });
 
   // Everything the model wrote after a given point: later call arguments and
   // answers, plus the final answer. "Used later" looks for a file's words here.
@@ -200,11 +244,10 @@ export function promptContext(entry, promptText, finalAnswer = '') {
   ].join('\n');
 
   const files = new Map();
-  input.forEach((item, index) => {
-    if (!resultTypes.has(item?.type)) return;
-    const call = calls.get(item.call_id);
+  const recordResult = (index, callId, rawOutput) => {
+    const call = calls.get(callId);
     if (!call) return;
-    const body = outputBody(itemText(item));
+    const body = outputBody(blockOutputText(rawOutput));
     const ops = call.native ? [call.native] : fileOperations(call.command);
     // One output for several commands (`cat a; cat b; echo done`) cannot be
     // split between them, so each file is marked as sharing it.
@@ -219,12 +262,26 @@ export function promptContext(entry, promptText, finalAnswer = '') {
       const used = [...words].filter((word) => later.includes(word)).slice(0, MAX_EVIDENCE_WORDS);
       if (!seen) {
         files.set(key, { path, op, via: call.native ? 'tool' : 'command', when: when(index), reads: 1, lines, chars, share: share(chars), shared_output: op !== 'wrote' && shared,
-          used_later: used, command: call.command, call_id: item.call_id, context_index: index, excerpt: body.slice(0, MAX_EXCERPT_CHARS) });
+          used_later: used, command: call.command, call_id: callId, context_index: index, excerpt: body.slice(0, MAX_EXCERPT_CHARS) });
       } else {
         seen.reads += 1; seen.chars += chars; seen.share = share(seen.chars);
-        if (lines > seen.lines) { seen.lines = lines; seen.excerpt = body.slice(0, MAX_EXCERPT_CHARS); seen.command = call.command; seen.call_id = item.call_id; seen.context_index = index; }
+        if (lines > seen.lines) { seen.lines = lines; seen.excerpt = body.slice(0, MAX_EXCERPT_CHARS); seen.command = call.command; seen.call_id = callId; seen.context_index = index; }
         seen.used_later = [...new Set([...seen.used_later, ...used])].slice(0, MAX_EVIDENCE_WORDS);
         if (when(index) === 'before') seen.when = 'before';
+      }
+    }
+  };
+  input.forEach((item, index) => {
+    const isChatResult = item?.role === 'tool' && typeof item?.tool_call_id === 'string' && item.tool_call_id;
+    if (resultTypes.has(item?.type) || isChatResult) {
+      recordResult(index, item.call_id || item.tool_call_id, isChatResult ? item.content : (item.output ?? item.content));
+      return;
+    }
+    if (item?.role === 'user' && Array.isArray(item.content)) {
+      for (const block of item.content) {
+        if (block?.type === 'tool_result' && block?.tool_use_id) {
+          recordResult(index, block.tool_use_id, block.content ?? block.output);
+        }
       }
     }
   });
@@ -270,9 +327,10 @@ export function parseContextSummary(response) {
  * tool output (without Codex's header) or an injected internal. */
 export function contextItemText(entry, index) {
   const payload = entry?.payload ?? {};
-  if (index === 'instructions') return typeof payload.instructions === 'string' ? payload.instructions : null;
+  if (index === 'instructions') return extractSystemText(payload);
   if (index === 'tools') return Array.isArray(payload.tools) ? JSON.stringify(payload.tools, null, 2) : null;
-  const item = Array.isArray(payload.input) ? payload.input[Number(index)] : null;
+  const items = Array.isArray(payload.input) ? payload.input : Array.isArray(payload.messages) ? payload.messages : null;
+  const item = items ? items[Number(index)] : null;
   if (!item) return null;
-  return resultTypes.has(item.type) ? outputBody(itemText(item)) : itemText(item);
+  return (resultTypes.has(item.type) || item.role === 'tool' || isOnlyToolResults(item)) ? outputBody(itemText(item)) : itemText(item);
 }

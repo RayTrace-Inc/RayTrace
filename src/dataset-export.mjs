@@ -2,16 +2,21 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
-import { redactionSettings, redactValue } from '../proxy/redact.mjs';
+import { createRedactor, redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { paths } from './paths.mjs';
+import { localPolicyResolver } from './traces.mjs';
 
 export const DATASET_SCHEMA_VERSION = '1.0.0';
 
 function parseSinceMs(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim(), ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  if (!Number.isFinite(ms)) throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(text)?.[1];
+  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
+  if (!Number.isFinite(ms) || (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay))) {
+    throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  }
   return ms;
 }
 
@@ -25,7 +30,11 @@ function extractToolArgsAndIntent(trace) {
     if (!raw) continue;
     if (ev.title === 'Model answer' || ev.title?.startsWith('Tool call:')) {
       const content = raw.content ?? raw.message?.content ?? raw.output;
-      const parts = [typeof raw.text === 'string' ? raw.text.trim() : '', ...(Array.isArray(content) ? content.filter((i) => i?.type === 'text' && typeof i.text === 'string').map((i) => i.text.trim()) : [])].filter(Boolean);
+      const parts = [...new Set([
+        typeof raw.text === 'string' ? raw.text.trim() : '',
+        typeof content === 'string' ? content.trim() : '',
+        ...(Array.isArray(content) ? content.filter((i) => i?.type === 'text' && typeof i.text === 'string').map((i) => i.text.trim()) : []),
+      ].filter(Boolean))];
       if (parts.length && ev.exchange_id && !intentByExchange.has(ev.exchange_id)) intentByExchange.set(ev.exchange_id, parts.join('\n'));
     }
     if (ev.title?.startsWith('Tool call:')) {
@@ -115,14 +124,26 @@ export function buildDatasetRecords(trace, humanLabel = null) {
 }
 
 export async function exportDatasetCommand({ traceId = null, since = null, provider = null, output = null } = {}, deps = {}) {
+  if (output !== null && output !== undefined && !String(output).trim()) {
+    throw new Error('Invalid --output path: value must not be empty.');
+  }
   const sinceMs = parseSinceMs(since), providerFilter = provider ? String(provider).trim().toLowerCase() : null, cleanTraceId = traceId ? String(traceId).trim() : null;
+  const redaction = redactionSettings(deps.env ?? process.env);
+  for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
+  const redactor = createRedactor(redaction.options);
   let traces = deps.traces, labels = deps.humanLabels ?? null;
   if (!traces) {
     const dbPath = deps.dbPath ?? paths.database;
     if (!existsSync(dbPath)) throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
     const store = openEvidenceStore(dbPath, { readOnly: true });
     try {
-      traces = await readTraces(store, { ...(cleanTraceId ? { turnId: cleanTraceId } : { includeHistory: true, limit: 0 }), evidence: true, includeActivity: true });
+      traces = await readTraces(store, {
+        ...(cleanTraceId ? { turnId: cleanTraceId } : { includeHistory: true, limit: 0 }),
+        evidence: true,
+        includeActivity: true,
+        policyForSandbox: deps.policyForSandbox ?? localPolicyResolver(),
+        redactPreview: (value) => redactor.redactValue(value).value,
+      });
       // The person's own labels live in this store, not in the trace view.
       labels = labels ?? (store.humanLabels ? store.humanLabels() : []);
     } finally { store.close(); }
@@ -133,8 +154,6 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
     && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter));
   if (cleanTraceId && !filtered.length) throw new Error(`Trace not found: ${cleanTraceId}`);
 
-  const redaction = redactionSettings(deps.env ?? process.env);
-  for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
   const lines = filtered.flatMap((t) => buildDatasetRecords(redactValue(t, redaction.options).value, labelByTrace.get(t.id) ?? null)
     .map((rec) => JSON.stringify(redactValue(rec, redaction.options).value)));
   const content = lines.length ? `${lines.join('\n')}\n` : '';

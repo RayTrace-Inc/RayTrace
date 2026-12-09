@@ -62,15 +62,19 @@ export function splitExchange(row, replayReason = () => undefined, redactPreview
   let decision = null; try { decision = outcome(response); } catch { /* incomplete capture */ }
   const steps = [event('model', 'Context assembled', `${request.model || 'unknown model'} · ${input.length} input items · ${toolCount} available tools`, started, { exchange_id: row.span_id, model: request.model, stream: request.stream, input_items: input.length, tool_count: toolCount, reasoning: request.reasoning ?? null, replay_reason: reason, decision })];
   for (const item of input) {
+    const isChatResult = item?.role === 'tool' && typeof item?.tool_call_id === 'string' && item.tool_call_id;
     const blocks = TOOL_RESULT_KINDS.includes(item?.type)
       ? [item]
-      : (item?.role === 'user' && Array.isArray(item.content))
-        ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type))
-        : [];
+      : isChatResult
+        ? [{ ...item, type: 'tool_result', call_id: item.tool_call_id }]
+        : (item?.role === 'user' && Array.isArray(item.content))
+          ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type))
+          : [];
     for (const resultItem of blocks) {
-      const name = resultItem.name || resultItem.tool_name || resultItem.call_id || resultItem.tool_use_id || 'tool';
-      const normalized = resultItem.call_id || !resultItem.tool_use_id ? resultItem : { ...resultItem, call_id: resultItem.tool_use_id };
-      steps.push(event(toolKind(name), `Tool result: ${name}`, toolResultStatus(resultItem), started, normalized));
+      const name = resultItem.name || resultItem.tool_name || resultItem.call_id || resultItem.tool_use_id || resultItem.tool_call_id || 'tool';
+      const callId = resultItem.call_id || resultItem.tool_use_id || resultItem.tool_call_id;
+      const normalized = resultItem.call_id || !callId ? resultItem : { ...resultItem, call_id: callId };
+      steps.push(event(toolKind(name), `Tool result: ${name}`, toolResultStatus(normalized), started, normalized));
     }
   }
   for (const [outputIndex, item] of output.entries()) {
@@ -186,7 +190,7 @@ export async function readTraces(db, {
     try { const text = outcome(row.response?.payload || {}).text; if (text) trace.answer = text; } catch { /* incomplete capture */ }
     trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
-      const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id;
+      const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
       const origin = callId ? originByCall.get(`${row.session_id || ''}:${callId}`) : null;
       // The tool result carries only a call_id and output, never the tool's
       // name — fall back to the exchange that originally proposed the call,
@@ -205,7 +209,7 @@ export async function readTraces(db, {
       // would otherwise appear again in every later request's input — once is
       // enough; the repeats carry no new information.
       const raw = JSON.parse(step.raw);
-      const callId = raw.call_id || raw.tool_use_id;
+      const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
       if (!callId || !shownResults.has(callId)) { if (callId) shownResults.add(callId); return true; }
       return false;
     }));

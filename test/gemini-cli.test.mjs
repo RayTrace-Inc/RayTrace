@@ -93,3 +93,77 @@ test('bridge relay -> provider routing -> SQLite openEvidenceStore -> readTraces
   ]);
   assert.equal(storedRaw.includes(geminiKey) || storedRaw.includes('key='), false);
 });
+
+test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerateContent and isolate un-sessioned call_ids', async () => {
+  const streamedChunks = [
+    { candidates: [{ content: { role: 'model', parts: [{ text: 'Checking files. ' }] } }] },
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'ls -la' } } }] } }], usageMetadata: { promptTokenCount: 42, candidatesTokenCount: 15 } },
+  ];
+  assert.equal(isGeminiExchange({ response: { payload: streamedChunks } }), true);
+  const normStream = normalizeGeminiExchange({
+    span_id: 'ex_json_arr',
+    provider: 'gemini',
+    route: '/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+    request: { payload: { contents: [{ role: 'user', parts: [{ text: 'list files' }] }] } },
+    response: { payload: streamedChunks },
+  });
+  assert.equal(normStream.response.payload.status, 'completed');
+  assert.equal(normStream.response.payload.output[0].content, 'Checking files. ');
+  assert.equal(normStream.response.payload.output[1].name, 'Bash');
+  assert.equal(Object.hasOwn(normStream.response.payload, '0'), false);
+  assert.deepEqual(normStream.metrics, { input_tokens: 42, output_tokens: 15, cached_input_tokens: 0, cost: null });
+  assert.deepEqual(
+    requestMetrics({ timestamp: '2026-12-09T00:00:00Z', completed_at: '2026-12-09T00:00:02Z', provider: 'gemini', response: { payload: streamedChunks } }),
+    { input: 42, output: 15, cost: null, durationMs: 2000 },
+  );
+
+  // Separate un-sessioned runs starting with identical prompts must fall back to span_id and never collide on call_id.
+  const identicalPrompt = { role: 'user', parts: [{ text: 'run the tests' }] };
+  const toolReply = { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test' } } }] } }] };
+  const run1 = normalizeGeminiExchange({
+    span_id: 'host_run_1',
+    session_id: null,
+    provider: 'gemini',
+    request: { payload: { contents: [identicalPrompt] } },
+    response: { payload: toolReply },
+  });
+  const run2 = normalizeGeminiExchange({
+    span_id: 'host_run_2',
+    session_id: null,
+    provider: 'gemini',
+    request: { payload: { contents: [identicalPrompt] } },
+    response: { payload: toolReply },
+  });
+  assert.notEqual(run1.response.payload.output[0].call_id, run2.response.payload.output[0].call_id);
+
+  // End-to-end SQLite storage + readTraces for JSON-array :streamGenerateContent
+  const dir = mkdtempSync(join(tmpdir(), 'rt-gem-arr-'));
+  try {
+    const store = openEvidenceStore(join(dir, 'evidence.db'));
+    const sid = 'rtp-' + 'aa11bb22'.repeat(4);
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_arr_db',
+      trace_id: 'turn_arr',
+      session_id: sid,
+      session_started_at: '2026-12-09T00:00:00.000Z',
+      timestamp: '2026-12-09T00:00:00.000Z',
+      completed_at: '2026-12-09T00:00:01.000Z',
+      provider: 'gemini',
+      route: '/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+      method: 'POST',
+      request: { headers: {}, bytes: 10, sha256: 'r_arr', payload: { contents: [{ role: 'user', parts: [{ text: 'list files' }] }] } },
+      response: { status: 200, headers: {}, bytes: 10, sha256: 's_arr', payload: streamedChunks },
+      metrics: requestMetrics({ timestamp: '2026-12-09T00:00:00.000Z', completed_at: '2026-12-09T00:00:01.000Z', provider: 'gemini', response: { payload: streamedChunks } }),
+    });
+    const traces = await readTraces(store, { includeHistory: true });
+    store.close();
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0].answer, 'Checking files. ');
+    assert.equal(traces[0].callVerifications[0].name, 'Bash');
+    assert.equal(traces[0].requests[0].input, 42);
+    assert.equal(traces[0].requests[0].output, 15);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

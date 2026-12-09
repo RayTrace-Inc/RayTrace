@@ -178,6 +178,24 @@ AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'gemini': ('Gemini CLI', 'gemini --yolo'),
           'aider': ('Aider', 'aider --edit-format diff-func --yes-always')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+# OpenCode's system config (/etc/opencode, which a project file cannot widen):
+# its two wire formats both reach the bridge, whose relay holds the token and
+# names the sandbox, and its tool approvals are allowed because the sandbox is
+# what contains the agent -- the file policy still refuses restricted paths.
+def opencode_config(bridge_url, token=''):
+    base = f"{bridge_url.rstrip('/')}/raytace/opencode/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
+    return json.dumps({'$schema': 'https://opencode.ai/config.json', 'providers': {
+        # OpenAI's wire format, which the proxy normalizes chat completions for;
+        # the sandbox token travels in the URL so the user's key passes untouched.
+        'raytace': {'name': 'RayTrace', 'package': '@ai-sdk/openai-compatible', 'env': ['OPENAI_API_KEY'],
+                    'settings': {'baseURL': base},
+                    'models': {'raytace': {'name': 'RayTrace'}}},
+        # Anthropic's wire format, for a model chosen as raytace-anthropic/<model>.
+        'raytace-anthropic': {'name': 'RayTrace (Anthropic API)', 'package': '@ai-sdk/anthropic',
+                              'env': ['ANTHROPIC_API_KEY'],
+                              'settings': {'baseURL': base}},
+    }, 'model': 'raytace/raytace', 'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}]},
+        indent=2).encode()
 
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
@@ -203,8 +221,11 @@ def install_claude_hooks(container, hook):
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
         'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
+    tok = subprocess.run(['docker', 'exec', '-u', '1000', container, 'cat', '/home/node/' + SANDBOX_TOKEN_FILE],
+                         capture_output=True, text=True, check=False).stdout.strip()
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
-                          ('/etc/codex/managed_config.toml', CODEX_MANAGED)):
+                          ('/etc/codex/managed_config.toml', CODEX_MANAGED),
+                          ('/etc/opencode/opencode.json', opencode_config(bridge(), tok))):
         write_as_root(container, path, content)
 
 def write_as_root(container, path, content):
@@ -1215,6 +1236,7 @@ def set_token(sid, token):
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
+    write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge(), token))
     relay = bridge().rstrip('/')
     gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
                  f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()

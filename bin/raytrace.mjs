@@ -453,8 +453,12 @@ if (command === 'export') {
     console.error(exportUsage);
     process.exit(2);
   }
+  if (parsed.values.output !== undefined && !parsed.values.output.trim()) {
+    console.error('Invalid --output path: value must not be empty.');
+    process.exit(2);
+  }
   if (parsed.values.dataset) {
-    if (parsed.values.format && parsed.values.format !== 'jsonl') {
+    if (parsed.values.format && String(parsed.values.format).toLowerCase() !== 'jsonl') {
       console.error('Invalid --format with --dataset: dataset export only supports JSONL.');
       process.exit(2);
     }
@@ -483,10 +487,6 @@ if (command === 'export') {
   const format = String(parsed.values.format ?? 'markdown').toLowerCase();
   if (!['markdown', 'json', 'html', 'otlp'].includes(format)) {
     console.error(`Invalid format: ${parsed.values.format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
-    process.exit(2);
-  }
-  if (parsed.values.output !== undefined && !parsed.values.output.trim()) {
-    console.error('Invalid --output path: value must not be empty.');
     process.exit(2);
   }
   const { exportCommand } = await import('../src/export.mjs');

@@ -203,7 +203,7 @@ WantedBy=multi-user.target
     run('systemctl', 'enable', *(f'raytace-{name}' for name in UNITS))
 
 
-def agent_versions(claude=None, codex=None, gemini=None):
+def agent_versions(claude=None, codex=None, gemini=None, opencode=None):
     """The exact agent versions the image is built with: given, or this core's tested ones (agents.json)."""
     tested = json.loads((SOURCE / 'agents.json').read_text())
     return {
@@ -284,6 +284,7 @@ if __name__ == '__main__':
     parser.add_argument('--claude-code', help='image: exact @anthropic-ai/claude-code version')
     parser.add_argument('--codex', help='image: exact @openai/codex version')
     parser.add_argument('--gemini-cli', help='image: exact @google/gemini-cli version')
+    parser.add_argument('--opencode', help='image: exact @opencode/cli version')
     opts = parser.parse_args()
     if platform.system() != 'Linux' or os.geteuid() != 0:
         raise SystemExit('Run this setup with sudo on the sandbox host (inside the RayTrace Linux VM locally).')
@@ -299,7 +300,7 @@ if __name__ == '__main__':
         elif step == 'image':
             sys.path.insert(0, str(SOURCE))
             from core import version
-            image(opts.image_tag or f'raytace-gvisor-agent:{version() or "dev"}', agent_versions(opts.claude_code, opts.codex, opts.gemini_cli))
+            image(opts.image_tag or f'raytace-gvisor-agent:{version() or "dev"}', agent_versions(opts.claude_code, opts.codex, opts.gemini_cli, opts.opencode))
         elif step == 'activate':
             activate()
     print('Ready.')

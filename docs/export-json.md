@@ -1,0 +1,76 @@
+# JSON trace export
+
+`raytrace export <trace-id> --format json [--output trace.json]` exports one recorded trace. Without `--output`, JSON is printed to standard output. An output file is created with owner-only permissions and must not already exist.
+
+The exporter applies configured redaction to the trace, including recorded raw evidence. Review an export before sharing it: redaction depends on the configured rules and cannot guarantee removal of every sensitive value. See [redaction settings](dashboard.md).
+
+## Example
+
+This abbreviated CLI export comes from an actual Claude Code session transcript imported into a local RayTrace evidence store. Identifiers and session text are redacted, and the arrays of timeline events, evidence, claims and verifications are shortened to empty arrays for readability.
+
+```json
+{
+  "version": "1.0.0",
+  "exported_at": "2026-12-09T13:04:29.592Z",
+  "trace": {
+    "id": "[redacted]",
+    "provider": "claude-code",
+    "model": "claude-opus-4-8",
+    "status": "active",
+    "title": "[redacted]",
+    "prompt": "[redacted]",
+    "answer": "[redacted]",
+    "started_at": "2026-12-07T10:06:25.296Z",
+    "ended_at": "2026-12-07T10:06:29.377Z",
+    "sandbox_id": null,
+    "fork_id": null,
+    "requests": [
+      {
+        "id": "[redacted]",
+        "model": "claude-opus-4-8",
+        "started_at": "2026-12-07T10:06:25.296Z",
+        "completed_at": "2026-12-07T10:06:29.377Z",
+        "cost": 0.1515085,
+        "input_tokens": 44736,
+        "output_tokens": 291
+      }
+    ],
+    "events": [],
+    "evidence": [],
+    "claim_flags": [],
+    "file_claims": [],
+    "test_claims": [],
+    "call_verifications": []
+  }
+}
+```
+
+## Fields
+
+The top-level object contains:
+
+| Field | Meaning |
+| --- | --- |
+| `version` | JSON export format version, currently `1.0.0`. |
+| `exported_at` | UTC ISO timestamp when the export was generated. |
+| `trace` | The selected trace and its recorded context, described below. |
+
+The `trace` object contains:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Trace identifier used to select the export. |
+| `provider`, `model` | Model provider and model name, when recorded. |
+| `status` | Trace status; `unknown` if unavailable. |
+| `title`, `prompt`, `answer` | Recorded title, prompt and answer, or `null` if unavailable. |
+| `started_at`, `ended_at` | Recorded start and end times, or `null` if unavailable. |
+| `sandbox_id`, `fork_id` | Associated sandbox and fork identifiers, or `null`. |
+| `redactions` | Count of secrets hidden before storage; omitted when falsy. |
+| `requests` | Model exchanges with `id`, `model`, `started_at`, `completed_at`, and nullable `cost`, `input_tokens` and `output_tokens`. |
+| `events` | Timeline entries with `kind`, `title`, `timestamp`, `raw`, and optional `detail`, `status` and `injection`. `raw` is parsed JSON when possible, otherwise its recorded string or `null`. |
+| `evidence` | Recorded context and evidence items available for the trace; item fields vary with the evidence. |
+| `claim_flags` | Warnings where recorded activity does not support an agent's claim. |
+| `file_claims`, `test_claims` | Extracted file-edit and test-run claims, with their `exchange_id` and `output_index` when available. |
+| `call_verifications` | Recorded verification information for tool calls. |
+
+The arrays are empty when their source data is unavailable. Individual event and request fields may be omitted if they were not recorded; consumers should tolerate additional fields and missing optional data.

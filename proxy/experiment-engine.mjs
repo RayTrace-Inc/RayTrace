@@ -44,23 +44,83 @@ export function proposedCommand(argsRaw, name) {
   if (typeof value === 'string' && value.trim() && !/\*\*\* Begin Patch|apply_patch/.test(value)) return clip(value.trim(), 200);
   return describeCall(typeof argsRaw === 'string' ? argsRaw : JSON.stringify(argsRaw ?? ''));
 }
+function findPriorCall(items, index, callId) {
+  if (!callId) return null;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const prior = items[i];
+    if (prior?.call_id === callId && callTypes.has(prior.type)) {
+      return { name: prior.name, arguments: prior.arguments || prior.input || '' };
+    }
+    if (Array.isArray(prior?.tool_calls)) {
+      const tc = prior.tool_calls.find((call) => call?.id === callId);
+      if (tc) return { name: tc.function?.name || tc.name || 'tool', arguments: tc.function?.arguments ?? tc.arguments ?? '' };
+    }
+    if (Array.isArray(prior?.content)) {
+      const block = prior.content.find((part) => (part?.id || part?.call_id) === callId && callTypes.has(part?.type));
+      if (block) return { name: block.name || 'tool', arguments: block.input ?? block.arguments ?? '' };
+    }
+  }
+  return null;
+}
+
 export function evidenceFor(payload, exchangeId) {
-  if (!Array.isArray(payload?.input)) return [];
-  return payload.input.flatMap((item, index) => {
-    const isResult = resultTypes.has(item.type);
-    if (!isResult && !((item.type === 'message' || !item.type) && item.role)) return [];
-    const content = isResult ? plainOutput(item.output) : textOf(item);
-    const preview = clip(content);
-    const call = isResult ? payload.input.slice(0, index).findLast((prior) => prior.call_id === item.call_id && callTypes.has(prior.type)) : null;
-    const role = isResult ? 'tool result' : item.role;
-    return [{ id: `${exchangeId}:${index}`, exchange_id: exchangeId, index, kind: role,
-      label: `#${index + 1} · ${call?.name || role}`, preview, content,
-      intervention: isResult ? 'blank tool output; preserve call ID' : 'remove message',
-      later_items: payload.input.length - index - 1,
-      call_id: isResult ? item.call_id ?? null : null,
-      action: call ? describeCall(call.arguments || call.input || '') : null,
-      succeeded: isResult ? !/Script failed|command not found|Traceback|^Error:/im.test(content) : null,
-      source_call: call ? { name: call.name, arguments: clip(call.arguments || call.input || '', 600) } : null }];
+  const items = Array.isArray(payload?.input) ? payload.input : Array.isArray(payload?.messages) ? payload.messages : null;
+  if (!items) return [];
+  const makeResult = (index, callId, content, blockIndex = null) => {
+    const call = findPriorCall(items, index, callId);
+    return {
+      id: blockIndex == null ? `${exchangeId}:${index}` : `${exchangeId}:${index}:${blockIndex}`,
+      exchange_id: exchangeId,
+      index,
+      ...(blockIndex == null ? {} : { block_index: blockIndex }),
+      kind: 'tool result',
+      label: `#${index + 1} · ${call?.name || 'tool result'}`,
+      preview: clip(content),
+      content,
+      intervention: 'blank tool output; preserve call ID',
+      later_items: items.length - index - 1,
+      call_id: callId || null,
+      action: call ? describeCall(call.arguments) : null,
+      succeeded: !/Script failed|command not found|Traceback|^Error:/im.test(content),
+      source_call: call ? { name: call.name, arguments: clip(call.arguments, 600) } : null,
+    };
+  };
+  return items.flatMap((item, index) => {
+    const isChatResult = item?.role === 'tool' && Boolean(item?.tool_call_id);
+    if (resultTypes.has(item?.type) || isChatResult) {
+      const content = plainOutput(isChatResult ? item.content : item.output);
+      return [makeResult(index, item.call_id || item.tool_call_id || null, content)];
+    }
+    if (!((item?.type === 'message' || !item?.type) && item?.role)) return [];
+    const results = [];
+    if (item.role === 'user' && Array.isArray(item.content)) {
+      item.content.forEach((part, blockIndex) => {
+        if (resultTypes.has(part?.type) || part?.type === 'tool_result') {
+          results.push(makeResult(index, part.tool_use_id || part.call_id || null, plainOutput(part.content ?? part.output), blockIndex));
+        }
+      });
+    }
+    const content = textOf(item);
+    if (!content && results.length) return results;
+    if (!content && Array.isArray(item.content) && item.content.some((part) => callTypes.has(part?.type))) return results;
+    return [
+      ...results,
+      {
+        id: `${exchangeId}:${index}`,
+        exchange_id: exchangeId,
+        index,
+        kind: item.role,
+        label: `#${index + 1} · ${item.role}`,
+        preview: clip(content),
+        content,
+        intervention: 'remove message',
+        later_items: items.length - index - 1,
+        call_id: null,
+        action: null,
+        succeeded: null,
+        source_call: null,
+      },
+    ];
   });
 }
 
@@ -78,10 +138,14 @@ export function replayEligibility(entry) {
 
 export function makeVariant(payload, evidence) {
   const copy = structuredClone(payload);
-  const item = copy.input[evidence.index];
+  const items = Array.isArray(copy.input) ? copy.input : Array.isArray(copy.messages) ? copy.messages : null;
+  const item = items?.[evidence.index];
   if (!item) throw new Error('Evidence does not exist in this snapshot.');
-  if (resultTypes.has(item.type)) item.output = '';
-  else copy.input.splice(evidence.index, 1);
+  if (evidence.block_index != null && Array.isArray(item.content) && item.content[evidence.block_index]) {
+    item.content[evidence.block_index].content = '';
+  } else if (resultTypes.has(item.type)) item.output = '';
+  else if (item.role === 'tool') item.content = '';
+  else items.splice(evidence.index, 1);
   return copy;
 }
 

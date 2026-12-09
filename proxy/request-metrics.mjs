@@ -4,12 +4,13 @@ const numeric = value => typeof value === 'number' && Number.isFinite(value) && 
 const count = value => numeric(value) ?? 0;
 export function requestMetrics(row) {
   const payload = row.response?.payload;
-  const frames = Array.isArray(payload?.events) ? payload.events : [];
+  const arrayPayload = Array.isArray(payload);
+  const frames = Array.isArray(payload?.events) ? payload.events : arrayPayload ? payload : [];
   const start = frames.find(e => e?.type === 'message_start')?.message;
   const initial = start?.usage;
   const last = frames.findLast(e => e?.usage || e?.response?.usage || e?.usageMetadata);
-  const meta = payload?.usageMetadata || last?.usageMetadata;
-  const usage = payload?.usage || { ...initial, ...(last?.usage || last?.response?.usage) };
+  const meta = (!arrayPayload ? payload?.usageMetadata : null) || last?.usageMetadata;
+  const usage = (!arrayPayload ? payload?.usage : null) || { ...initial, ...(last?.usage || last?.response?.usage) };
   const elapsed = row.completed_at ? Date.parse(row.completed_at) - Date.parse(row.timestamp) : NaN;
   const metrics = {
     input: numeric(usage.input_tokens ?? usage.prompt_tokens ?? meta?.promptTokenCount),

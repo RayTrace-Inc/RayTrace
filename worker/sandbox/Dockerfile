@@ -5,6 +5,7 @@ ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION=0.73.0
 ARG AIDER_VERSION=0.86.2
+ARG OPENCODE_VERSION=2.5.0
 RUN test -n "$CLAUDE_CODE_VERSION" && test -n "$CODEX_VERSION" \
     || { echo "CLAUDE_CODE_VERSION and CODEX_VERSION are required" >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv python3-pip curl ripgrep \

@@ -381,3 +381,72 @@ test('contextItemText returns instructions, tools JSON, stripped tool outputs, m
   assert.equal(contextItemText({ payload: { instructions: 123, tools: 'bad' } }, 'instructions'), null);
   assert.equal(contextItemText({ payload: { instructions: 123, tools: 'bad' } }, 'tools'), null);
 });
+
+test('promptContext and contextItemText extract Chat Completions messages, assistant.tool_calls, and role:tool file reads', () => {
+  const entry = {
+    payload: {
+      model: 'openai/gpt-4o-mini',
+      tools: [{ type: 'function', function: { name: 'bash' } }],
+      messages: [
+        { role: 'user', content: 'Inspect README and summarize' },
+        { role: 'assistant', content: 'Reading file.', tool_calls: [{ id: 'call_chat_1', type: 'function', function: { name: 'bash', arguments: '{"command":"cat README.md"}' } }] },
+        { role: 'tool', tool_call_id: 'call_chat_1', content: 'Architecture overview for RayTrace proxy' },
+      ],
+    },
+  };
+  const ctx = promptContext(entry, 'Inspect README and summarize', 'The Architecture overview explains RayTrace.');
+  assert.equal(ctx.totals.items, 3);
+  assert.equal(ctx.files.length, 1);
+  assert.equal(ctx.files[0].path, 'README.md');
+  assert.equal(ctx.files[0].op, 'read');
+  assert.equal(ctx.files[0].call_id, 'call_chat_1');
+  assert.ok(ctx.files[0].used_later.includes('Architecture'));
+  assert.equal(contextItemText(entry, 2), 'Architecture overview for RayTrace proxy');
+});
+
+test('promptContext and contextItemText extract Anthropic /v1/messages system blocks, assistant tool_use, and user tool_result', () => {
+  const entry = {
+    payload: {
+      model: 'claude-sonnet-4-5',
+      system: [{ type: 'text', text: 'Follow repo style guide.' }],
+      tools: [{ name: 'Read' }],
+      messages: [
+        { role: 'user', content: 'Check config.json and answer' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'config.json' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: '{"timeout":5000}' }] },
+      ],
+    },
+  };
+  const ctx = promptContext(entry, 'Check config.json and answer', 'The timeout setting is 5000.');
+  assert.equal(ctx.prompt_index, 0);
+  assert.equal(ctx.internals[0].kind, 'System prompt');
+  assert.equal(ctx.internals[0].excerpt, 'Follow repo style guide.');
+  assert.equal(ctx.files.length, 1);
+  assert.equal(ctx.files[0].path, 'config.json');
+  assert.equal(ctx.files[0].call_id, 'toolu_1');
+  assert.ok(ctx.files[0].used_later.includes('timeout'));
+  assert.equal(contextItemText(entry, 'instructions'), 'Follow repo style guide.');
+  assert.equal(contextItemText(entry, 2), '{"timeout":5000}');
+});
+
+test('promptContext keeps Anthropic turn-1 tool_result out of earlierPrompts on turn 2 and marks its file before', () => {
+  const entry = {
+    payload: {
+      model: 'claude-sonnet-4-5',
+      messages: [
+        { role: 'user', content: 'Inspect config.json first' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_t1', name: 'Read', input: { file_path: 'config.json' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_t1', content: '{"timeout":5000}' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Timeout is 5000ms.' }] },
+        { role: 'user', content: 'Now explain why' },
+      ],
+    },
+  };
+  const ctx = promptContext(entry, 'Now explain why', 'The timeout prevents stalled requests.');
+  assert.equal(ctx.prompt_index, 4);
+  assert.equal(ctx.earlierPrompts.length, 1);
+  assert.equal(ctx.earlierPrompts[0].text, 'Inspect config.json first');
+  assert.equal(ctx.files.length, 1);
+  assert.equal(ctx.files[0].path, 'config.json');
+  assert.equal(ctx.files[0].when, 'before');
+});

@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { install, paths } from './paths.mjs';
-import { portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
+import { bridgePortOf, portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
 import { checkRunningPid, dashboardLink, healthy, portInUse, PROXY_API, proxyApi, runningPid, start, status, stop } from './proxy-process.mjs';
 import { HOOK_COMMAND, hookState, setHook } from './claude-code.mjs';
 import { ask, askSecret, confirm, interactive } from './prompt.mjs';
@@ -293,17 +293,26 @@ export async function doctor(flags = {}) {
     }
   }
 
-  const bridgePort = Number(process.env.RAYTRACE_BRIDGE_PORT || 8799);
+  let bridgePort;
   try {
-    const res = await fetch(`http://127.0.0.1:${bridgePort}/raytace/identity`, { signal: AbortSignal.timeout(1000) });
-    if (res.ok) {
-      const info = await res.json();
-      line(true, 'sandbox bridge', `listening on :${bridgePort} (${info.service} v${info.version})`);
-    } else {
-      line(false, 'sandbox bridge', `port ${bridgePort} returned HTTP ${res.status}`);
+    bridgePort = bridgePortOf(config, process.env, { allowZero: true });
+  } catch (err) {
+    line(false, 'sandbox bridge', err.message);
+  }
+  if (bridgePort === 0) {
+    line(null, 'sandbox bridge', 'ephemeral port (0); cannot probe');
+  } else if (bridgePort !== undefined) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${bridgePort}/raytace/identity`, { signal: AbortSignal.timeout(1000) });
+      if (res.ok) {
+        const info = await res.json();
+        line(true, 'sandbox bridge', `listening on :${bridgePort} (${info.service} v${info.version})`);
+      } else {
+        line(false, 'sandbox bridge', `port ${bridgePort} returned HTTP ${res.status}`);
+      }
+    } catch {
+      line(null, 'sandbox bridge', `not responding on :${bridgePort} (starts with proxy)`);
     }
-  } catch {
-    line(null, 'sandbox bridge', `not responding on :${bridgePort} (starts with proxy)`);
   }
 
   line(existsSync(paths.database) ? true : null, 'database', existsSync(paths.database) ? `${paths.database} (${(statSync(paths.database).size / 1e6).toFixed(1)} MB)` : 'not created yet; it is made on first start');

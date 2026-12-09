@@ -13,7 +13,7 @@ export const paths = {
   proxy: join(root, 'proxy', 'raytace-proxy.mjs'),
   codex: join(root, 'proxy', 'codex.mjs'),
   hook: join(root, 'proxy', 'claude-code-hook.mjs'),
-  dashboard: join(root, 'dist', 'dashboard'),
+  get dashboard() { return process.env.RAYTACE_DASHBOARD_DIR || join(root, 'dist', 'dashboard'); },
   get home() { return home(); },
   get config() { return join(home(), 'config.env'); },
   get logs() { return join(home(), 'logs'); },

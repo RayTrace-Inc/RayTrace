@@ -133,6 +133,20 @@ class PythonSdkTests(unittest.TestCase):
         self.assertEqual(updated['active_version'], 1)
         self.assertEqual(updated['setup_script'], 'pip install numpy')
 
+    def test_build_tar_gz_rejects_nul_and_traversal_while_keeping_valid_paths(self):
+        import io
+        import tarfile
+        from raytrace_sdk import build_tar_gz
+
+        for bad in ('x\x00y', '\x00leading', '///\x00', 'dir/sub\x00file.txt', 'a\\..\\b', 'a/../b', '', '///'):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, 'Invalid archive path'):
+                    build_tar_gz({bad: 'hi'})
+
+        valid = {'src/main.py': 'ok\n', 'notes..md': 'dots\n', 'dir/sub.py': b'bytes'}
+        with tarfile.open(fileobj=io.BytesIO(build_tar_gz(valid)), mode='r:gz') as archive:
+            self.assertEqual(sorted(archive.getnames()), ['dir/sub.py', 'notes..md', 'src/main.py'])
+
 
 if __name__ == '__main__':
     unittest.main()
