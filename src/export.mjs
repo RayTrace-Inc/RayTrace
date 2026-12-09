@@ -180,17 +180,21 @@ export function formatTraceMarkdown(trace) {
           return `${label}: ${escapeHtml(sign.excerpt).replace(/[\\`*_\[\]]/g, '\\$&')}`;
         }).join('; ')}`);
       }
-      if (rawObj?.call_id) {
-        lines.push(`- **Call ID:** ${inlineCode(rawObj.call_id)}`);
+      const callId = rawObj?.call_id ?? rawObj?.tool_use_id ?? rawObj?.tool_call_id ?? rawObj?.id;
+      if (callId) {
+        lines.push(`- **Call ID:** ${inlineCode(callId)}`);
       }
-      if (rawObj?.output !== undefined) {
+      const isResult = ev.title?.startsWith('Tool result') || rawObj?.type === 'tool_result' || rawObj?.role === 'tool' || rawObj?.output !== undefined;
+      const resultBody = isResult ? (rawObj?.output ?? rawObj?.content) : undefined;
+      const argBody = rawObj?.arguments ?? rawObj?.input ?? rawObj?.function?.arguments;
+      if (resultBody !== undefined) {
         lines.push('');
         lines.push('**Output:**');
-        lines.push(safeCodeBlock(rawObj.output));
-      } else if (rawObj?.arguments || rawObj?.input) {
+        lines.push(safeCodeBlock(resultBody));
+      } else if (argBody !== undefined) {
         lines.push('');
         lines.push('**Arguments:**');
-        lines.push(safeCodeBlock(rawObj.arguments || rawObj.input, 'json'));
+        lines.push(safeCodeBlock(argBody, 'json'));
       }
       lines.push('');
     }

@@ -132,6 +132,29 @@ function inTimeWindow(candidate, exec, { windowMs, margin }) {
   return exec.timestamp >= candidate.window_start - margin && exec.timestamp <= end + margin;
 }
 
+function lengthCloseness(executedCommand, candidateArgs) {
+  const command = stripCommandWrapper(executedCommand);
+  const candidateText = flattenText(candidateArgs);
+  const proposed = proposedCommandText(candidateArgs) || candidateText;
+  const maxLen = Math.max(command.length, proposed.length);
+  return maxLen > 0 ? 1 - Math.abs(command.length - proposed.length) / maxLen : 0;
+}
+
+function candidateDistance(candidate, execTimestamp) {
+  const anchor = Number.isFinite(candidate.timestamp)
+    ? candidate.timestamp
+    : (Number.isFinite(candidate.window_start) ? candidate.window_start : NaN);
+  return Number.isFinite(anchor) && Number.isFinite(execTimestamp) ? Math.abs(anchor - execTimestamp) : 0;
+}
+
+function formatMatch(candidate, score) {
+  if (!Number.isFinite(candidate.window_start)) return { call_id: candidate.call_id, score, basis: 'text' };
+  // The bounds that justified the match travel with it, so the row can
+  // later show why this process was tied to this call.
+  return { call_id: candidate.call_id, score, basis: 'window',
+    window_start: candidate.window_start, window_end: Number.isFinite(candidate.window_end) ? candidate.window_end : null };
+}
+
 /**
  * @param {{command: string, timestamp: number}} execEvent - parsed CommandExecution
  * @param {Array<{call_id: string, timestamp: number, args: unknown}>} candidates
@@ -139,7 +162,7 @@ function inTimeWindow(candidate, exec, { windowMs, margin }) {
  *     call_ids matched earlier in this same batch (caller's responsibility —
  *     see matchBatch below, which handles that for a whole batch at once).
  * @param {{windowMs?: number}} [options]
- * @returns {{call_id: string, score: number, basis: 'id'|'text'|'order'} | null}
+ * @returns {{call_id: string, score: number, basis: 'id'|'text'|'window'} | null}
  */
 export function matchExecutionToCall(execEvent, candidates, { windowMs = DEFAULT_WINDOW_MS } = {}) {
   const margin = Number.isFinite(execEvent.margin) ? execEvent.margin : DEFAULT_MARGIN_MS;
@@ -152,7 +175,7 @@ export function matchExecutionToCall(execEvent, candidates, { windowMs = DEFAULT
   // command shouldn't lose an otherwise-certain match just because it fell
   // outside the window sized for disambiguating *fuzzy* text matches).
   // Check the full candidate pool, unfiltered by the time window, first.
-  const exact = candidates.find((c) => c.call_id === execEvent.id);
+  const exact = execEvent.id !== undefined ? candidates.find((c) => c.call_id === execEvent.id) : null;
   if (exact) return { call_id: exact.call_id, score: 1, basis: 'id' };
 
   // No exact id available (older Codex exec-<uuid> path) — fall back to
@@ -164,57 +187,210 @@ export function matchExecutionToCall(execEvent, candidates, { windowMs = DEFAULT
   const inWindow = candidates.filter((c) => inTimeWindow(c, execEvent, { windowMs, margin }));
   if (!inWindow.length) return null;
 
-  // Ties: the causal window that opened most recently, then the closest
-  // timestamp. With causal windows a tie means two pending look-alike calls
-  // whose windows both cover this run; the newer one is the one the agent
-  // was acting on when it ran.
-  // Candidates without one keep closest-timestamp alone.
+  // Ties: exact command length closeness first (so a shorter command does not
+  // prefer a longer prefix-superset candidate), then the causal window that
+  // opened most recently, then closest timestamp.
   const newerWindow = (x, y) => Number.isFinite(x.window_start) && Number.isFinite(y.window_start) ? y.window_start - x.window_start : 0;
   const scored = inWindow
-    .map((c) => ({ c, score: similarity(execEvent.command, c.args) }))
+    .map((c) => ({ c, score: similarity(execEvent.command, c.args), closeness: lengthCloseness(execEvent.command, c.args), dist: candidateDistance(c, execEvent.timestamp) }))
     .filter((entry) => entry.score >= MATCH_THRESHOLD)
     .sort((x, y) => y.score - x.score
+      || y.closeness - x.closeness
       || newerWindow(x.c, y.c)
-      || Math.abs(x.c.timestamp - execEvent.timestamp) - Math.abs(y.c.timestamp - execEvent.timestamp));
+      || x.dist - y.dist);
 
-  if (scored.length) {
-    const best = scored[0];
-    if (!Number.isFinite(best.c.window_start)) return { call_id: best.c.call_id, score: best.score, basis: 'text' };
-    // The bounds that justified the match travel with it, so the row can
-    // later show why this process was tied to this call.
-    return { call_id: best.c.call_id, score: best.score, basis: 'window',
-      window_start: best.c.window_start, window_end: Number.isFinite(best.c.window_end) ? best.c.window_end : null };
-  }
+  if (scored.length) return formatMatch(scored[0].c, scored[0].score);
 
   // No candidate's argument text matches well enough — this is deliberately
   // conservative. We do NOT fall back to "closest timestamp, any content" for
   // a single execution in isolation; that risks confidently mislabeling an
-  // unrelated call. Pure order-based fallback is only safe *within* a batch
-  // of genuinely tied (near-identical) candidates — see matchBatch.
+  // unrelated call.
   return null;
 }
 
+/** Maximum-weight 1-to-1 bipartite assignment (Hungarian shortest augmenting
+ * paths). Accepts an L x R matrix of non-negative weights (0 = unmatched). */
+function maxWeightAssignment(matrix) {
+  const rows = matrix.length;
+  const cols = rows ? matrix[0].length : 0;
+  const transposed = rows > cols;
+  const n = transposed ? cols : rows;
+  const m = transposed ? rows : cols;
+  if (!n || !m) return [];
+
+  let maxW = 0n;
+  const w = Array.from({ length: n + 1 }, (_, i) => {
+    if (i === 0) return null;
+    const row = new Array(m + 1);
+    for (let j = 1; j <= m; j++) {
+      const val = transposed ? matrix[j - 1][i - 1] : matrix[i - 1][j - 1];
+      row[j] = val;
+      if (val > maxW) maxW = val;
+    }
+    return row;
+  });
+  if (maxW === 0n) return [];
+
+  const INF = (maxW + 1n) * BigInt(n + 1);
+  const u = new Array(n + 1).fill(0n);
+  const v = new Array(m + 1).fill(0n);
+  const p = new Array(m + 1).fill(0);
+  const way = new Array(m + 1).fill(0);
+
+  for (let i = 1; i <= n; i++) {
+    p[0] = i;
+    let j0 = 0;
+    const minv = new Array(m + 1).fill(INF);
+    const used = new Uint8Array(m + 1);
+    do {
+      used[j0] = 1;
+      const i0 = p[j0];
+      let delta = INF;
+      let j1 = 0;
+      for (let j = 1; j <= m; j++) {
+        if (used[j]) continue;
+        const cur = (maxW - w[i0][j]) - u[i0] - v[j];
+        if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+        if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+      }
+      for (let j = 0; j <= m; j++) {
+        if (used[j]) { u[p[j]] += delta; v[j] -= delta; }
+        else minv[j] -= delta;
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+    do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0 !== 0);
+  }
+
+  const pairs = [];
+  for (let j = 1; j <= m; j++) {
+    if (p[j] > 0 && w[p[j]][j] > 0n) pairs.push(transposed ? [j - 1, p[j] - 1] : [p[j] - 1, j - 1]);
+  }
+  return pairs;
+}
+
 /**
- * Correlates a whole batch of parsed executions (chronological) against a
- * shared candidate pool, so identical/duplicate commands in the same window
- * pair up in the order they occurred rather than all claiming the same
- * "best" candidate. Each candidate is consumed at most once.
+ * Correlates a whole batch of parsed executions against a shared candidate
+ * pool. Exact call_id matches lock first so fuzzy text matches never steal an
+ * exact-ID candidate; remaining overlapping executions and candidates are
+ * assigned globally per connected component so prefix-similar parallel
+ * commands pair accurately. Each candidate is consumed at most once.
  *
- * @param {Array<{id: string, command: string, timestamp: number}>} execEvents - chronological
+ * @param {Array<{id: string, command: string, timestamp: number}>} execEvents
  * @param {Array<{call_id: string, timestamp: number, args: unknown}>} candidates
+ * @param {{windowMs?: number}} [options]
  * @returns {Map<string, {call_id: string, score: number, basis: string}>} exec id -> match
  */
 export function matchBatch(execEvents, candidates, options = {}) {
-  const remaining = [...candidates];
+  const windowMs = options.windowMs ?? DEFAULT_WINDOW_MS;
   const results = new Map();
   const sortedExecs = [...execEvents].sort((a, b) => a.timestamp - b.timestamp);
 
+  // Pass 1: Lock exact call_id matches first across the full candidate pool.
+  const remaining = [...candidates];
+  const unmatchedExecs = [];
   for (const exec of sortedExecs) {
-    const match = matchExecutionToCall(exec, remaining, options);
-    if (!match) continue;
-    results.set(exec.id, match);
-    const claimedIndex = remaining.findIndex((c) => c.call_id === match.call_id);
-    if (claimedIndex !== -1) remaining.splice(claimedIndex, 1);
+    const exactIdx = exec.id !== undefined ? remaining.findIndex((c) => c.call_id === exec.id) : -1;
+    if (exactIdx !== -1) {
+      results.set(exec.id, { call_id: remaining[exactIdx].call_id, score: 1, basis: 'id' });
+      remaining.splice(exactIdx, 1);
+    } else {
+      unmatchedExecs.push(exec);
+    }
+  }
+  if (!unmatchedExecs.length || !remaining.length) return results;
+
+  // Pass 2: Collect valid (exec, candidate) edges above MATCH_THRESHOLD.
+  const execAdj = unmatchedExecs.map(() => []);
+  const candAdj = remaining.map(() => []);
+  for (let ei = 0; ei < unmatchedExecs.length; ei++) {
+    const exec = unmatchedExecs[ei];
+    const margin = Number.isFinite(exec.margin) ? exec.margin : DEFAULT_MARGIN_MS;
+    for (let cj = 0; cj < remaining.length; cj++) {
+      const c = remaining[cj];
+      if (!inTimeWindow(c, exec, { windowMs, margin })) continue;
+      const score = similarity(exec.command, c.args);
+      if (score < MATCH_THRESHOLD) continue;
+      const edge = { ei, cj, score, closeness: lengthCloseness(exec.command, c.args), dist: candidateDistance(c, exec.timestamp) };
+      execAdj[ei].push(edge);
+      candAdj[cj].push(edge);
+    }
+  }
+
+  // Pass 3: Solve each connected component globally by maximum total weight
+  // (score > length closeness > causal recency > timestamp proximity > order).
+  const seenE = new Uint8Array(unmatchedExecs.length);
+  const seenC = new Uint8Array(remaining.length);
+  for (let start = 0; start < unmatchedExecs.length; start++) {
+    if (seenE[start] || !execAdj[start].length) continue;
+    const compE = [];
+    const compC = [];
+    const queue = [start];
+    seenE[start] = 1;
+    for (let head = 0; head < queue.length; head++) {
+      const ei = queue[head];
+      compE.push(ei);
+      for (const edge of execAdj[ei]) {
+        if (seenC[edge.cj]) continue;
+        seenC[edge.cj] = 1;
+        compC.push(edge.cj);
+        for (const rev of candAdj[edge.cj]) {
+          if (!seenE[rev.ei]) { seenE[rev.ei] = 1; queue.push(rev.ei); }
+        }
+      }
+    }
+    compE.sort((a, b) => a - b);
+    compC.sort((a, b) => a - b);
+
+    const L = compE.length;
+    const R = compC.length;
+    if (L === 1) {
+      const match = matchExecutionToCall(unmatchedExecs[compE[0]], compC.map((cj) => remaining[cj]), options);
+      if (match) results.set(unmatchedExecs[compE[0]].id, match);
+      continue;
+    }
+
+    const localC = new Map(compC.map((cj, idx) => [cj, idx]));
+    const allCausal = compC.every((cj) => Number.isFinite(remaining[cj].window_start));
+    const windowRank = new Int32Array(R);
+    if (allCausal) {
+      const starts = [...new Set(compC.map((cj) => remaining[cj].window_start))].sort((a, b) => a - b);
+      const rankOf = new Map(starts.map((val, idx) => [val, idx + 1]));
+      for (let lj = 0; lj < R; lj++) windowRank[lj] = rankOf.get(remaining[compC[lj]].window_start);
+    }
+
+    let maxDist = 0;
+    const edges = [];
+    for (let li = 0; li < L; li++) {
+      for (const edge of execAdj[compE[li]]) {
+        const lj = localC.get(edge.cj);
+        if (lj === undefined) continue;
+        if (edge.dist > maxDist) maxDist = edge.dist;
+        edges.push({ li, lj, edge });
+      }
+    }
+    const K = BigInt(Math.max(L, R));
+    const scale4 = K * K * K + 1n;
+    const scale3 = (K * (BigInt(Math.ceil(maxDist * 1000)) + 1n) + 1n) * scale4;
+    const scale2 = (K * BigInt(R) + 1n) * scale3;
+    const scale1 = (K * 1_000_000n + 1n) * scale2;
+
+    const matrix = Array.from({ length: L }, () => new Array(R).fill(0n));
+    const grid = Array.from({ length: L }, () => new Array(R));
+    for (const { li, lj, edge } of edges) {
+      const w5 = BigInt((L - li) * (R - lj));
+      const w4 = BigInt(Math.round((maxDist - edge.dist) * 1000));
+      const w3 = BigInt(windowRank[lj]);
+      const w2 = BigInt(Math.round(edge.closeness * 1_000_000));
+      const w1 = BigInt(Math.round(edge.score * 1_000_000_000));
+      matrix[li][lj] = w1 * scale1 + w2 * scale2 + w3 * scale3 + w4 * scale4 + w5;
+      grid[li][lj] = edge;
+    }
+
+    for (const [li, lj] of maxWeightAssignment(matrix)) {
+      const edge = grid[li][lj];
+      if (edge) results.set(unmatchedExecs[compE[li]].id, formatMatch(remaining[compC[lj]], edge.score));
+    }
   }
   return results;
 }

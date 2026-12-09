@@ -410,7 +410,7 @@ function expandHomeTokens(value, homeDir) {
   let out = String(value ?? '');
   out = out.replace(/\$\{HOME\}|\$HOME/g, home);
   if (out === '~') out = home;
-  else if (out.startsWith('~/') || out.startsWith('~\\')) out = join(home, out.slice(2));
+  else if (out.startsWith('~/') || out.startsWith('~\\')) out = (home.startsWith('/') ? posix.join : join)(home, out.slice(2));
   return out;
 }
 
@@ -487,6 +487,15 @@ export function canonicalizePath(candidatePath, {
   const expanded = expandHomeTokens(candidatePath, home);
   if (!expanded) return '';
   const base = cwd || workspaceRoot || process.cwd();
+  // Guest (POSIX) paths on a Windows host are canonicalized lexically:
+  // host resolve() would prefix the current drive (`E:\workspace\b`).
+  // Host paths (drive-letter or backslash forms) keep the host
+  // resolution below, including symlink following via resolveDangling.
+  // shortcut: guest symlinks are not followed on win32 (no guest fs on
+  // the host to follow them in); upgrade if guest fs is ever mounted.
+  const posixStyle = expanded.startsWith('/')
+    || (!isAbsoluteLike(expanded) && typeof base === 'string' && base.startsWith('/'));
+  if (posixStyle && process.platform === 'win32') return posix.resolve(base, expanded);
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
   const virtual = (virtualRoots ?? []).some((root) => {
     if (!root) return false;

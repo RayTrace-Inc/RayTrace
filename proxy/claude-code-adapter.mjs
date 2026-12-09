@@ -303,7 +303,16 @@ export function forkTranscript(text, { spanId, results = {} }) {
   }).filter((line) => line.trim());
   const priorCalls = parsed.slice(0, cut).filter((line) => line?.type === 'assistant' && !line.isSidechain)
     .flatMap((line) => (line.message?.content ?? []).filter((block) => block?.type === 'tool_use').map((block) => block.id));
+  // Tool results and injected messages are transcript user entries too, but
+  // they do not represent submissions of a new workspace prompt.
+  const prompts = parsed.flatMap((line, index) => line?.type === 'user' && !line.isSidechain
+    && userItems(line).some((item) => item.role === 'user')
+    ? [{ index, time: Date.parse(line.timestamp) }] : []);
+  const promptIndex = prompts.findLastIndex((prompt) => prompt.index < cut);
+  const promptTimes = prompts.map((prompt) => prompt.time);
+  const firstAnswer = promptIndex < 0 ? null : parsed.slice(prompts[promptIndex].index + 1, cut + 1)
+    .find((line) => line?.type === 'assistant' && !line.isSidechain && line.message);
   return { text: `${kept.join('\n')}\n`, session, model: parsed[cut].message.model ?? null,
     startedAt: parsed.slice(0, cut).reverse().find((line) => line?.timestamp && ['user', 'assistant'].includes(line.type))?.timestamp ?? null,
-    priorCalls, edited: [...edited], missing: Object.keys(results).filter((id) => !edited.has(id)) };
+    priorCalls, promptTimes, promptIndex, promptAnsweredAt: Date.parse(firstAnswer?.timestamp), edited: [...edited], missing: Object.keys(results).filter((id) => !edited.has(id)) };
 }

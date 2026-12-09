@@ -180,3 +180,64 @@ test('matchBatch over overlapping open windows does not let short tail children 
   const results = matchBatch(execs, candidates);
   assert.equal(results.size, 0, `expected no loose matches, got ${JSON.stringify([...results.entries()])}`);
 });
+
+test('matchBatch attributes overlapping prefix-similar parallel commands without greedy stealing', () => {
+  const candidates = [
+    { call_id: 'c1', timestamp: 1_000, window_start: 1_000, window_end: 5_000,
+      args: { command: 'npm test -- --grep auth' } },
+    { call_id: 'c2', timestamp: 1_005, window_start: 1_005, window_end: 5_000,
+      args: { command: 'npm test -- --grep auth-token-refresh-integration' } },
+  ];
+  const execs = [
+    { id: 'e1', command: 'npm test -- --grep auth', timestamp: 1_100, margin: 250 },
+    { id: 'e2', command: 'npm test -- --grep auth-token-refresh-integration', timestamp: 1_120, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.get('e1')?.call_id, 'c1');
+  assert.equal(results.get('e2')?.call_id, 'c2');
+  assert.equal(matchExecutionToCall(execs[0], candidates)?.call_id, 'c1');
+});
+
+test('matchBatch finds globally optimal assignment when greedy would leave an execution unattributed', () => {
+  const candidates = [
+    { call_id: 'c1', timestamp: 1_000, window_start: 1_000, window_end: 5_000,
+      args: { command: 'node scripts/deploy-service-alpha.mjs --region=us-east' } },
+    { call_id: 'c2', timestamp: 1_005, window_start: 1_005, window_end: 5_000,
+      args: { command: 'node scripts/deploy-service-alpha.mjs --region=eu-west --dry-run' } },
+  ];
+  const execs = [
+    { id: 'e1', command: 'node scripts/deploy-service-alpha.mjs --region=eu', timestamp: 1_100, margin: 250 },
+    { id: 'e2', command: 'node scripts/deploy-service-alpha.mjs --region=eu-west --dry-run --verbose', timestamp: 1_110, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.get('e1')?.call_id, 'c1');
+  assert.equal(results.get('e2')?.call_id, 'c2');
+});
+
+test('matchBatch locks exact call_id matches before fuzzy text matching', () => {
+  const candidates = [
+    { call_id: 'call_exact', timestamp: 1_000, window_start: 1_000, window_end: 5_000, args: { command: 'npm test -- --run' } },
+  ];
+  const execs = [
+    { id: 'exec_early_fuzzy', command: 'npm test -- --run', timestamp: 1_050, margin: 250 },
+    { id: 'call_exact', command: 'npm test -- --run', timestamp: 1_200, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.size, 1);
+  assert.equal(results.get('call_exact')?.call_id, 'call_exact');
+  assert.equal(results.get('call_exact')?.basis, 'id');
+});
+
+test('matchBatch handles causal candidates without timestamp and pairs duplicate overlapping causal calls chronologically', () => {
+  const candidates = [
+    { call_id: 'c_first', window_start: 1_000, window_end: 5_000, args: { command: 'pytest -q tests/auth.py' } },
+    { call_id: 'c_second', window_start: 2_000, window_end: 6_000, args: { command: 'pytest -q tests/auth.py' } },
+  ];
+  const execs = [
+    { id: 'e_first', command: 'pytest -q tests/auth.py', timestamp: 1_200, margin: 250 },
+    { id: 'e_second', command: 'pytest -q tests/auth.py', timestamp: 2_200, margin: 250 },
+  ];
+  const results = matchBatch(execs, candidates);
+  assert.equal(results.get('e_first')?.call_id, 'c_first');
+  assert.equal(results.get('e_second')?.call_id, 'c_second');
+});

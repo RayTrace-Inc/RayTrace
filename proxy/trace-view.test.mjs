@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readTraces } from './trace-view.mjs';
+import { readTraces, splitExchange } from './trace-view.mjs';
 
 test('file edit claims compare only to earlier observed snapshots', async () => {
  const request={payload:{model:'test',input:[]}};
@@ -213,4 +213,11 @@ test('readTraces normalizes input, output, and durationMs when stored metrics on
   assert.equal(trace.requests[0].input, 180);
   assert.equal(trace.requests[0].output, 45);
   assert.equal(trace.requests[0].durationMs, 2500);
+});
+
+test('an exchange the client cancelled reads as cancelled, not complete', () => {
+  const row = { span_id: 'cut', timestamp: '2026-12-08T10:00:00.000Z', completed_at: '2026-12-08T10:00:01.000Z',
+    request: { bytes: 10, payload: { input: [{ role: 'user', content: 'Hello' }] } }, response: { status: 200, bytes: 4, payload: { stream: true, events: [] } } };
+  assert.equal(splitExchange(row).at(-1).title, 'Exchange complete · 200');
+  assert.equal(splitExchange({ ...row, cancelled: true }).at(-1).title, 'Exchange cancelled · 200');
 });

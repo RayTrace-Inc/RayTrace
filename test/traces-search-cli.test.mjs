@@ -15,7 +15,7 @@ const CONTAINER = 'c'.repeat(64);
 const SECRET = 'sk-proj-1234567890abcdef1234567890abcdef';
 
 const runCli = (home, args) => {
-  const res = spawnSync(process.execPath, [CLI, ...args], {
+  const res = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', CLI, ...args], {
     encoding: 'utf8',
     timeout: 10_000,
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
@@ -168,5 +168,43 @@ test('search rejects impossible calendar dates rather than silently shifting the
     const result = runCli(home, ['search', '--from', date, '--json']);
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotThrow(() => JSON.parse(result.stdout));
+  }
+});
+
+test('raytrace search returns failure for fatal query errors in text and JSON', (t) => {
+  const home = makeFixture(t);
+  const query = '| stats count by typo';
+
+  const text = runCli(home, ['search', query]);
+  assert.equal(text.status, 1);
+  assert.equal(text.stdout, '');
+  assert.match(text.stderr, /^raytrace search: Cannot group by typo\s*$/);
+
+  const json = runCli(home, ['search', query, '--json']);
+  assert.deepEqual(JSON.parse(json.stdout), {
+    query, errors: [], mode: 'stats', rows: [], error: 'Cannot group by typo',
+  });
+  assert.equal(json.stderr, '');
+  assert.equal(json.status, 1);
+});
+
+test('raytrace search keeps nonfatal warnings and empty results successful', (t) => {
+  const home = makeFixture(t);
+  const emptyQuery = 'tool:missing-preview-tool';
+  const warningQuery = 'unknownfield:nomatch';
+  for (const query of [emptyQuery, warningQuery]) {
+    const text = runCli(home, ['search', query]);
+    assert.equal(text.status, 0);
+    assert.match(text.stdout, /No matching events/);
+    assert.equal(text.stderr.trim(), query === warningQuery ? 'Warning: Unknown field: unknownfield' : '');
+
+    const json = runCli(home, ['search', query, '--json']);
+    assert.equal(json.status, 0);
+    assert.equal(json.stderr, '');
+    const result = JSON.parse(json.stdout);
+    assert.equal(result.total, 0);
+    assert.deepEqual(result.hits, []);
+    assert.deepEqual(result.errors, query === warningQuery ? ['Unknown field: unknownfield'] : []);
+    assert.equal(result.error, undefined);
   }
 });

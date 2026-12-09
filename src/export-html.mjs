@@ -92,9 +92,13 @@ function timelineSection(trace) {
     const raw = parseRaw(ev.raw);
     let body = '';
     if (raw && typeof raw === 'object') {
-      if (raw.output !== undefined) body = `<h4>Result</h4>${block(raw.output)}`;
-      else if (raw.arguments !== undefined || raw.input !== undefined) body = `<h4>Arguments</h4>${block(raw.arguments ?? raw.input)}`;
-      if (raw.call_id) body = `<p class="muted">Call ID <code>${escapeHtml(raw.call_id)}</code></p>${body}`;
+      const isResult = ev.title?.startsWith('Tool result') || raw.type === 'tool_result' || raw.role === 'tool' || raw.output !== undefined;
+      const resultBody = isResult ? (raw.output ?? raw.content) : undefined;
+      const argBody = raw.arguments ?? raw.input ?? raw.function?.arguments;
+      const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
+      if (resultBody !== undefined) body = `<h4>Result</h4>${block(resultBody)}`;
+      else if (argBody !== undefined) body = `<h4>Arguments</h4>${block(argBody)}`;
+      if (callId) body = `<p class="muted">Call ID <code>${escapeHtml(callId)}</code></p>${body}`;
     }
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
     const injection = Array.isArray(ev.injection) && ev.injection.length
