@@ -218,3 +218,68 @@ test('a cut-off Messages stream is recorded, and a store holding one still reads
     assert.deepEqual(traces[0].callVerifications.map((call) => call.call_id), ['toolu_cut']);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('normalizeOpenCodeExchange preserves system instructions, cache/cost metrics, and incomplete/error stop statuses', () => {
+  const anth = normalizeOpenCodeExchange({
+    span_id: 'oc_max_1',
+    provider: 'anthropic',
+    route: '/v1/messages',
+    timestamp: '2026-12-09T10:00:00.000Z',
+    completed_at: '2026-12-09T10:00:02.000Z',
+    request: {
+      payload: {
+        model: 'claude-sonnet-4-5',
+        system: [{ type: 'text', text: 'Always verify tests first.' }],
+        messages: [{ role: 'user', content: 'Inspect logs' }],
+      },
+    },
+    response: {
+      status: 200,
+      payload: {
+        id: 'msg_trunc',
+        type: 'message',
+        role: 'assistant',
+        stop_reason: 'max_tokens',
+        content: [{ type: 'text', text: 'Partial output...' }],
+        usage: { input_tokens: 120, cache_read_input_tokens: 48000, output_tokens: 50 },
+      },
+    },
+  });
+  assert.equal(anth.request.payload.instructions, 'Always verify tests first.');
+  assert.equal(anth.response.payload.status, 'incomplete');
+  assert.equal(anth.response.payload.stop_reason, 'max_tokens');
+  assert.equal(anth.metrics.input, 48120);
+  assert.equal(anth.metrics.cacheRead, 48000);
+  assert.ok(anth.metrics.cost > 0);
+
+  const errStream = normalizeOpenCodeExchange({
+    span_id: 'oc_err_stream',
+    provider: 'anthropic',
+    route: '/v1/messages',
+    request: { payload: { model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: 'hi' }] } },
+    response: {
+      status: 200,
+      payload: {
+        events: [
+          { type: 'message_start', message: { model: 'claude-sonnet-4-5', usage: { input_tokens: 10 } } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Half...' } },
+          { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+        ],
+      },
+    },
+  });
+  assert.equal(errStream.response.payload.status, 'failed');
+
+  const chatLen = normalizeOpenCodeExchange({
+    span_id: 'oc_chat_len',
+    provider: 'openai',
+    route: '/v1/chat/completions',
+    request: { payload: { model: 'gpt-4o', messages: [{ role: 'user', content: 'hi' }] } },
+    response: {
+      status: 200,
+      payload: { choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: 'Cut...' } }] },
+    },
+  });
+  assert.equal(chatLen.response.payload.status, 'incomplete');
+});

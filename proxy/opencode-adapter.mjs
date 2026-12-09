@@ -6,6 +6,7 @@
 // file-policy.mjs classify those -- while the original payloads stay for the
 // trace reader and the export.
 import { normalizeChatCompletion } from './chat-completions.mjs';
+import { requestMetrics } from './request-metrics.mjs';
 
 const isAnthropicExchange = (row) => Boolean(row && (row.provider === 'anthropic'
   || (typeof row.route === 'string' && /\/v1\/messages/.test(row.route))
@@ -17,6 +18,31 @@ const isChatExchange = (row) => Boolean(row && (Array.isArray(row.response?.payl
 
 const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((part) => part?.type === 'text' || typeof part?.text === 'string').map((part) => part.text ?? '').join('') : '');
+
+const systemTextOf = (system) => {
+  if (typeof system === 'string') return system;
+  if (Array.isArray(system)) return system.map((part) => (typeof part === 'string' ? part : part?.text ?? '')).filter(Boolean).join('\n') || null;
+  return null;
+};
+
+function anthropicStatus(stopReason, hasStreamError, output) {
+  if (hasStreamError || stopReason === 'refusal') return 'failed';
+  if (stopReason === 'max_tokens' || stopReason === 'pause_turn') return 'incomplete';
+  if (stopReason === 'end_turn' || stopReason === 'tool_use' || stopReason === 'stop_sequence') return 'completed';
+  return output.length ? 'completed' : undefined;
+}
+
+function chatStatus(payload, output) {
+  const events = Array.isArray(payload?.events) ? payload.events : [];
+  if (events.some((ev) => ev?.type === 'error' || ev?.error)) return 'failed';
+  const direct = Array.isArray(payload?.choices) ? payload.choices.find((c) => c?.finish_reason)?.finish_reason : null;
+  const streamed = events.findLast((ev) => ev?.choices?.some((c) => c?.finish_reason))?.choices?.findLast((c) => c?.finish_reason)?.finish_reason;
+  const reason = direct ?? streamed ?? null;
+  if (reason === 'length') return 'incomplete';
+  if (reason === 'content_filter') return 'failed';
+  if (reason === 'stop' || reason === 'tool_calls' || reason === 'function_call') return 'completed';
+  return output.length ? 'completed' : undefined;
+}
 
 /** A streamed call's arguments as JSON text. A stream cut short (max_tokens,
  * an error event) leaves its input JSON unfinished: that text is kept as it
@@ -35,7 +61,7 @@ function normalizeMessages(row) {
   const request = row.request?.payload ?? {}, response = row.response?.payload ?? {};
   const frames = Array.isArray(response.events) ? response.events : [response];
   const tools = new Map(), callOrder = [];
-  let text = '', started = null, usage = { ...response.usage };
+  let text = '', started = null, usage = { ...response.usage }, stopReason = response.stop_reason ?? null, hasStreamError = false;
   const takeBlock = (block) => {
     if (block?.type === 'text') text += block.text ?? '';
     if (block?.type !== 'tool_use') return;
@@ -43,9 +69,16 @@ function normalizeMessages(row) {
     tools.set(block.id, { id: block.id, name: block.name, input: block.input, partial: '' });
   };
   for (const frame of frames) {
-    if (frame?.type === 'message_start') started = frame.message, usage = { ...usage, ...frame.message?.usage };
-    else if (frame?.type === 'message_delta') usage = { ...usage, ...frame.usage };
-    else if (frame?.type === 'content_block_start') {
+    if (frame?.type === 'message_start') {
+      started = frame.message;
+      usage = { ...usage, ...frame.message?.usage };
+      if (!stopReason && frame.message?.stop_reason) stopReason = frame.message.stop_reason;
+    } else if (frame?.type === 'message_delta') {
+      usage = { ...usage, ...frame.usage };
+      if (frame.delta?.stop_reason) stopReason = frame.delta.stop_reason;
+    } else if (frame?.type === 'error') {
+      hasStreamError = true;
+    } else if (frame?.type === 'content_block_start') {
       takeBlock(frame.content_block);
       const call = frame.content_block?.type === 'tool_use' ? tools.get(frame.content_block.id) : null;
       if (call && frame.index !== undefined) call.index = frame.index;
@@ -62,13 +95,18 @@ function normalizeMessages(row) {
     const call = tools.get(id);
     output.push({ type: 'function_call', call_id: id, name: call.name, arguments: toolArguments(call), status: 'completed' });
   }
-  const metrics = (usage.input_tokens ?? usage.output_tokens) === undefined ? null
+  const model = request.model ?? started?.model ?? response.model;
+  const computed = !row.metrics ? requestMetrics({ ...row, provider: row.provider || 'anthropic', response: { ...row.response, payload: { ...response, model, usage } } }) : null;
+  const metrics = row.metrics ? null
+    : (computed && (computed.cost !== null || computed.cacheRead || computed.cacheWrite)) ? computed
+    : (usage.input_tokens ?? usage.output_tokens) === undefined ? null
     : { input: usage.input_tokens ?? null, output: usage.output_tokens ?? null, cost: null };
+  const instructions = request.instructions ?? systemTextOf(request.system);
   return {
     ...row,
     ...(metrics && !row.metrics ? { metrics } : {}),
-    request: { ...row.request, payload: { ...request, model: request.model ?? started?.model, input: Array.isArray(request.messages) ? request.messages : [] } },
-    response: { ...row.response, payload: { ...response, status: response.status ?? (output.length ? 'completed' : undefined), output } },
+    request: { ...row.request, payload: { ...request, model: request.model ?? started?.model, ...(instructions ? { instructions } : {}), input: Array.isArray(request.messages) ? request.messages : [] } },
+    response: { ...row.response, payload: { ...response, ...(stopReason ? { stop_reason: stopReason } : {}), status: response.status ?? anthropicStatus(stopReason, hasStreamError, output), output } },
   };
 }
 
@@ -82,7 +120,7 @@ export function normalizeOpenCodeExchange(row) {
     if (!Array.isArray(request.messages) && !Array.isArray(request.input)) return row;
     const output = (normalized?.output ?? []).map((item) => (item.type === 'function_call' ? { ...item, status: 'completed' } : item));
     return { ...row, request: { ...row.request, payload: { ...request, input: request.input ?? request.messages } },
-      response: { ...row.response, payload: { ...normalized, status: normalized?.status ?? (output.length ? 'completed' : undefined), output } } };
+      response: { ...row.response, payload: { ...normalized, status: normalized?.status ?? chatStatus(row.response?.payload, output), output } } };
   }
   if (isAnthropicExchange(row) && (Array.isArray(row.request?.payload?.messages) || Array.isArray(row.response?.payload?.content))) return normalizeMessages(row);
   return row;
