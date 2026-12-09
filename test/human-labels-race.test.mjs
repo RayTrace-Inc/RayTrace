@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { applyFetchedLabelState } from '../dashboard/app/human-labels-state.ts';
+
+test('applyFetchedLabelState keeps in-progress draft and saved mutations intact when late GET resolves', () => {
+  const userDraft = { correct: false, firstBadStep: null, reason: 'ran wrong suite' };
+  const resolved = applyFetchedLabelState(
+    { label: null, draft: userDraft, edited: true, mutated: false },
+    null,
+  );
+  assert.equal(resolved.label, null);
+  assert.deepEqual(resolved.draft, userDraft);
+
+  const savedLabel = { correct: true, firstBadStep: null, reason: 'ok' };
+  const afterSave = applyFetchedLabelState(
+    { label: savedLabel, draft: savedLabel, edited: false, mutated: true },
+    null,
+  );
+  assert.deepEqual(afterSave.label, savedLabel);
+  assert.deepEqual(afterSave.draft, savedLabel);
+
+  const freshLoad = applyFetchedLabelState(
+    { label: null, draft: null, edited: false, mutated: false },
+    savedLabel,
+  );
+  assert.deepEqual(freshLoad.label, savedLabel);
+  assert.deepEqual(freshLoad.draft, savedLabel);
+
+  const src = readFileSync(new URL('../dashboard/app/human-labels.tsx', import.meta.url), 'utf8');
+  assert.match(src, /new AbortController\(\)/);
+  assert.match(src, /setLabel\(null\)/);
+});
