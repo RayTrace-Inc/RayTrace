@@ -293,6 +293,18 @@ test('find names the place it looked under, not the pattern, and says when it de
   assert.equal(run('/bin/bash', '-c', 'find . -name "*.log" -delete'), 'deleted files named *.log under .');
 });
 
+test('a git stash action says what it did, not that changes were set aside', () => {
+  // `git stash pop` restores work; reporting it as stashing hides a real step.
+  const run = (...argv) => describeAll(fold([exec(1, 265, 156, argv), exit(2, 265, 0)]).commands)[0].description;
+  assert.equal(run('/bin/bash', '-c', 'git stash'), 'set the changes aside for later (git stash)');
+  assert.equal(run('/bin/bash', '-c', 'git stash pop'), 'brought set-aside changes back (git stash pop)');
+  assert.equal(run('/bin/bash', '-c', 'git stash apply'), 'brought set-aside changes back (git stash apply)');
+  assert.equal(run('/bin/bash', '-c', 'git stash list'), 'looked at the changes set aside (git stash list)');
+  assert.equal(run('/bin/bash', '-c', 'git stash show'), 'looked at the changes set aside (git stash show)');
+  assert.equal(run('/bin/bash', '-c', 'git stash drop'), 'discarded set-aside changes (git stash drop)');
+  assert.equal(run('/bin/bash', '-c', 'git stash clear'), 'discarded set-aside changes (git stash clear)');
+});
+
 test('a redirect into a quoted name describes the whole name, not the opening quote', () => {
   // Claude Code and Codex both hand the shell one string, so a path with a
   // space arrives quoted; the collector records that argv verbatim.

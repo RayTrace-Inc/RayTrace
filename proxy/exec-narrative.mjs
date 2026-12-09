@@ -479,6 +479,17 @@ function describeClause(clause) {
       const rest = [...args];
       while (rest.length && rest[0].startsWith('-')) rest.splice(0, rest[0] === '-C' || rest[0] === '-c' ? 2 : 1);
       const sub = rest[0];
+      // `git stash` with no action stashes, but `pop`/`apply` bring the work
+      // back, `list` only reads it and `drop`/`clear` throw it away.
+      // Each action names itself: `apply` keeps the entry, `pop` removes it,
+      // and `show` prints one entry where `list` names them all.
+      if (sub === 'stash') {
+        const action = rest[1];
+        if (action === 'pop' || action === 'apply') return `brought set-aside changes back (git stash ${action})`;
+        if (action === 'list' || action === 'show') return `looked at the changes set aside (git stash ${action})`;
+        if (action === 'drop' || action === 'clear') return `discarded set-aside changes (git stash ${action})`;
+        return GIT_PLAIN.stash;
+      }
       return sub ? (GIT_PLAIN[sub] ?? `ran git ${sub}`) : null;
     }
     case 'npm': case 'yarn': case 'pnpm': {
