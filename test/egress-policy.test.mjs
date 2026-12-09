@@ -4,6 +4,19 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
+
+test('egress reports apply CIDR rules to resolved addresses without dropping host context', () => {
+  const policy = parseEgressPolicy('mode: audit\ndefault: allow\nrules:\n  - action: deny\n    cidr: 10.0.0.0/8\n');
+  const facts = [{ kind: 'network', subject: 'api.example.test:443', host: 'api.example.test', ip: '10.2.3.4', port: 443 }];
+  const violations = evaluateCallEgressViolations({ network: ['api.example.test:443'], activityFacts: facts, egressPolicy: policy });
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].destination, 'api.example.test:443');
+  assert.equal(violations[0].rule, '10.0.0.0/8');
+  facts.push({ ...facts[0], ip: '192.0.2.1' }, { ...facts[0], ip: '10.5.6.7' });
+  assert.equal(evaluateCallEgressViolations({ activityFacts: facts, egressPolicy: policy }).length, 1);
+  const allowFirst = parseEgressPolicy('mode: audit\ndefault: allow\nrules:\n  - action: allow\n    domain: api.example.test\n  - action: deny\n    cidr: 10.0.0.0/8\n');
+  assert.equal(evaluateCallEgressViolations({ activityFacts: facts, egressPolicy: allowFirst }).length, 0);
+});
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { sandboxFactPage } from '../proxy/gvisor-forwarder.mjs';

@@ -230,23 +230,35 @@ export function refusedByPolicy(activityFacts = []) {
  * A connection no lookup named is judged by its address, falling to `default`. */
 export function evaluateCallEgressViolations({ network = [], activityFacts = [], egressPolicy } = {}) {
   if (!egressPolicy) return [];
-  const subjects = new Set();
-  for (const dest of network ?? []) if (dest) subjects.add(String(dest));
+  const subjects = new Map();
+  for (const dest of network ?? []) if (dest) subjects.set(String(dest), []);
   for (const fact of activityFacts ?? []) {
-    if (fact?.kind === 'network' && fact?.subject) subjects.add(String(fact.subject));
+    if (fact?.kind !== 'network' || !fact?.subject) continue;
+    const subject = String(fact.subject);
+    const entries = subjects.get(subject) ?? [];
+    entries.push(fact);
+    subjects.set(subject, entries);
   }
   const violations = [];
-  for (const subject of subjects) {
-    const decision = evaluateEgress(egressPolicy, splitDestination(subject));
-    if (!decision.would_block) continue;
-    violations.push({
-      destination: subject,
-      action: egressPolicy.mode === 'audit' ? 'audit' : 'deny',
-      would_block: true,
-      enforced: decision.enforced,
-      rule: decision.rule,
-      reason: decision.reason,
-    });
+  const seen = new Set();
+  for (const [subject, facts] of subjects) {
+    const fallback = splitDestination(subject);
+    for (const fact of facts.length ? facts : [null]) {
+      const target = fact ? { host: fact.host ?? fallback.host, ip: fact.ip ?? fallback.ip, port: fact.port ?? fallback.port } : fallback;
+      const decision = evaluateEgress(egressPolicy, target);
+      if (!decision.would_block) continue;
+      const key = JSON.stringify([subject, decision.rule]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      violations.push({
+        destination: subject,
+        action: egressPolicy.mode === 'audit' ? 'audit' : 'deny',
+        would_block: true,
+        enforced: decision.enforced,
+        rule: decision.rule,
+        reason: decision.reason,
+      });
+    }
   }
   return violations;
 }
