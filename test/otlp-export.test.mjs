@@ -242,3 +242,18 @@ test('exports an observed connection as a child span of the call that opened it'
   // A refused connection is an error (2); an allowed one stays unset (0).
   assert.deepEqual(connections.map((s) => s.status.code), [0, 2]);
 });
+
+test('exports recorded activity times instead of the tool call time', () => {
+  const recordedAt = Date.parse('2026-01-01T00:00:09Z');
+  const trace = { ...sample, callVerifications: [{ ...sample.callVerifications[0], activity: [
+    { kind: 'network', subject: 'example.test:443', host: 'example.test', port: 443, at: recordedAt },
+  ] }] };
+  const spans = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
+  const tool = spans.find((span) => span.name === 'execute_tool bash');
+  const event = tool.events.find((entry) => entry.name === 'runtime.network');
+  const connection = spans.find((span) => span.name === 'connect example.test:443');
+  const expected = String(BigInt(recordedAt) * 1000000n);
+  assert.equal(event.timeUnixNano, expected);
+  assert.equal(connection.startTimeUnixNano, expected);
+  assert.equal(connection.endTimeUnixNano, expected);
+});

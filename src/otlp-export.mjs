@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 // OTLP/JSON uses hexadecimal IDs and decimal strings for 64-bit integers.
 const id = (value, length) => createHash('sha256').update(value).digest('hex').slice(0, length);
 const time = (value, fallback) => {
-  const ms = Date.parse(value);
-  return String(BigInt(Number.isFinite(ms) && ms >= 0 ? ms : fallback) * 1000000n);
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  return String(BigInt(Number.isFinite(ms) && ms >= 0 ? Math.trunc(ms) : fallback) * 1000000n);
 };
 const attrs = (values) => Object.entries(values).filter(([, value]) => value != null && (typeof value !== 'number' || Number.isFinite(value))).map(([key, value]) => ({
   key, value: typeof value === 'boolean' ? { boolValue: value } : typeof value === 'number' ? (Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value }) : { stringValue: String(value) },
@@ -78,7 +78,8 @@ export function formatTraceOtlp(trace) {
     }
     for (const fact of verification?.activity ?? []) {
       if (!['file', 'network', 'dns'].includes(fact.kind)) continue;
-      evidence.push({ name: `runtime.${fact.kind}`, timeUnixNano: time(fact.timestamp || event.time, fallback), attributes: attrs({
+      const factTime = fact.timestamp ?? fact.at ?? event.time;
+      evidence.push({ name: `runtime.${fact.kind}`, timeUnixNano: time(factTime, fallback), attributes: attrs({
         'raytrace.activity.subject': fact.subject, 'raytrace.activity.effect': fact.effect, 'process.pid': fact.pid,
       }) });
       // A connection is a span of its own, so a viewer lists it beside the call
@@ -86,7 +87,7 @@ export function formatTraceOtlp(trace) {
       if (fact.kind !== 'network') continue;
       const [address, port] = fact.port == null ? [fact.subject, null] : [fact.host || fact.ip || fact.subject, fact.port];
       children.push(span(id(`net:${trace.id}:${index}:${callId}:${fact.subject}`, 16), toolSpanId,
-        `connect ${fact.subject}`, fact.timestamp || event.time, fact.timestamp || event.time,
+        `connect ${fact.subject}`, factTime, factTime,
         { 'server.address': address, 'server.port': port, 'network.peer.address': fact.ip, 'raytrace.activity.effect': fact.effect }, [], {
           kind: 3, error: fact.effect === 'deny' || fact.effect === 'blocked',
         }));
