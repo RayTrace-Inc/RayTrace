@@ -149,6 +149,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   const updateTurn = q(`UPDATE agent_turns SET status = ?, ended_at_ms = MAX(COALESCE(ended_at_ms, started_at_ms), ?),
     final_response_sha = COALESCE(?, final_response_sha) WHERE id = ?`);
   const selectExchangeId = q('SELECT id FROM agent_exchanges WHERE id = ?');
+  const selectExchangeTurn = q('SELECT turn_id FROM agent_exchanges WHERE id = ? AND session_id = ?');
   const hasNewerExchange = q('SELECT 1 FROM agent_exchanges WHERE turn_id = ? AND started_at_ms > ? LIMIT 1');
   const insertExchange = q(`INSERT INTO agent_exchanges (id, turn_id, session_id, provider, model, started_at_ms, completed_at_ms,
     http_status, request_sha, response_sha, metrics_json, route, method, tools_sha, input_key, transport_json)
@@ -322,7 +323,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
    * requests with no user message belong to no turn. */
   function resolveTurn(sessionId, row, request, startedMs) {
     const prompt = promptInfo(request);
-    if (!prompt) return null;
+    // A Claude Code call after a compaction carries only the summary, so it
+    // continues the turn of the last call before the boundary (same session).
+    if (!prompt) return row.compacted_from_span_id ? selectExchangeTurn.get(row.compacted_from_span_id, sessionId)?.turn_id ?? null : null;
     // A sandbox files every Claude Code session under one rtp- id, and two
     // sessions given the same prompt start identically, so the agent's own
     // session id is part of the key when a row has one: a session never
