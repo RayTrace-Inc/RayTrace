@@ -177,6 +177,25 @@ test('the real bridge -> real proxy -> mock upstream forwards the provider key a
   assert.equal(trace.callVerifications[0].proposed, 'npm test');
 });
 
+test('normalizes streamed Anthropic Messages responses even when request uses input instead of messages', () => {
+  const normalized = normalizeOpenCodeExchange({
+    provider: 'anthropic',
+    route: '/v1/messages',
+    request: { payload: { model: 'claude-test', input: [{ role: 'user', content: 'run pwd' }] } },
+    response: { payload: { stream: true, events: [
+      { type: 'message_start', message: { model: 'claude-test', usage: { input_tokens: 10 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_stream_only', name: 'bash', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"command":"pwd"}' } },
+      { type: 'message_delta', usage: { output_tokens: 5 } },
+    ] } },
+  });
+  assert.deepEqual(normalized.request.payload.input, [{ role: 'user', content: 'run pwd' }]);
+  assert.deepEqual(normalized.response.payload.output, [
+    { type: 'function_call', call_id: 'toolu_stream_only', name: 'bash', arguments: '{"command":"pwd"}', status: 'completed' },
+  ]);
+  assert.deepEqual(normalized.metrics, { input: 10, output: 5, cost: null });
+});
+
 // A streamed tool call cut off by max_tokens (or an error event) ends with
 // unfinished input JSON: it must neither drop the exchange nor break reads.
 const cutOffStream = () => [
