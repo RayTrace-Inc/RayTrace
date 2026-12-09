@@ -22,6 +22,7 @@ test('negated date filters complement inclusive bounds and intersect the selecte
   assert.deepEqual(times('after:2026-01-02'), [start, start + 1, end, end + 1]);
   assert.deepEqual(times('before:2026-01-02'), [start - 1, start, start + 1, end]);
   assert.deepEqual(times(`-after:${end + 1} -before:${start - 1}`, { fromMs: start + 1, toMs: end }), [start + 1, end]);
-  assert.deepEqual(times('-after:invalid'), [start - 1, start, start + 1, end, end + 1]);
+  assert.deepEqual(times('-after:invalid'), []);
+  assert.match(runSearch(db, { q: '-after:invalid' }).errors.join(' '), /Invalid after date/);
   assert.deepEqual(runSearch(db, { q: '-before:2026-01-02 | stats count' }).rows, [{ key: '(all)', value: 1, count: 1 }]);
 });
