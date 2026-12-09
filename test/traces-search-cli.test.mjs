@@ -171,6 +171,21 @@ test('search rejects impossible calendar dates rather than silently shifting the
   }
 });
 
+test('search rejects inverted date ranges where --from is after --to', (t) => {
+  const home = makeFixture(t);
+  for (const args of [
+    ['search', '--from', '2026-12-08', '--to', '2026-12-01'],
+    ['search', '--signatures', '--from', '2026-12-08T12:00:00Z', '--to', '2026-12-08T08:00:00Z'],
+    ['search', 'failed', '--from', '2026-12-08', '--to', '2026-12-01', '--json'],
+  ]) {
+    const result = runCli(home, args);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /--from.*after --to/i);
+  }
+  const sameDay = runCli(home, ['search', '--from', '2026-12-08', '--to', '2026-12-08', '--json']);
+  assert.equal(sameDay.status, 0, sameDay.stderr);
+});
+
 test('raytrace search returns failure for fatal query errors in text and JSON', (t) => {
   const home = makeFixture(t);
   const query = '| stats count by typo';

@@ -3,9 +3,10 @@
 //
 // Health is an answered HTTP probe, never "a process exists": a wedged proxy,
 // or a port held by something unrelated, both have a pid.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, closeSync } from 'node:fs';
 import { createConnection } from 'node:net';
+import { basename } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { paths } from './paths.mjs';
 import { portOf, proxyEnv, readConfig } from './config.mjs';
@@ -55,12 +56,34 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
+/** A process's command line, or null where it cannot be read. */
+function commandLine(pid) {
+  if (process.platform === 'win32') return null;
+  try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch { /* no procfs (macOS) */ }
+  const shown = spawnSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 });
+  if (shown.error) return null;
+  // ps exits non-zero when the process is gone: then it is nobody's.
+  return shown.status === 0 ? shown.stdout : '';
+}
+
+/**
+ * Whether `pid` is still the proxy this CLI started. The pid file outlives a
+ * crash or a reboot, and by then its number may belong to any other program:
+ * that one is never ours to signal. Where the command line cannot be read
+ * (Windows), a live pid is taken as the proxy, as before.
+ */
+function ours(pid) {
+  if (!alive(pid)) return false;
+  const command = commandLine(pid);
+  return command === null || command.includes(basename(paths.proxy));
+}
+
 /** Read-only check for running proxy pid; does not remove stale PID file. */
 export function checkRunningPid() {
   if (!existsSync(paths.proxyPid)) return null;
   try {
     const pid = Number(readFileSync(paths.proxyPid, 'utf8').trim());
-    if (Number.isInteger(pid) && pid > 0 && alive(pid)) return pid;
+    if (Number.isInteger(pid) && pid > 0 && ours(pid)) return pid;
   } catch { /* unreadable */ }
   return null;
 }
@@ -69,7 +92,7 @@ export function checkRunningPid() {
 export function runningPid() {
   if (!existsSync(paths.proxyPid)) return null;
   const pid = Number(readFileSync(paths.proxyPid, 'utf8').trim());
-  if (Number.isInteger(pid) && pid > 0 && alive(pid)) return pid;
+  if (Number.isInteger(pid) && pid > 0 && ours(pid)) return pid;
   rmSync(paths.proxyPid, { force: true });
   return null;
 }
@@ -135,9 +158,11 @@ export async function stop() {
     const { port, healthy: up } = await status();
     return { stopped: false, foreign: up, port };
   }
-  process.kill(pid, 'SIGTERM');
+  try { process.kill(pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
   for (let waited = 0; waited < 5000 && alive(pid); waited += 100) await sleep(100);
-  if (alive(pid)) process.kill(pid, 'SIGKILL');
+  // Checked again: had the proxy exited and its pid gone to another program
+  // in the meantime, that program would be killed instead.
+  if (ours(pid)) process.kill(pid, 'SIGKILL');
   rmSync(paths.proxyPid, { force: true });
   return { stopped: true, pid };
 }
