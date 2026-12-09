@@ -180,7 +180,13 @@ export function parseSearchQuery(input = '') {
       const fieldMatch = /^[a-z][a-z0-9+.-]*:\/\//i.test(token.value) ? null : token.value.match(/^([a-z_]+):(.*)$/i);
       if (fieldMatch) {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
-        if (KNOWN_FIELDS.has(field)) { filters.push({ field, value: fieldMatch[2], negated: token.negated }); continue; }
+        if (KNOWN_FIELDS.has(field)) {
+          if ((field === 'after' || field === 'before') && dateBound(fieldMatch[2], field === 'before') == null) {
+            errors.push(`Invalid ${field} date: ${fieldMatch[2] || '(empty)'}`);
+          }
+          filters.push({ field, value: fieldMatch[2], negated: token.negated });
+          continue;
+        }
         errors.push(`Unknown field: ${fieldMatch[1]}`);
       }
     }
@@ -200,8 +206,12 @@ const NUMERIC = { exit_code: 'exit_code', http_status: 'http_status' };
 const likeEscape = (value) => value.replace(/[%_\\]/g, '\\$&');
 
 function dateBound(value, upper) {
+  if (!value.trim()) return null;
   const ms = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
   if (!Number.isFinite(ms)) return null;
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(value)?.[1];
+  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
+  if (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay)) return null;
   // A bare date for `before:` means the end of that day.
   return upper && /^\d{4}-\d{2}-\d{2}$/.test(value) ? ms + 86_399_999 : ms;
 }
@@ -219,6 +229,7 @@ function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {})
       const upper = filter.field === 'before';
       const bound = dateBound(filter.value, upper);
       if (bound != null) { clauses.push(`${not}(ts_ms ${upper ? '<=' : '>='} ?)`); params.push(bound); }
+      else { clauses.push('0=1'); }
       continue;
     }
     if (EQUALITY[filter.field]) {

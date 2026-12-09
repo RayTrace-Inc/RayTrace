@@ -61,6 +61,19 @@ test('parser: fields, phrases, negation, pipes, unknown fields', () => {
   assert.deepEqual(parseSearchQuery('http:200').filters, [{ field: 'http_status', value: '200', negated: false }]);
 });
 
+test('invalid inline date filters do not silently broaden search results', async () => {
+  await withStore((store) => {
+    store.recordExchange(exchange('date-filter', [PROMPT], [CALL]));
+    for (const q of ['after:banana', 'before:', 'after:2026-02-30', '-after:banana']) {
+      const result = store.search({ q });
+      assert.equal(result.total, 0, q);
+      assert.match(result.errors.join(' '), /Invalid (after|before) date/, q);
+    }
+    assert.equal(store.search({ q: 'after:2024-02-29' }).total > 0, true);
+    assert.equal(store.search({ q: 'before:2020-01-01' }).total, 0);
+  });
+});
+
 test('outcome truth table: missing evidence stays unknown', () => {
   assert.equal(combineOutcomes('ok', 'failed'), 'failed');
   assert.equal(combineOutcomes('failed', 'ok'), 'failed');
