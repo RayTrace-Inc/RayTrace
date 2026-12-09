@@ -28,7 +28,13 @@ function parseDateBound(raw, name, upper) {
   if (raw === undefined || raw === null || raw === '') return null;
   const text = String(raw).trim();
   const ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  if (!Number.isFinite(ms)) throw new TracesUsageError(`Invalid --${name} "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  // Date.parse normalizes impossible dates such as February 30 to March 2.
+  // Reject those inputs instead of silently searching a different time range.
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(text)?.[1];
+  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
+  if (!Number.isFinite(ms) || (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay))) {
+    throw new TracesUsageError(`Invalid --${name} "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
+  }
   return upper && /^\d{4}-\d{2}-\d{2}$/.test(text) ? ms + 86_399_999 : ms;
 }
 
@@ -81,8 +87,9 @@ export function tracesCommand({ sandbox = null, limit = 20, json = false, dbPath
         (SELECT COUNT(*) FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id WHERE e.turn_id = t.id) AS tool_calls,
         (SELECT COUNT(*) FROM search_events se WHERE se.turn_id = t.id AND se.kind = 'call' AND se.outcome = 'failed') AS failed_calls,
         (SELECT COUNT(*) FROM search_events se WHERE se.turn_id = t.id AND se.kind = 'call'
-          AND se.outcome_reported != 'unknown' AND se.outcome_observed != 'unknown'
-          AND se.outcome_reported != se.outcome_observed) AS mismatches
+          AND ((se.outcome_reported != 'unknown' AND se.outcome_observed != 'unknown'
+            AND se.outcome_reported != se.outcome_observed)
+            OR (se.reported_check IS NOT NULL AND se.reported_check != 'agrees'))) AS mismatches
       FROM agent_turns t
       JOIN agent_sessions s ON s.id = t.session_id
       LEFT JOIN agent_payloads p ON p.sha = t.user_prompt_sha
@@ -226,8 +233,14 @@ export function searchCommand(query = '', {
   if (!hits.length) { console.log('No matching events.'); return result; }
   console.log(`Matches: ${total}  (failed: ${summary.failed}, mismatched: ${summary.mismatched}, http errors: ${summary.http_errors})\n`);
   for (const hit of hits) {
-    const mismatch = hit.outcome_reported !== 'unknown' && hit.outcome_observed !== 'unknown' && hit.outcome_reported !== hit.outcome_observed;
-    const badge = mismatch ? `MISMATCH(${hit.outcome_reported}/${hit.outcome_observed})` : String(hit.outcome || 'unknown').toUpperCase();
+    const outcomeMismatch = hit.outcome_reported !== 'unknown' && hit.outcome_observed !== 'unknown' && hit.outcome_reported !== hit.outcome_observed;
+    // The exit code can agree while the agent was told a different run time
+    // (reported_check, migration 007); the dashboard and the exports call that
+    // out, so the offline view must not print it as a clean OK.
+    const differs = hit.reported_check && hit.reported_check !== 'agrees'
+      ? (hit.reported_check === 'exit_code_differs' ? 'exit code' : hit.reported_check === 'duration_differs' ? 'duration' : hit.reported_check.replace(/_/g, ' '))
+      : null;
+    const badge = outcomeMismatch ? `MISMATCH(${hit.outcome_reported}/${hit.outcome_observed})` : differs ? `DIFFERS(${differs})` : String(hit.outcome || 'unknown').toUpperCase();
     const label = hit.tool_name || hit.kind;
     const exitPart = hit.exit_code != null ? ` exit=${hit.exit_code}` : '';
     const tracePart = hit.turn_id ? `  trace:${hit.turn_id}` : '';

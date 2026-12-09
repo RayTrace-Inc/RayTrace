@@ -37,6 +37,9 @@ MAX_PACKET = 1024 * 1024
 # database passwords -- is dropped here, before any write, and the raw packet
 # is withheld for events that carried one (see decode). Never widen this list.
 MARKER_KEYS = ('RAYTRACE_CALL_ID', 'RAYTRACE_SESSION')
+# Loader/runtime injection variables that alter what a root-owned binary executes.
+# Only their non-empty presence is flagged (boolean); values are never stored.
+ENV_INJECT_KEYS = frozenset(('NODE_OPTIONS', 'LD_PRELOAD', 'LD_AUDIT'))
 
 
 def markers(entries):
@@ -48,6 +51,15 @@ def markers(entries):
         if separator and name in MARKER_KEYS and len(value) <= 256:
             found[name] = value
     return found
+
+
+def has_env_injection(entries):
+    """True when any loader/runtime injection variable is non-empty in `envv`."""
+    for entry in entries:
+        name, separator, value = string(entry).partition('=')
+        if separator and name in ENV_INJECT_KEYS and value:
+            return True
+    return False
 
 
 def fields(data):
@@ -158,6 +170,8 @@ def decode(packet):
             found = markers(data[4])
             if found:
                 event['markers'] = found
+            if has_env_injection(data[4]):
+                event['env_inject'] = True
     elif kind == 11:
         event.update(kind='exec_attempt', executable=string(one(data, 6, b'')),
                      argv=[string(v) for v in data.get(7, [])])
@@ -170,6 +184,8 @@ def decode(packet):
             found = markers(data[8])
             if found:
                 event['markers'] = found
+            if has_env_injection(data[8]):
+                event['env_inject'] = True
         if 2 in data:
             status = fields(one(data, 2))
             errno = one(status, 2)

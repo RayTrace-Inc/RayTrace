@@ -70,7 +70,6 @@ const toolExchange = (id, session, prompt, callId, cmd) => ({
 
 test('keepOnlySandbox strips other sessions, null-session rows, shared caches, errors and search rows while keeping the target sandbox', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-keep-sandbox-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'evidence.db');
   const kept = 'rtp-' + 'a'.repeat(32);
   const other = 'rtp-' + 'b'.repeat(32);
@@ -101,7 +100,7 @@ test('keepOnlySandbox strips other sessions, null-session rows, shared caches, e
   keepOnlySandbox(file, [kept]);
 
   const db = new DatabaseSync(file, { readOnly: true });
-  t.after(() => db.close());
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   const one = (sql) => db.prepare(sql).get();
   const all = (sql) => db.prepare(sql).all().map((row) => ({ ...row }));
 
@@ -124,7 +123,6 @@ test('keepOnlySandbox strips other sessions, null-session rows, shared caches, e
 
 test('keepOnlySandbox still clears unattributable caches and proxy errors when no other sandbox exists', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-single-sandbox-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, 'evidence.db');
   const kept = 'rtp-' + 'a'.repeat(32);
 
@@ -140,7 +138,7 @@ test('keepOnlySandbox still clears unattributable caches and proxy errors when n
   keepOnlySandbox(file, [kept]);
 
   const db = new DatabaseSync(file, { readOnly: true });
-  t.after(() => db.close());
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   assert.equal(db.prepare('SELECT count(*) AS n FROM agent_exchanges').get().n, 1);
   assert.equal(db.prepare('SELECT count(*) AS n FROM exchange_summaries').get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM step_explanations').get().n, 0);

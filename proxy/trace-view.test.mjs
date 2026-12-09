@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readTraces } from './trace-view.mjs';
+import { readTraces, splitExchange } from './trace-view.mjs';
 
 test('file edit claims compare only to earlier observed snapshots', async () => {
  const request={payload:{model:'test',input:[]}};
@@ -151,4 +151,73 @@ test('readTraces awaits async db.toolCallContexts without crashing on Promise', 
   assert.equal(traces.length, 1);
   assert.equal(traces[0].callVerifications.length, 1);
   assert.equal(traces[0].callVerifications[0].call_id, 'toolu_1');
+});
+
+test('readTraces extracts Anthropic /v1/messages tool_use proposals, nested tool_result blocks, and skips false test-claim warnings', async () => {
+  const userMsg = { role: 'user', content: 'Run tests in workspace' };
+  const assistantToolUse = { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_anth_1', name: 'Bash', input: { command: 'npm test' } }] };
+  const toolResultMsg = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_anth_1', content: 'All 12 tests passed' }] };
+  const rows = [
+    {
+      span_id: 'ex_anth_1',
+      trace_id: 'turn_anth_1',
+      session_id: 'sess_anth',
+      provider: 'anthropic',
+      route: '/v1/messages',
+      timestamp: '2026-12-08T00:00:00.000Z',
+      completed_at: '2026-12-08T00:00:01.000Z',
+      promptTitle: 'Run tests in workspace',
+      request: { payload: { model: 'claude-sonnet-4-5', messages: [userMsg] } },
+      response: { payload: { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_anth_1', name: 'Bash', input: { command: 'npm test' } }] } },
+    },
+    {
+      span_id: 'ex_anth_2',
+      trace_id: 'turn_anth_1',
+      session_id: 'sess_anth',
+      provider: 'anthropic',
+      route: '/v1/messages',
+      timestamp: '2026-12-08T00:00:02.000Z',
+      completed_at: '2026-12-08T00:00:03.000Z',
+      promptTitle: 'Run tests in workspace',
+      request: { payload: { model: 'claude-sonnet-4-5', messages: [userMsg, assistantToolUse, toolResultMsg] } },
+      response: { payload: { id: 'msg_2', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'All 12 tests passed.' }] } },
+    },
+  ];
+  const db = { exchangeRows: async () => rows, divergence: async () => [], descendants: async () => [], snapshotsForCalls: async () => new Map() };
+  const [trace] = await readTraces(db, { includeHistory: true });
+  assert.equal(trace.callVerifications.length, 1);
+  assert.equal(trace.callVerifications[0].call_id, 'toolu_anth_1');
+  assert.equal(trace.callVerifications[0].name, 'Bash');
+  const resultEvent = trace.events.find((e) => e.title === 'Tool result: Bash');
+  assert.ok(resultEvent, 'nested user tool_result matched back to tool_use');
+  assert.equal(JSON.parse(resultEvent.raw).call_id, 'toolu_anth_1');
+  const answerEvent = trace.events.find((e) => e.title === 'Model answer');
+  assert.equal(answerEvent.testClaims, undefined);
+});
+
+test('readTraces normalizes input, output, and durationMs when stored metrics only provide input_tokens/output_tokens', async () => {
+  const rows = [{
+    span_id: 'ex_m1',
+    trace_id: 'turn_m1',
+    session_id: 'sess_m1',
+    provider: 'openrouter',
+    timestamp: '2026-12-08T00:00:00.000Z',
+    completed_at: '2026-12-08T00:00:02.500Z',
+    promptTitle: 'check metrics',
+    metrics: { input_tokens: 180, output_tokens: 45, cost: 0.0012 },
+    request: { payload: { model: 'openai/gpt-4o-mini', input: [] } },
+    response: { payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }] } },
+  }];
+  const db = { exchangeRows: async () => rows, divergence: async () => [], descendants: async () => [], snapshotsForCalls: async () => new Map() };
+  const [trace] = await readTraces(db, { includeHistory: true });
+  assert.equal(trace.requests[0].input, 180);
+  assert.equal(trace.requests[0].output, 45);
+  assert.equal(trace.requests[0].durationMs, 2500);
+});
+
+test('an exchange the client cancelled reads as cancelled, not complete', () => {
+  const row = { span_id: 'cut', timestamp: '2026-12-08T10:00:00.000Z', completed_at: '2026-12-08T10:00:01.000Z',
+    request: { bytes: 10, payload: { input: [{ role: 'user', content: 'Hello' }] } }, response: { status: 200, bytes: 4, payload: { stream: true, events: [] } } };
+  assert.equal(splitExchange(row).at(-1).title, 'Exchange complete · 200');
+  assert.equal(splitExchange({ ...row, cancelled: true }).at(-1).title, 'Exchange cancelled · 200');
 });

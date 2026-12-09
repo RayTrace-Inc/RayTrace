@@ -226,13 +226,18 @@ export async function doctor(flags = {}) {
     collected.push({ label, ok, detail });
     if (!json) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}`);
   };
-  let config;
-  try { config = readConfig(); } catch (err) { config = {}; line(false, 'settings', `malformed config: ${err.message}`); }
-  const port = portOf(config);
+  let config = {};
+  let port;
+  try {
+    config = readConfig();
+    port = portOf(config);
+  } catch (err) {
+    line(false, 'settings', `malformed config: ${err.message}`);
+  }
 
   line(true, 'node', process.version);
   if (!existsSync(paths.config)) line(false, 'settings', `missing; run \`raytrace setup\``);
-  else {
+  else if (port !== undefined) {
     try {
       const mode = statSync(paths.config).mode & 0o777;
       line(process.platform === 'win32' || (mode & 0o077) === 0, 'settings', `${paths.config}${(mode & 0o077) && process.platform !== 'win32' ? ` is readable by others (chmod 600 it)` : ''}`);
@@ -266,13 +271,17 @@ export async function doctor(flags = {}) {
   const hasLocal = Boolean(config.RAYTACE_LOCAL_URL && config.RAYTACE_LOCAL_MODEL);
   line(hasLocal ? true : null, 'local summaries', hasLocal ? `${config.RAYTACE_LOCAL_MODEL} at ${config.RAYTACE_LOCAL_URL}` : 'not set (raytrace key local --url ... --model ...)');
 
-  const pid = checkRunningPid();
-  try {
-    if (await healthy(port)) line(true, 'proxy', `running on :${port}${pid ? ` (pid ${pid})` : ' (started outside this CLI)'}`);
-    else if (await portInUse(port)) line(false, 'proxy', `port ${port} is held by something that is not RayTrace`);
-    else line(null, 'proxy', `stopped (port ${port} free)`);
-  } catch (err) {
-    line(false, 'proxy', `connectivity check failed: ${err.message}`);
+  if (port === undefined) {
+    line(null, 'proxy', 'skipped (cannot determine the configured port)');
+  } else {
+    const pid = checkRunningPid();
+    try {
+      if (await healthy(port)) line(true, 'proxy', `running on :${port}${pid ? ` (pid ${pid})` : ' (started outside this CLI)'}`);
+      else if (await portInUse(port)) line(false, 'proxy', `port ${port} is held by something that is not RayTrace`);
+      else line(null, 'proxy', `stopped (port ${port} free)`);
+    } catch (err) {
+      line(false, 'proxy', `connectivity check failed: ${err.message}`);
+    }
   }
 
   const bridgePort = Number(process.env.RAYTRACE_BRIDGE_PORT || 8799);

@@ -13,7 +13,6 @@ import { join } from 'node:path';
 // persisted counterfactual run — without Codex CLI or a paid provider.
 test('smoke: capture → inspect → experiment', { timeout: 20000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'raytace-smoke-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
   const upstream = createServer(async (request, response) => {
     for await (const _chunk of request) { /* consume the request body */ }
     const body = JSON.stringify({
@@ -25,7 +24,6 @@ test('smoke: capture → inspect → experiment', { timeout: 20000 }, async (t) 
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
-  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
 
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     cwd: join(import.meta.dirname, '..'),
@@ -42,7 +40,16 @@ test('smoke: capture → inspect → experiment', { timeout: 20000 }, async (t) 
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
-  t.after(async () => { if (child.exitCode === null) child.kill('SIGTERM'); await exited; });
+  t.after(async () => {
+    try {
+      if (child.exitCode === null) child.kill('SIGTERM');
+      await exited;
+    } finally {
+      upstream.closeAllConnections();
+      upstream.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => {
       const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/);

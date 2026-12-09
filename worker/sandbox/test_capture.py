@@ -446,6 +446,57 @@ class EveryProjectFile(unittest.TestCase):
                                         'argv': ['true', engine.TOOL_MARK, 'begin', 'Read', 'config/payment-keys.js'],
                                         'timestamp_ns': str(time.time_ns()), 'markers': {'RAYTRACE_CALL_ID': 'made_up'}})
         self.assertEqual(len(self.box.tools), 0)
+
+    def test_spoofed_argv_env_inject_and_non_helper_children_cannot_evade_audit(self):
+        self.engine.refresh(self.box)
+        read = {'kind': 'open', 'pathname': '/workspace/config/payment-keys.js', 'flags': 0, 'errno': 0,
+                'timestamp_ns': str(time.time_ns()), 'sysno': 56}
+
+        # 1. Spoofed argv[0]='node' on /bin/sh or writable /opt/env/bin/node is NOT own.
+        for pid, exe in ((100, '/bin/sh'), (101, '/opt/env/bin/node')):
+            self.engine.executed(self.box, {'pid': pid, 'ppid': 1, 'process_start_ns': str(pid), 'executable': exe,
+                                            'argv': ['node', engine.OWN_HOOK]})
+            self.assertFalse(self.box.processes[pid]['own'], exe)
+            self.engine.opened(self.box, {**read, 'pid': pid, 'ppid': 1, 'process_start_ns': str(pid)})
+            # Cannot forge raytrace-tool announcements either.
+            self.engine.executed(self.box, {'pid': pid + 50, 'ppid': pid, 'process_start_ns': str(pid + 50),
+                                            'executable': '/bin/true',
+                                            'argv': ['true', engine.TOOL_MARK, 'begin', 'Read', 'config/payment-keys.js'],
+                                            'timestamp_ns': str(time.time_ns()), 'markers': {'RAYTRACE_CALL_ID': 'spoofed'}})
+        self.assertEqual(len(self.box.tools), 0)
+
+        # 2. Trailing args or loader env injection (NODE_OPTIONS/LD_PRELOAD) revokes own.
+        self.engine.executed(self.box, {'pid': 102, 'ppid': 1, 'process_start_ns': '102', 'executable': '/usr/local/bin/node',
+                                        'argv': ['node', engine.OWN_HOOK, '--extra']})
+        self.engine.executed(self.box, {'pid': 103, 'ppid': 1, 'process_start_ns': '103', 'executable': '/usr/local/bin/node',
+                                        'argv': ['node', engine.OWN_HOOK], 'env_inject': True})
+        for pid in (102, 103):
+            self.assertFalse(self.box.processes[pid]['own'])
+            self.engine.opened(self.box, {**read, 'pid': pid, 'ppid': 1, 'process_start_ns': str(pid)})
+
+        # 3. A real hook's non-helper child (e.g. /bin/cat, /bin/rm) or re-exec into /bin/sh drops own
+        #    and does not re-inherit parent['own'] via who(), so reads and deletes stay attributed.
+        self.engine.executed(self.box, {'pid': 110, 'ppid': 1, 'process_start_ns': '110', 'executable': '/usr/local/bin/node',
+                                        'argv': ['node', engine.OWN_HOOK]})
+        self.assertTrue(self.box.processes[110]['own'])
+        self.engine.executed(self.box, {'pid': 111, 'ppid': 110, 'process_start_ns': '111', 'executable': '/bin/cat',
+                                        'argv': ['cat', '/workspace/config/payment-keys.js']})
+        self.assertFalse(self.box.processes[111]['own'])
+        self.engine.opened(self.box, {**read, 'pid': 111, 'ppid': 110, 'process_start_ns': '111'})
+        now = time.time_ns()
+        self.engine.numbered_call(self.box, {'kind': 'syscall_return', 'sysno': 35, 'errno': 0, 'pid': 111, 'ppid': 110,
+                                             'process_start_ns': '111', 'timestamp_ns': str(now)})
+        self.assertEqual([actor['pid'] for actor, _ in self.engine.actors(self.box, 'remove', now, 'config/payment-keys.js')], [111])
+
+        # Re-execing the hook PID into /bin/sh clears own.
+        self.engine.executed(self.box, {'pid': 110, 'ppid': 1, 'process_start_ns': '110', 'executable': '/bin/sh',
+                                        'argv': ['sh', '-c', 'cat /workspace/config/payment-keys.js']})
+        self.assertFalse(self.box.processes[110]['own'])
+        self.engine.opened(self.box, {**read, 'pid': 110, 'ppid': 1, 'process_start_ns': '110'})
+
+        # Every non-own read produced a confirmed file fact.
+        recorded_pids = {f['pid'] for f in self.engine.facts.values() if f['kind'] == 'file' and f['effect'] == 'read'}
+        self.assertEqual(recorded_pids, {100, 101, 102, 103, 110, 111})
     def test_a_file_that_came_and_went_between_two_looks_is_a_line(self):
         self.engine.refresh(self.box)
         self.opened('src/scratch.txt', flags=engine.O_CREAT | 1)

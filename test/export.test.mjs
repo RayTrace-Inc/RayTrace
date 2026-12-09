@@ -250,3 +250,71 @@ test('raytrace export prints other formats hint after writing a file, and skips 
   assert.equal(JSON.parse(ttyOut.join('\n')).trace.id, turnId);
   assert.deepEqual(ttyHints, ['Other formats: --format markdown|html|otlp']);
 });
+
+test('preserves timeline event detail and optional status across readTraces and exportCommand', async () => {
+  // A legacy capture can contain a token that spans the preview cutoff.
+  const tokenBody = ['A1b2C3d4E5f6', 'G7h8I9j0K1l2', 'M3n4O5p6Q7r8'].join('');
+  const token = 'gh' + 'p_' + tokenBody;
+  const record = createTestRecord('span_detail_1', 'sess_detail_1');
+  record.response.payload.output[0] = {
+    ...CALL,
+    arguments: JSON.stringify({ command: `echo ${'x'.repeat(60)} ${token}` }),
+  };
+  const writer = openEvidenceStore(dbFile, { redaction: { enabled: false } });
+  writer.recordExchange(record);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('span_detail_1').turn_id;
+  writer.close();
+
+  const { readTraces } = await import('../proxy/trace-view.mjs');
+  const ro = openEvidenceStore(dbFile, { readOnly: true });
+  const [sourceTrace] = await readTraces(ro, { turnId, includeHistory: true, evidence: true });
+  ro.close();
+  const sourceDetail = sourceTrace.events.find((ev) => ev.title === 'Tool call: bash').detail;
+  assert.ok(sourceDetail.includes(tokenBody.slice(0, 10)));
+  assert.ok(!sourceDetail.includes(token));
+
+  const jsonParsed = JSON.parse(await exportCommand(turnId, { format: 'json' }));
+  const contextEv = jsonParsed.trace.events.find((ev) => ev.title === 'Context assembled');
+  assert.ok(contextEv);
+  assert.match(contextEv.detail, /claude-3-5-sonnet/);
+  assert.equal('status' in contextEv, false);
+
+  const toolCallEv = jsonParsed.trace.events.find((ev) => ev.title === 'Tool call: bash');
+  assert.ok(toolCallEv);
+  assert.match(toolCallEv.detail, /\[REDACTED:github_token\]/);
+  assert.ok(!toolCallEv.detail.includes(tokenBody.slice(0, 10)));
+
+  const mdOut = await exportCommand(turnId, { format: 'markdown' });
+  const timelineSection = mdOut.split('## Timeline & Tool Calls')[1].split('## Observed Execution')[0];
+  assert.doesNotMatch(timelineSection, /\*\*Status:\*\*\s*`unknown`/);
+  assert.match(timelineSection, /\*\*Detail:\*\*/);
+  const detailLines = timelineSection.split('\n').filter((line) => line.startsWith('- **Detail:**'));
+  assert.ok(detailLines.some((line) => line.includes('[REDACTED:github_token]')));
+  assert.ok(detailLines.every((line) => !line.includes(tokenBody.slice(0, 10))));
+});
+
+test('handles explicit status, empty/missing detail, multiline detail, and Markdown escaping', () => {
+  const trace = {
+    id: 'trace_ev_edge',
+    provider: 'anthropic',
+    model: 'claude-3-5-sonnet',
+    events: [
+      { kind: 'command', title: 'Explicit status', status: 'verified', detail: 'line1\nline2 `code` *bold* <tag>', time: '2026-12-08T00:00:00.000Z' },
+      { kind: 'model', title: 'Empty detail', detail: '', time: '2026-12-08T00:00:01.000Z' },
+      { kind: 'model', title: 'Missing detail', time: '2026-12-08T00:00:02.000Z' },
+    ],
+  };
+
+  const json = JSON.parse(formatTraceJson(trace));
+  assert.equal(json.trace.events[0].status, 'verified');
+  assert.equal(json.trace.events[0].detail, 'line1\nline2 `code` *bold* <tag>');
+  assert.equal('detail' in json.trace.events[1], false);
+  assert.equal('detail' in json.trace.events[2], false);
+  assert.equal('status' in json.trace.events[2], false);
+
+  const md = formatTraceMarkdown(trace);
+  assert.match(md, /\*\*Status:\*\*\s*`verified`/);
+  assert.ok(md.includes('- **Detail:** ``line1 line2 `code` *bold* <tag>``'));
+  assert.doesNotMatch(md.split('### Empty detail')[1], /\*\*Detail:\*\*/);
+  assert.doesNotMatch(md.split('### Empty detail')[1], /\*\*Status:\*\*/);
+});

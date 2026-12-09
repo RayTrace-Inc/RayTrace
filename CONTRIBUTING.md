@@ -35,12 +35,24 @@ To use your checkout as the MCP server in Claude Code:
 claude mcp add --scope user raytrace -- node /path/to/RayTrace/bin/raytrace.mjs mcp
 ```
 
-To try it without touching your real setup, give it its own home and port:
+To try setup alongside your existing installation, use a disposable directory
+for both RayTrace and Claude Code. Setup checks Claude's settings even with
+`--no-claude-code`, since it can remove a previously installed RayTrace hook.
 
 ```sh
-mkdir -p /tmp/rt && echo RAYTACE_PORT=18797 > /tmp/rt/config.env
-RAYTRACE_HOME=/tmp/rt node bin/raytrace.mjs setup --no-claude-code
+(
+  sandbox_dir=$(mktemp -d) || exit 1
+  export RAYTRACE_HOME="$sandbox_dir/raytrace"
+  export CLAUDE_CONFIG_DIR="$sandbox_dir/claude"
+  mkdir -p "$RAYTRACE_HOME"
+  echo RAYTACE_PORT=18797 > "$RAYTRACE_HOME/config.env"
+  node bin/raytrace.mjs setup --no-claude-code --no-start
+)
 ```
+
+The subshell keeps these paths local to the example. To try the dashboard as
+well, run `start`, `open`, and `stop` with the same environment before
+leaving the subshell. Choose a free port if 18797 is already in use.
 
 `npm run dashboard:dev` runs the dashboard with hot reload, using the API from
 a running RayTrace.

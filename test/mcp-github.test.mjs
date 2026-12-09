@@ -3,20 +3,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { connectScript } from '../src/github.mjs';
 
 const SID = 'rtp-' + '0123456789abcdef'.repeat(2);
-const BIN = new URL('../bin/raytrace.mjs', import.meta.url).pathname;
+const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const CONNECTED = 'Connected to acme/app on branch raytrace/01234567/work. Push with: git push -u origin raytrace/01234567/work\n';
 
 /** A Git repository with one commit and main pushed to `origin` (as this machine last saw it). */
 function project(t, origin) {
   const root = mkdtempSync(join(tmpdir(), 'raytrace-mcp-github-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { env, encoding: 'utf8' }).trim();
@@ -52,18 +53,37 @@ async function mcp(t, cwd, state) {
   const home = mkdtempSync(join(tmpdir(), 'raytrace-mcp-home-'));
   const child = spawn(process.execPath, [BIN, 'mcp'], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-only-key', RAYTRACE_API_URL: `http://127.0.0.1:${api.address().port}`, RAYTRACE_NO_UPDATE_CHECK: '1' } });
-  t.after(async () => { child.kill(); await new Promise((resolve) => api.close(resolve)); rmSync(home, { recursive: true, force: true }); });
+  const exited = once(child, 'exit').catch(() => {});
+  t.after(async () => {
+    child.kill();
+    await exited;
+    api.closeAllConnections();
+    await new Promise((resolve) => api.close(resolve));
+    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   const waiting = new Map();
+  const failWaiting = (error) => {
+    for (const pending of waiting.values()) pending.reject(error);
+    waiting.clear();
+  };
+  child.on('error', failWaiting);
+  child.on('exit', (code) => failWaiting(new Error(`MCP server exited (${code}) before responding`)));
+  child.stdin.on('error', failWaiting);
   let buffer = '';
   child.stdout.on('data', (chunk) => {
     buffer += chunk;
     for (let end; (end = buffer.indexOf('\n')) >= 0;) {
       const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
-      if (line.trim()) { const message = JSON.parse(line); waiting.get(message.id)?.(message); }
+      if (line.trim()) {
+        const message = JSON.parse(line);
+        const pending = waiting.get(message.id);
+        if (pending) { waiting.delete(message.id); pending.resolve(message); }
+      }
     }
   });
   let next = 1;
-  const rpc = (method, params) => new Promise((resolve) => { const id = next++; waiting.set(id, resolve); child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`); });
+  const rpc = (method, params) => new Promise((resolve, reject) => { const id = next++; waiting.set(id, { resolve, reject }); child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`); });
   const init = (await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } })).result;
   const create = async (args) => { const { result } = await rpc('tools/call', { name: 'create_sandbox', arguments: { connect: false, ...args } }); return { ...result, text: result.content[0].text }; };
   const routes = () => calls.map((call) => `${call.method} ${call.path}`).filter((route) => !route.includes('/beta/'));

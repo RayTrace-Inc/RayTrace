@@ -5,9 +5,10 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseInheritScopes, parseRepoSpec, UsageError } from '../src/sandbox.mjs';
 
-const BIN = new URL('../bin/raytrace.mjs', import.meta.url).pathname;
+const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const PARENT_ID = `rtp-${'1'.repeat(32)}`;
 const CHILD_ID = `rtp-${'2'.repeat(32)}`;
 const MASTER_ID = `mst-${'3'.repeat(32)}`;

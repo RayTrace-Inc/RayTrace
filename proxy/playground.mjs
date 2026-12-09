@@ -101,14 +101,28 @@ async function vmJson(action, id, input, options = {}) {
  * its commit when that call changed nothing, else its parent. Only used when
  * that first snapshot belongs to this step or later, so nothing that ran
  * before the step is skipped. */
-export function snapshotBefore(snapshots, { priorCalls, startedAt }) {
+export function snapshotBefore(snapshots, { priorCalls, startedAt, promptTimes = [], promptIndex = -1, promptAnsweredAt }) {
   const prior = new Set(priorCalls);
   const started = Date.parse(startedAt ?? '');
+  const promptSnapshots = snapshots.filter((snap) => snap.taken_on === 'prompt');
+  // The hook does not record a prompt UUID. Pair by session order only if
+  // the whole sequence accounts for each prompt and agrees with its timing.
+  const tolerance = 5_000;
+  const paired = promptIndex >= 0 && promptSnapshots.length === promptTimes.length
+    && promptSnapshots.every((snap, index) => Math.abs(snap.taken_at_ms - promptTimes[index]) <= tolerance);
+  const promptSnapshot = paired ? promptSnapshots[promptIndex] : null;
+  // With incomplete legacy evidence, the first answer is a safe upper
+  // bound when another prompt follows: its hook can run before its own
+  // transcript timestamp. Keep the late-snapshot allowance otherwise.
+  const nextPrompt = promptTimes[promptIndex + 1];
+  const promptLimit = promptIndex >= 0 && Number.isFinite(nextPrompt)
+    ? Math.min(started + tolerance, nextPrompt - 1, Number.isFinite(promptAnsweredAt) ? promptAnsweredAt : Infinity)
+    : started + tolerance;
   const eligible = snapshots.filter((snap) => (snap.call_id && prior.has(snap.call_id))
-    || (snap.taken_on === 'prompt' && Number.isFinite(started) && snap.taken_at_ms <= started + 5_000));
+    || (snap.taken_on === 'prompt' && (paired ? snap === promptSnapshot : snap.taken_at_ms <= promptLimit)));
   if (eligible.length) return eligible.at(-1);
   const first = snapshots[0];
-  if (!first || (first.call_id && prior.has(first.call_id))) return null;
+  if (!first || first.taken_on !== 'tool' || (first.call_id && prior.has(first.call_id))) return null;
   const commit = first.changed ? first.parent : first.commit;
   return commit ? { ...first, commit, taken_on: 'before-first-call' } : null;
 }

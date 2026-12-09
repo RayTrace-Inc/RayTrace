@@ -50,14 +50,10 @@
   when `RAYTRACE_HOME` is set): `proxy.log` for the local proxy and dashboard,
   `sandbox-vm.log` for Lima VM setup, and `mcp-<action>-<name>-*.log` for MCP
   sandbox actions. See [Find the VM and its logs](#find-the-vm-and-its-logs).
-- **How do I run a checkout without touching my real setup?** Set
-  `RAYTRACE_HOME` to a separate directory, pick another `RAYTACE_PORT` if your
-  main proxy is running on `8797`, and pass `--no-claude-code` to `setup`:
-  ```sh
-  mkdir -p /tmp/rt && echo RAYTACE_PORT=18797 > /tmp/rt/config.env
-  RAYTRACE_HOME=/tmp/rt node bin/raytrace.mjs setup --no-claude-code
-  ```
-  See [Set up](../CONTRIBUTING.md#set-up).
+- **How do I run a checkout without touching my real setup?** Give the checkout
+  its own RayTrace home, Claude settings directory, and port. The
+  [isolated setup example](../CONTRIBUTING.md#set-up) configures all three
+  and leaves the proxy stopped until you start it.
 
 ## Git in a connected sandbox
 

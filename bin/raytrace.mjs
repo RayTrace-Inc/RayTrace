@@ -323,8 +323,14 @@ if (command === 'sandbox') {
   const action = actions[sub];
   if (!sub) { console.error(SANDBOX_HELP); process.exit(2); }
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'sandbox')); process.exit(2); }
-  try { await action(); process.exit(0); }
-  catch (error) { console.error(`raytrace sandbox ${sub}: ${error.message}`); process.exit(error?.exitCode || 1); }
+  // On win32, drain instead of process.exit (see guard below); elsewhere
+  // keep the explicit exit every other branch in this file uses.
+  try { await action(); if (process.platform !== 'win32') process.exit(0); }
+  catch (error) {
+    console.error(`raytrace sandbox ${sub}: ${error.message}`);
+    if (process.platform === 'win32') process.exitCode = error?.exitCode || 1;
+    else process.exit(error?.exitCode || 1);
+  }
 }
 
 if (command === 'master') {
@@ -554,7 +560,7 @@ if (command === 'search') {
   } catch (error) { console.error(`${error.message}\n\n${usage}`); process.exit(2); }
   const { searchCommand } = await import('../src/traces.mjs');
   try {
-    searchCommand(parsed.positionals.join(' '), {
+    const result = searchCommand(parsed.positionals.join(' '), {
       sandbox: parsed.values.sandbox ?? null,
       signatures: Boolean(parsed.values.signatures),
       from: parsed.values.from ?? null,
@@ -563,7 +569,9 @@ if (command === 'search') {
       offset: parsed.values.offset,
       json: Boolean(parsed.values.json),
     });
-    process.exit(0);
+    // Wait for piped JSON output before exiting with the query status.
+    if (parsed.values.json) await new Promise((resolve) => process.stdout.write('', resolve));
+    process.exit(result.error ? 1 : 0);
   } catch (error) {
     console.error(`raytrace search: ${error.message}`);
     process.exit(error?.exitCode === 2 ? 2 : 1);
@@ -585,25 +593,33 @@ const commandUsage = {
   doctor: 'Usage: raytrace doctor [--json]',
   uninstall: 'Usage: raytrace uninstall [--purge] [--yes]',
 };
-let flags;
-try {
-  ({ values: flags } = parseArgs({ args: rest, strict: true, options: commandOptions[command] ?? {} }));
-} catch (error) { console.error(`${error.message}\n\n${commandUsage[command] ?? `Usage: raytrace ${command}`}`); process.exit(2); }
+// On win32 the sandbox branch above drains instead of process.exit()
+// (success and failure alike): exiting with fetch handles still closing
+// aborts in libuv (UV_HANDLE_CLOSING). On other platforms it exits
+// explicitly as before and never reaches here, so reaching here with
+// command === 'sandbox' means the win32 sandbox branch already ran —
+// skip the fallthrough dispatch for it.
+if (command !== 'sandbox') {
+  let flags;
+  try {
+    ({ values: flags } = parseArgs({ args: rest, strict: true, options: commandOptions[command] ?? {} }));
+  } catch (error) { console.error(`${error.message}\n\n${commandUsage[command] ?? `Usage: raytrace ${command}`}`); process.exit(2); }
 
-const actions = {
-  setup: () => commands.setup(flags),
-  start: () => commands.startCommand(),
-  stop: () => commands.stopCommand(),
-  status: () => commands.statusCommand(),
-  open: () => commands.openCommand(),
-  doctor: () => commands.doctor(flags),
-  uninstall: () => commands.uninstall(flags),
-};
-const run = actions[command];
+  const actions = {
+    setup: () => commands.setup(flags),
+    start: () => commands.startCommand(),
+    stop: () => commands.stopCommand(),
+    status: () => commands.statusCommand(),
+    open: () => commands.openCommand(),
+    doctor: () => commands.doctor(flags),
+    uninstall: () => commands.uninstall(flags),
+  };
+  const run = actions[command];
 
-if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
-  console.error(unknownCommand(command, names)); process.exit(2);
+  if (!run) {
+    const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
+    console.error(unknownCommand(command, names)); process.exit(2);
+  }
+  try { await run(); }
+  catch (error) { console.error(`raytrace ${command}: ${error.message}`); process.exitCode = 1; }
 }
-try { await run(); }
-catch (error) { console.error(`raytrace ${command}: ${error.message}`); process.exitCode = 1; }

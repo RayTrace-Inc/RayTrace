@@ -21,3 +21,10 @@ test('CLI: ordinary runner status and missing results stay distinct', () => {
   assert.equal(result({output: 'exec_command failed: Rejected(policy)'}).state, 'rejected');
   assert.equal(reportedResult([], 'c1').state, 'none');
 });
+
+test('CLI: sumMetric ignores undefined metric fields instead of returning NaN', async () => {
+  const { sumMetric } = await import('../dashboard/app/trace-utils.ts');
+  assert.equal(sumMetric([{ id: '1', model: 'm', startedAt: '2026-12-08T00:00:00Z', completedAt: null, cost: 0.001, durationMs: null, input: null, output: null }], 'input'), null);
+  assert.equal(sumMetric([{ id: '1', model: 'm', startedAt: '2026-12-08T00:00:00Z', completedAt: null, cost: 0.001 }], 'input'), null);
+  assert.equal(sumMetric([{ id: '1', model: 'm', startedAt: '2026-12-08T00:00:00Z', completedAt: null, cost: 0.001, durationMs: null, input: 180, output: 45 }, { id: '2', model: 'm', startedAt: '2026-12-08T00:00:01Z', completedAt: null, cost: 0.002 }], 'input'), 180);
+});

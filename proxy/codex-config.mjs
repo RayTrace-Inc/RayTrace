@@ -4,6 +4,20 @@ import { randomUUID } from 'node:crypto';
 // Where `raytrace codex` hands Codex the local API token (codex.mjs).
 export const TOKEN_ENV = 'RAYTRACE_API_TOKEN';
 
+// Keys the launcher inherits from RayTrace's own settings that Codex must not
+// see. The proxy swaps the local token for the OpenRouter key upstream, so
+// Codex never needs the real one; with it, Codex could call OpenRouter
+// directly and skip the recording.
+export const HIDDEN_FROM_CODEX = ['OPENROUTER_API_KEY', 'RAYTRACE_API_KEY'];
+
+/** The environment Codex runs with: the caller's, minus RayTrace's keys, plus the local token. */
+export function codexEnv(env, token) {
+  const out = { ...env };
+  for (const name of HIDDEN_FROM_CODEX) delete out[name];
+  out[TOKEN_ENV] = token ?? '';
+  return out;
+}
+
 export function codexArgs(config, args, port = '8797') {
   if (config.mode !== 'openrouter') return args;
   const forwarded = [];

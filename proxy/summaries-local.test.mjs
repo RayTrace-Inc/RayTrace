@@ -10,7 +10,6 @@ import { readToken } from './local-token.mjs';
 
 async function startProxy(t, envOverrides) {
   const dir = await mkdtemp(join(tmpdir(), 'raytace-local-summary-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'proxy/raytace-proxy.mjs'], {
     env: {
       ...process.env,
@@ -23,7 +22,14 @@ async function startProxy(t, envOverrides) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
-  t.after(async () => { if (child.exitCode === null) child.kill('SIGTERM'); await exited; });
+  t.after(async () => {
+    try {
+      if (child.exitCode === null) child.kill('SIGTERM');
+      await exited;
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => {
       const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/);
