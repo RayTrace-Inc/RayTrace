@@ -50,7 +50,7 @@ globalThis.fetch=async (url,init)=>{
 };`);
   writeFileSync(join(dir,'mode.json'),'{}');
   return {dir,state,transcript,run() {
-    const result=spawnSync(process.execPath,['--import',preloader,hook],{
+    const result=spawnSync(process.execPath,['--import',pathToFileURL(preloader).href,hook],{
       input:JSON.stringify({session_id:session,transcript_path:transcript,hook_event_name:'Stop'}),
       encoding:'utf8',timeout:15000,maxBuffer:1024*1024,
     });
@@ -187,7 +187,7 @@ globalThis.fetch=async (url,init)=>{
   return {
     dir, folder, line,
     run(event = 'Stop') {
-      const result = spawnSync(process.execPath, ['--import', preloader, hook], {
+      const result = spawnSync(process.execPath, ['--import', pathToFileURL(preloader).href, hook], {
         input: JSON.stringify({ session_id: session, transcript_path: transcript, hook_event_name: event }), encoding: 'utf8', timeout: 15000 });
       assert.equal(result.status, 0, result.stderr);
     },

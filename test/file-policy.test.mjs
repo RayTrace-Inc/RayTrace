@@ -276,7 +276,41 @@ test('a symlink inside the workspace is matched by its real target', (t) => {
 
 test('canonicalizePath leaves a lexical result when nothing exists', () => {
   assert.equal(canonicalizePath('/workspace/a/../b', { workspaceRoot: '/workspace' }), '/workspace/b');
+  assert.equal(canonicalizePath('a/../b', { workspaceRoot: '/workspace' }), '/workspace/b');
   assert.equal(canonicalizePath('~/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node' }), '/home/node/.ssh/id_rsa');
+});
+
+test('guest POSIX paths evaluate lexically under win32 host semantics', () => {
+  const parsed = policy('');
+  const originalPlatform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    const opts = { workspaceRoot: '/workspace', homeDir: '/home/node' };
+    const inside = evaluateFileAccess(parsed, '/workspace/.env', opts);
+    assert.equal(inside.inside_workspace, true);
+    assert.equal(inside.action, 'warn'); // default **/.env* rule
+    const escaped = evaluateFileAccess(parsed, 'a/../../etc/passwd', opts);
+    assert.equal(escaped.inside_workspace, false);
+    assert.equal(escaped.action, 'warn'); // outside_workspace
+    const ssh = evaluateFileAccess(parsed, '~/.ssh/id_rsa', opts);
+    assert.equal(ssh.action, 'deny');
+    assert.equal(ssh.rule, '~/.ssh/**');
+    // Drive-letter host paths only mean something under the real win32
+    // path module; stubbing platform does not change host resolve().
+    if (originalPlatform === 'win32') {
+      const hostPath = evaluateFileAccess(parsed, 'C:\\ws\\.env', { workspaceRoot: 'C:\\ws', homeDir: 'C:\\Users\\x' });
+      assert.equal(hostPath.inside_workspace, true);
+    }
+    // Decision on record: guest symlinks are not followed on win32 hosts
+    // (there is no guest fs on the host to resolve them in), so a guest
+    // link into ~/.ssh does not match the ~/.ssh/** deny — the lexical
+    // in-workspace path is what gets evaluated.
+    const viaLink = evaluateFileAccess(parsed, '/workspace/link-to-ssh', opts);
+    assert.equal(viaLink.canonical_path, '/workspace/link-to-ssh');
+    assert.equal(viaLink.action, 'allow');
+  } finally {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  }
 });
 
 // ---------------------------------------------------------------------------

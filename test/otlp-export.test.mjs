@@ -40,6 +40,21 @@ test('scopes reused call IDs to their exchange and clamps reversed timestamps', 
   assert.equal(tools[1].startTimeUnixNano, tools[1].endTimeUnixNano);
 });
 
+test('scopes reused IDs in one exchange by output position', () => {
+  const trace = { ...sample,
+    events: [{ ...sample.events[0], output_index: 0 }, { ...sample.events[0], output_index: 1 }],
+    callVerifications: [{ ...sample.callVerifications[0], output_index: 0, pid: 42 },
+      { ...sample.callVerifications[0], output_index: 1, pid: 99 }] };
+  const tools = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans.filter(s => s.name === 'execute_tool bash');
+  assert.deepEqual(tools.map(s => s.events[0].attributes.find(a => a.key === 'process.pid').value.intValue), ['42', '99']);
+});
+
+test('does not guess when old records omit positions for reused IDs', () => {
+  const trace = { ...sample, events: [sample.events[0], sample.events[0]] };
+  const tools = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans.filter(s => s.name === 'execute_tool bash');
+  assert.ok(tools.every(s => !s.events));
+});
+
 test('posts OTLP JSON and reports HTTP and partial rejection errors', async (t) => {
   const received = [];
   const server = createServer((req, res) => {
@@ -61,4 +76,20 @@ test('posts OTLP JSON and reports HTTP and partial rejection errors', async (t) 
   assert.deepEqual(received[0], { path: '/v1/traces', type: 'application/json', body });
   await assert.rejects(sendOtlp(body, `${endpoint}/error`), /HTTP 503/);
   await assert.rejects(sendOtlp(body, `${endpoint}/partial`), /rejected 1 spans/);
+});
+
+test('OTLP export recognizes tool_call_id on tool call events', () => {
+  const otlp = JSON.parse(formatTraceOtlp({
+    id: 'trace-otlp-chat',
+    provider: 'openrouter',
+    startedAt: '2026-12-08T00:00:00Z',
+    endedAt: '2026-12-08T00:00:02Z',
+    requests: [{ id: 'ex1', model: 'gpt-4o-mini', startedAt: '2026-12-08T00:00:00Z', completedAt: '2026-12-08T00:00:02Z' }],
+    events: [{ kind: 'test', title: 'Tool call: Bash', exchange_id: 'ex1', output_index: 0, time: '2026-12-08T00:00:01Z', raw: JSON.stringify({ tool_call_id: 'call_chat_otlp', name: 'Bash' }) }],
+    callVerifications: [{ exchange_id: 'ex1', call_id: 'call_chat_otlp', output_index: 0, verified: true, status: 'completed', pid: 44 }],
+  }));
+  const toolSpan = otlp.resourceSpans[0].scopeSpans[0].spans.find((s) => s.name === 'execute_tool Bash');
+  assert.ok(toolSpan);
+  assert.equal(toolSpan.attributes.find((a) => a.key === 'gen_ai.tool.call.id')?.value.stringValue, 'call_chat_otlp');
+  assert.equal(toolSpan.events?.[0]?.name, 'runtime.process');
 });

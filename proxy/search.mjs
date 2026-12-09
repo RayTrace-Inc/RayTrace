@@ -177,7 +177,7 @@ export function parseSearchQuery(input = '') {
     if (!token.phrase) {
       const bare = token.value.toLowerCase();
       if (!token.negated && (bare === 'failed' || bare === 'failure')) { filters.push({ field: 'outcome', value: 'failed', negated: false }); continue; }
-      const fieldMatch = token.value.match(/^([a-z_]+):(.*)$/i);
+      const fieldMatch = /^[a-z][a-z0-9+.-]*:\/\//i.test(token.value) ? null : token.value.match(/^([a-z_]+):(.*)$/i);
       if (fieldMatch) {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
         if (KNOWN_FIELDS.has(field)) { filters.push({ field, value: fieldMatch[2], negated: token.negated }); continue; }
@@ -389,8 +389,9 @@ export function runSearch(db, { q = '', fromMs = null, toMs = null, limit = 50, 
 
   const summaryRow = db.prepare(`SELECT COUNT(*) AS total,
       SUM(CASE WHEN se.outcome = 'failed' THEN 1 ELSE 0 END) AS failed,
-      SUM(CASE WHEN se.outcome_reported != 'unknown' AND se.outcome_observed != 'unknown'
-        AND se.outcome_reported != se.outcome_observed THEN 1 ELSE 0 END) AS mismatched,
+      SUM(CASE WHEN (se.outcome_reported != 'unknown' AND se.outcome_observed != 'unknown'
+          AND se.outcome_reported != se.outcome_observed)
+        OR (se.reported_check IS NOT NULL AND se.reported_check != 'agrees') THEN 1 ELSE 0 END) AS mismatched,
       SUM(CASE WHEN se.http_status >= 400 THEN 1 ELSE 0 END) AS http_errors
     ${MATCHED}`).get();
 

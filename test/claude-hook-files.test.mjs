@@ -42,8 +42,27 @@ for (const tool of ['Write', 'Edit', 'MultiEdit']) {
   });
 }
 
-test('never refuses Read, even of a restricted file', async () => {
+test('never refuses Read, NotebookRead, Grep, Glob, or LS on a restricted file', async () => {
   assert.equal(await before('Read', '/workspace/config/keys.js'), null);
+  for (const [tool, tool_input] of [
+    ['NotebookRead', { notebook_path: '/workspace/config/keys.js' }],
+    ['Grep', { pattern: 'key', path: '/workspace/config/keys.js' }],
+    ['Glob', { pattern: 'keys.js', path: '/workspace/config' }],
+    ['LS', { path: '/workspace/config' }],
+  ]) {
+    const answer = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [hookPath], { env });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('close', (code) => {
+        if (code !== 0) return reject(new Error(`hook exited ${code}`));
+        try { resolve(out.trim() ? JSON.parse(out).hookSpecificOutput : null); } catch { reject(new Error(`Unexpected hook output: ${out}`)); }
+      });
+      child.stdin.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: 'toolu_files_2',
+        tool_input, cwd: '/workspace', permission_mode: 'bypassPermissions' }));
+    });
+    assert.equal(answer, null, tool);
+  }
 });
 
 test('says nothing before a tool on a file that is not restricted', async () => {

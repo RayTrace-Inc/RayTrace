@@ -91,3 +91,10 @@ test('proposedCommand shows the command a call proposed, without the shell wrapp
   assert.equal(proposedCommand({ command: ['ls', '-la'] }), 'ls -la');
   assert.equal(proposedCommand('*** Begin Patch\n*** Update File: src/app.ts\n*** End Patch'), 'edited src/app.ts');
 });
+
+test('replayEligibility accepts Responses routes with query strings and rejects non-Responses sub-routes', () => {
+  assert.equal(replayEligibility({ ...entry(), route: '/v1/responses?beta=1' }), null);
+  assert.equal(replayEligibility({ ...entry(), route: '/v1/responses?api-version=2025-04-01' }), null);
+  assert.match(replayEligibility({ ...entry(), route: '/v1/responses/compact?beta=1' }), /Responses captures only/);
+  assert.match(replayEligibility({ ...entry(), route: '/v1/messages?beta=true' }), /Responses captures only/);
+});

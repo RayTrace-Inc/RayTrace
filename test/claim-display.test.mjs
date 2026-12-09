@@ -20,9 +20,30 @@ test('exports build and file warnings with their exchange and escapes HTML', () 
   assert.doesNotMatch(html, /<script>/);
 });
 
+test('exports test-run warnings with their exchange, reason and observed runs', () => {
+  const warning = { reason: 'no_test_run', claim: 'All tests pass.', summary: 'Claimed tests passed, but no test run was recorded.', detail: 'Checked 3 earlier calls.', command: null, exit_code: null, observedRuns: 0 };
+  const trace = { id: 'tests', events: [
+    { kind: 'event', title: 'Model answer', exchange_id: 'e2', output_index: 0, testClaims: [{ ...warning, summary: `${warning.summary} <script>alert(1)</script>` }] },
+  ] };
+  const json = JSON.parse(formatTraceJson(trace));
+  assert.deepEqual(json.trace.test_claims, [{ ...warning, summary: `${warning.summary} <script>alert(1)</script>`, exchange_id: 'e2', output_index: 0 }]);
+  const markdown = formatTraceMarkdown(trace);
+  assert.match(markdown, /Claims that didn't check out/);
+  assert.match(markdown, /Claimed tests passed, but no test run was recorded\./);
+  assert.doesNotMatch(markdown, /<script>/);
+  const html = formatTraceHtml(trace);
+  assert.match(html, /Claims that didn't check out/);
+  assert.match(html, /Claimed tests passed, but no test run was recorded\./);
+  assert.match(html, /&lt;script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+});
+
 test('exports remain usable for old traces without warnings', () => {
   const trace = { id: 'old', events: [] };
-  assert.deepEqual(JSON.parse(formatTraceJson(trace)).trace.claim_flags, []);
+  const json = JSON.parse(formatTraceJson(trace)).trace;
+  assert.deepEqual(json.claim_flags, []);
+  assert.deepEqual(json.file_claims, []);
+  assert.deepEqual(json.test_claims, []);
   assert.doesNotMatch(formatTraceMarkdown(trace), /Claims that didn't check out/);
   assert.doesNotMatch(formatTraceHtml(trace), /Claims that didn't check out/);
 });
