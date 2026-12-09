@@ -292,3 +292,18 @@ test('find names the place it looked under, not the pattern, and says when it de
   // `-delete` is a change to the project, not a look.
   assert.equal(run('/bin/bash', '-c', 'find . -name "*.log" -delete'), 'deleted files named *.log under .');
 });
+
+test('a redirect into a quoted name describes the whole name, not the opening quote', () => {
+  // Claude Code and Codex both hand the shell one string, so a path with a
+  // space arrives quoted; the collector records that argv verbatim.
+  const run = (...argv) => {
+    const { commands } = fold([exec(1, 265, 156, argv), exit(2, 265, 0)]);
+    return describeAll(commands)[0].description;
+  };
+  assert.equal(run('/bin/bash', '-c', 'echo hi > "my report.md"'), 'wrote my report.md');
+  assert.equal(run('/bin/bash', '-c', 'printf %s x > "notes with space.txt"'), 'wrote notes with space.txt');
+  // A `>` inside the quoted text is text, and the plain and appending forms stay as they were.
+  assert.equal(run('/bin/bash', '-c', 'echo "a > b" > out.txt'), 'wrote out.txt');
+  assert.equal(run('/bin/bash', '-c', 'echo hi >> log.txt'), 'wrote log.txt');
+  assert.equal(run('/bin/bash', '-c', 'echo hi > plain.txt'), 'wrote plain.txt');
+});

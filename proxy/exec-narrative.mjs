@@ -253,6 +253,17 @@ export function fold(events) {
 // asks a model -- clearly marked as a model's reading, never as observation.
 
 const clip = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
+/** The word a shell would read at `text[at]`: a quoted run kept whole (quotes
+ * off), else bare text up to the next space. `""` when nothing is there. */
+function shellWordAt(text, at) {
+  const quote = text[at];
+  if (quote === '"' || quote === "'") {
+    const end = text.indexOf(quote, at + 1);
+    return end === -1 ? text.slice(at + 1) : text.slice(at + 1, end);
+  }
+  return (text.slice(at).match(/^\S+/) ?? [''])[0];
+}
+
 /** Last two path segments: enough to recognise, short enough to read. */
 const shortPath = (value) => {
   const parts = String(value).replace(/\/+$/, '').split('/').filter(Boolean);
@@ -401,8 +412,22 @@ export function attributeMarked(commands) {
  * name rides along in brackets where a reader may not know it (`pwd`).
  */
 function describeClause(clause) {
-  const written = clause.match(/^(?:cat|echo|printf)\b[^>]*>{1,2}\s*(\S+)/);
-  if (written) return `wrote ${shortPath(written[1])}`;
+  if (/^(?:cat|echo|printf)\b/.test(clause)) {
+    // `echo hi > "my report.md"` writes one file whose name holds spaces, not
+    // a file called `"my`; a `>` inside quotes is text, not a redirect.
+    let at = -1; let quote = null;
+    for (let i = 0; i < clause.length; i += 1) {
+      const ch = clause[i];
+      if (quote) { if (ch === quote) quote = null; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (ch === '>') { at = i + 1; break; }
+    }
+    if (at !== -1) {
+      while (clause[at] === '>' || clause[at] === ' ' || clause[at] === '\t') at += 1;
+      const target = shellWordAt(clause, at);
+      if (target) return `wrote ${shortPath(target)}`;
+    }
+  }
   const clean = clause.replace(/\s*\d*>&\d+/g, '').replace(/\s*\d*>>?\s*\S+/g, '').replace(/\s*<\s*\S+/g, '').trim();
   const words = shellWords(clean);
   const settings = [];
