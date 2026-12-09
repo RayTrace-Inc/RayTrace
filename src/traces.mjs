@@ -1,6 +1,7 @@
 // `raytrace traces` & `raytrace search`: offline trace listing and Splunk-style
 // search over the local evidence store (~/.raytrace/evidence.db).
 import { existsSync } from 'node:fs';
+import { loadEgressPolicy } from './egress-policy.mjs';
 import { loadFilePolicy } from './file-policy.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { promptAsWritten } from '../proxy/prompt-traces.mjs';
@@ -60,6 +61,17 @@ export function localPolicyResolver({ boxes = registry(), cwd = process.cwd() } 
   return async (sandboxId) => {
     const root = sandboxId ? boxes[sandboxId]?.root : null;
     return root ? { policy: load(root), workspaceRoot: '/workspace', homeDir: '/home/node' } : load(cwd);
+  };
+}
+
+/** The egress policy each trace is judged by, for `readTraces`' egressForSandbox:
+ * a registered local sandbox's run by its project's `.raytrace/egress.yaml` as
+ * it is now, wherever the command runs; any other run by the current folder. */
+export function localEgressResolver({ boxes = registry(), cwd = process.cwd() } = {}) {
+  const load = (projectRoot, env) => { try { return loadEgressPolicy({ projectRoot, ...(env ? { env } : {}) }); } catch { return null; } };
+  return (sandboxId) => {
+    const root = sandboxId ? boxes[sandboxId]?.root : null;
+    return root ? load(root, {}) : load(cwd);
   };
 }
 

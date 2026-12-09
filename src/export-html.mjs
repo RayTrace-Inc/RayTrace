@@ -157,10 +157,12 @@ function filesSection(calls) {
   return `${rows.length ? `<table><thead><tr><th>File</th><th>Change</th><th>Lines</th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${big}`;
 }
 
-function networkSection(calls) {
+function networkSection(calls, egressPolicy = null) {
   const destinations = new Set(calls.flatMap((c) => c.network ?? []));
   if (!destinations.size) return '<p class="muted">No network destinations were recorded.</p>';
-  return `<ul class="plain">${[...destinations].sort().map((d) => `<li><code>${escapeHtml(d)}</code></li>`).join('')}</ul>`;
+  const denied = new Set(egressPolicy?.denied ?? []);
+  return `<ul class="plain">${[...destinations].sort().map((d) =>
+    `<li><code>${escapeHtml(d)}</code>${denied.has(d) ? ` ${badge('denied', 'failed')}` : ''}</li>`).join('')}</ul>`;
 }
 
 const STYLE = `
@@ -236,7 +238,7 @@ ${commandsSection(calls)}
 <h2>Files changed</h2>
 ${filesSection(calls)}
 <h2>Network destinations</h2>
-${networkSection(calls)}
+${networkSection(calls, trace.egress_policy)}
 </main>
 <footer>Made with RayTrace. This file works offline and loads nothing from the internet.</footer>
 </body>

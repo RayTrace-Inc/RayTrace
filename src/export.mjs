@@ -7,7 +7,7 @@ import { formatTraceHtml } from './export-html.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { createRedactor, redactionSettings } from '../proxy/redact.mjs';
-import { localPolicyResolver } from './traces.mjs';
+import { localEgressResolver, localPolicyResolver } from './traces.mjs';
 
 const VERSION = '1.0.0';
 export const FORMATS = ['markdown', 'json', 'html', 'otlp'];
@@ -101,6 +101,7 @@ export function formatTraceJson(trace) {
       claim_flags: trace.claimFlags ?? [],
       file_claims: (trace.events ?? []).flatMap((event) => (event.fileClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
       test_claims: (trace.events ?? []).flatMap((event) => (event.testClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
+      ...(trace.egress_policy ? { egress_policy: trace.egress_policy } : {}),
       call_verifications: trace.callVerifications ?? [],
     },
   };
@@ -237,10 +238,13 @@ export function formatTraceMarkdown(trace) {
     lines.push('');
   }
   const destinations = [...new Set((trace.callVerifications ?? []).flatMap((call) => call.network ?? []))].sort();
+  const deniedDestinations = new Set(trace.egress_policy?.denied ?? []);
   if (destinations.length) {
     lines.push('## Network destinations');
     lines.push('');
-    for (const destination of destinations) lines.push(`- ${inlineCode(destination)}`);
+    for (const destination of destinations) {
+      lines.push(`- ${inlineCode(destination)}${deniedDestinations.has(destination) ? ' — **denied by egress policy**' : ''}`);
+    }
     lines.push('');
   }
 
@@ -284,8 +288,9 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
       includeHistory: true,
       evidence: true,
       includeActivity: cleanFormat === 'otlp',
-      // File-policy verdicts as the dashboard gives them, from any folder.
+      // File-policy and egress-policy verdicts as the dashboard gives them, from any folder.
       policyForSandbox: localPolicyResolver(),
+      egressForSandbox: localEgressResolver(),
       // Mask complete arguments and answers before their previews are shortened.
       redactPreview: (value) => redactor.redactValue(value).value,
     });
