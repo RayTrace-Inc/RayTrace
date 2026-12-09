@@ -791,7 +791,7 @@ export function extractToolFileTargets(toolName, args) {
   const targets = [];
   const seen = new Set();
   const operation = toolOperation(name);
-  const directKeys = ['file_path', 'notebook_path', 'target_file', 'target_path', 'file', 'filename', 'path'];
+  const directKeys = ['file_path', 'filePath', 'absolute_path', 'dir_path', 'notebook_path', 'target_file', 'target_path', 'file', 'filename', 'path'];
   for (const key of directKeys) {
     const value = input[key];
     if (typeof value === 'string') pushPath(targets, value, operation, seen);
