@@ -183,7 +183,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
       onSelect={(id) => go({ view: 'prompts', trace: id, box: place.box })}
       onOpen={(view, id) => go({ view, trace: id })} onOpenStep={(id, callId) => go({ view: 'calls', trace: id, call: callId })} canOpen={shows} />}
 
-    {place.view === 'search' && shows('search') && <SearchView key={place.q} initialQuery={place.q}
+    {place.view === 'search' && shows('search') && <SearchView initialQuery={place.q}
       onQuery={(q) => go({ view: 'search', trace: place.trace, q })}
       onOpenCall={(traceId, callId) => go({ view: 'calls', trace: traceId, call: callId })}
       onOpenTrace={(traceId) => go({ view: 'prompts', trace: traceId })}
