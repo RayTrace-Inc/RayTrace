@@ -94,7 +94,7 @@ test('bridge relay -> provider routing -> SQLite openEvidenceStore -> readTraces
   assert.equal(storedRaw.includes(geminiKey) || storedRaw.includes('key='), false);
 });
 
-test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerateContent and un-sessioned call_id scope', async () => {
+test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerateContent and isolate un-sessioned call_ids', async () => {
   const streamedChunks = [
     { candidates: [{ content: { role: 'model', parts: [{ text: 'Checking files. ' }] } }] },
     { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'ls -la' } } }] } }], usageMetadata: { promptTokenCount: 42, candidatesTokenCount: 15 } },
@@ -117,31 +117,24 @@ test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerat
     { input: 42, output: 15, cost: null, durationMs: 2000 },
   );
 
-  // Without session_id, call_id must stay stable across exchanges of the same conversation so functionResponse matches functionCall.
-  const firstTurn = { role: 'user', parts: [{ text: 'check working directory' }] };
-  const ex1 = normalizeGeminiExchange({
-    span_id: 'host_ex_1',
+  // Separate un-sessioned runs starting with identical prompts must fall back to span_id and never collide on call_id.
+  const identicalPrompt = { role: 'user', parts: [{ text: 'run the tests' }] };
+  const toolReply = { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test' } } }] } }] };
+  const run1 = normalizeGeminiExchange({
+    span_id: 'host_run_1',
     session_id: null,
     provider: 'gemini',
-    request: { payload: { contents: [firstTurn] } },
-    response: { payload: { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'pwd' } } }] } }] } },
+    request: { payload: { contents: [identicalPrompt] } },
+    response: { payload: toolReply },
   });
-  const ex2 = normalizeGeminiExchange({
-    span_id: 'host_ex_2',
+  const run2 = normalizeGeminiExchange({
+    span_id: 'host_run_2',
     session_id: null,
     provider: 'gemini',
-    request: {
-      payload: {
-        contents: [
-          firstTurn,
-          { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'pwd' } } }] },
-          { role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: '/workspace' } } }] },
-        ],
-      },
-    },
-    response: { payload: { candidates: [{ content: { role: 'model', parts: [{ text: '/workspace' }] } }] } },
+    request: { payload: { contents: [identicalPrompt] } },
+    response: { payload: toolReply },
   });
-  assert.equal(ex1.response.payload.output[0].call_id, ex2.request.payload.input[1].call_id);
+  assert.notEqual(run1.response.payload.output[0].call_id, run2.response.payload.output[0].call_id);
 
   // End-to-end SQLite storage + readTraces for JSON-array :streamGenerateContent
   const dir = mkdtempSync(join(tmpdir(), 'rt-gem-arr-'));

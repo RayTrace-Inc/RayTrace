@@ -18,20 +18,11 @@ export const isGeminiExchange = (row) => Boolean(row && (row.provider === 'gemin
 const stableCallId = (scope, idx, name) => `gemini_${createHash('sha1').update(`${scope ?? ''}:${idx}:${name}`).digest('hex').slice(0, 12)}`;
 const textOf = (parts) => (Array.isArray(parts) ? parts.filter((p) => typeof p?.text === 'string' && !p?.thought).map((p) => p.text).join('') : '');
 
-function conversationScope(row, reqPayload) {
-  if (row.session_id) return row.session_id;
-  if (row.agent_session_id) return row.agent_session_id;
-  if (Array.isArray(reqPayload.contents) && reqPayload.contents.length) {
-    return `gemini_${createHash('sha1').update(JSON.stringify(reqPayload.contents[0])).digest('hex').slice(0, 12)}`;
-  }
-  return row.span_id ?? 'gemini';
-}
-
 /** Normalizes a Gemini exchange (JSON or SSE stream) into `{ request, response, metrics }`. */
 export function normalizeGeminiExchange(row) {
   if (!isGeminiExchange(row)) return row;
   const reqPayload = row.request?.payload ?? {}, resPayload = row.response?.payload ?? {};
-  const scope = conversationScope(row, reqPayload);
+  const scope = row.session_id ?? row.span_id ?? 'gemini';
   const input = [], callIdsByName = new Map();
   let callCounter = 0;
 
