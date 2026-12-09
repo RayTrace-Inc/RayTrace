@@ -51,7 +51,11 @@ export function prepareRelease({ cwd, prNumber, bump }) {
     const latest = [pkg.version, ...tags.map((tag) => tag.slice(1))].sort(newer).at(-1);
     const version = nextVersion(latest, bump);
     const tag = `v${version}`;
-    execFileSync('npm', ['version', version, '--no-git-tag-version', '--ignore-scripts', '--allow-same-version'], { cwd, stdio: 'inherit' });
+    // On Windows npm is npm.cmd, which execFileSync cannot launch directly; go through cmd.exe.
+    const [npmFile, npmArgs] = process.platform === 'win32'
+      ? ['cmd.exe', ['/c', 'npm', 'version', version, '--no-git-tag-version', '--ignore-scripts', '--allow-same-version']]
+      : ['npm', ['version', version, '--no-git-tag-version', '--ignore-scripts', '--allow-same-version']];
+    execFileSync(npmFile, npmArgs, { cwd, stdio: 'inherit' });
     git('add', 'package.json', 'package-lock.json');
     git('commit', '-m', `Release ${version}`, '-m', `Release-PR: #${prNumber}`);
     git('tag', '-a', tag, '-m', version);
