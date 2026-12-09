@@ -386,8 +386,14 @@ test('forgetSessions deletes call_assessments and search_events of the removed s
   store.putCommandDescription('ls', 'listed files');
   store.putExplanation('exp_shared', { hypotheses: [] });
   store.recordProxyError({ trace_id: 't1', timestamp: new Date().toISOString(), provider: 'openai', route: '/v1/responses', error: 'err' });
+  const keepTurn = one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', 'e_keep').turn_id;
+  const dropTurn = one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', 'e_drop').turn_id;
+  store.recordHumanLabel(keepTurn, { correct: true });
+  store.recordHumanLabel(dropTurn, { correct: false, firstBadStep: 'call_drop', reason: 'secret note' });
 
   assert.equal(store.forgetSessions([otherSession]), 1);
+  assert.ok(store.humanLabelForTrace(keepTurn));
+  assert.equal(store.humanLabelForTrace(dropTurn), null);
   assert.ok(store.getCallAssessment('k_keep'));
   assert.equal(store.getCallAssessment('k_drop'), null);
   assert.equal(store.getCommandDescription('ls'), 'listed files');

@@ -1086,6 +1086,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
           `DELETE FROM exchange_summaries WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM lab_experiments WHERE exchange_id IN (${exchanges}) OR id IN (${marks})`,
           `DELETE FROM agent_exchanges WHERE session_id IN (${sessions})`,
+          `DELETE FROM human_labels WHERE trace_id IN (SELECT id FROM agent_turns WHERE session_id IN (${sessions}))`,
           `DELETE FROM agent_turns WHERE session_id IN (${sessions})`,
         ]) {
           const uses = (sql.match(/\?/g) || []).length / externalIds.length;
