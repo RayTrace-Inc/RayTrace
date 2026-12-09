@@ -7,7 +7,7 @@ export function normalizeChatCompletion(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const choices = Array.isArray(payload.choices) ? payload.choices : [];
   let message = choices.find((choice) => choice?.index === 0)?.message ?? choices[0]?.message;
-  if (!message && Array.isArray(payload.events)) {
+  if (!message && payload.stream && Array.isArray(payload.events)) {
     let text = '';
     const tools = new Map();
     for (const event of payload.events) {
