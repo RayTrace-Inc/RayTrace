@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { Sheet, SheetTrigger, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { actions, alignActions, metrics, answer, contextText, firstDifference, comparisonLimits, type ComparisonTrace } from './run-comparison-data';
+import { actions, alignActions, metrics, answer, contextText, firstDifference, comparisonLimits, identityModels, comparisonLoadAction, type ComparisonTrace } from './run-comparison-data';
 function TextDiff({ title, a, b }: { title: string; a: string; b: string }) {
   const left=new Set(a.split('\n')),right=new Set(b.split('\n'));
   return <details className="compare-detail"><summary>{title} · {a===b ? 'Same' : 'Different'}</summary><p>Highlighted lines occur only on that side.</p><details><summary>How this is measured</summary><p>Line order is preserved; this is not a word-level diff.</p></details><div className="compare-pair">{[a,b].map((text,side)=><div key={side}><h4>{side ? 'Comparison' : 'Baseline'}</h4><pre>{text.split('\n').map((line,i)=><span className={!(side ? left : right).has(line) ? 'diff-line' : ''} key={i}>{line || ' '} {'\n'}</span>)}</pre></div>)}</div></details>;
@@ -28,7 +28,7 @@ function Results({ a,b }: {a: ComparisonTrace;b: ComparisonTrace}) {
       <a href={`?view=calls&trace=${encodeURIComponent(trace.id)}${(side?difference?.b:difference?.a)?.callId?`&call=${encodeURIComponent((side?difference?.b:difference?.a)!.callId!)}`:''}`}>Open {side?'comparison':'baseline'} evidence</a>
       {difference && <pre>{JSON.stringify((side?difference.b:difference.a)??(side?difference.comparisonEvidence:difference.baselineEvidence),null,2)}</pre>}</div>)}</div>
     {!!limits.length&&<details open><summary>Limits of this comparison</summary><ul>{limits.map(text=><li key={text}>{text}</li>)}</ul></details>}
-    </section><div className="compare-pair compare-identities">{[a,b].map((t,i)=><div key={t.id}><h3>{i?'Comparison':'Baseline'}</h3><p>{t.provider} · {[...new Set(t.requests?.map(r=>r.model) ?? [t.model])].join(', ')}</p><small>{new Date(t.startedAt).toLocaleString()}</small></div>)}</div>
+    </section><div className="compare-pair compare-identities">{[a,b].map((t,i)=><div key={t.id}><h3>{i?'Comparison':'Baseline'}</h3><p>{t.provider} · {identityModels(t).join(', ') || 'Unknown model'}</p><small>{new Date(t.startedAt).toLocaleString()}</small></div>)}</div>
     <p className="compare-notice">{a.promptRaw!==undefined&&b.promptRaw!==undefined?(a.promptRaw===b.promptRaw?'Starting prompts match.':'Starting prompts differ.'):'Full starting prompts unavailable.'}</p><details className="compare-detail"><summary>How this is measured</summary><p className="compare-note">Review captured context below before interpreting changes. Lower cost or time does not establish answer quality.</p></details>
     <div className="metrics-table"><table><thead><tr><th>Metric</th><th>Baseline</th><th>Comparison</th><th>Change (B − A)</th></tr></thead><tbody>{fields.map(([key,label,unit])=>{const x=ma[key],y=mb[key],d=x===null||y===null?null:y-x;return <tr key={key}><th>{label}</th><td>{format(x,unit)}</td><td>{format(y,unit)}</td><td>{d===null?'Unavailable':`${d>0?'+':''}${format(d,unit)}${x===0?' · % unavailable':` (${d>0?'+':''}${(d/x!*100).toFixed(1)}%)`}`}</td></tr>;})}</tbody></table></div>
     <p className="compare-note">Totals require every call to report the metric.</p><details className="compare-detail"><summary>How this is measured</summary><p className="compare-note">Elapsed time spans the first request to the last response; summed time can include overlapping calls.</p></details>
@@ -56,7 +56,7 @@ export function RunComparison({traces: liveTraces,currentId}:{traces:ComparisonT
     return ()=>controller.abort();
   },[open,retry]);
   useEffect(()=>{
-    if(!open||!base||!other||base===other)return;
+    if(comparisonLoadAction(open,base,other)==='reset'){setDetails([]);setDetailLoading(false);setDetailError('');return;}
     let ignore=false; const controller=new AbortController();
     setDetails([]);setDetailLoading(true);setDetailError('');
     const load=async()=>{

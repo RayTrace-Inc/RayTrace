@@ -13,7 +13,7 @@ export function actions(trace: ComparisonTrace): Action[] {
   return trace.events.filter(e => e.title.startsWith('Tool call:')).map(e => {
     const raw = parse(e.raw); let args = raw.arguments ?? raw.input ?? raw.function?.arguments ?? '';
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch { /* plain arguments */ } }
-    const identity = e.exchange_id && Number.isInteger(e.output_index) ? {exchangeId:e.exchange_id,outputIndex:e.output_index,callId:raw.call_id} : {};
+    const identity = e.exchange_id && Number.isInteger(e.output_index) ? {exchangeId:e.exchange_id,outputIndex:e.output_index,callId:raw.call_id??raw.id} : {};
     const results=trace.events.filter(result=>result.title.startsWith('Tool result:') && identity.exchangeId && result.exchange_id===identity.exchangeId && result.output_index===identity.outputIndex);
     const verification=trace.callVerifications?.find(v=>v.exchange_id===identity.exchangeId && v.output_index===identity.outputIndex);
     const result=results.length===1 ? parse(results[0].raw) : null;
@@ -128,4 +128,15 @@ export function comparisonLimits(a:ComparisonTrace,b:ComparisonTrace):string[] {
     if(trace.captureHealth?.history!=='no_known_gaps')issues.push(`${label}: sandbox recording has gaps or is unverified.`);
   }
   return issues;
+}
+
+/** Distinct model names across requests, falling back to trace.model when requests are empty. */
+export function identityModels(trace: Pick<ComparisonTrace, 'model' | 'requests'>): string[] {
+  const models = [...new Set((trace.requests ?? []).map((r) => r.model).filter((m): m is string => Boolean(m)))];
+  return models.length ? models : (trace.model ? [trace.model] : []);
+}
+
+/** Whether the comparison panel should fetch a selected pair or reset prior pair/error state. */
+export function comparisonLoadAction(open: boolean, base: string, other: string): 'load' | 'reset' {
+  return open && base && other && base !== other ? 'load' : 'reset';
 }
