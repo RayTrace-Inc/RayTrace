@@ -7,6 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readToken } from './local-token.mjs';
+import { normalizeChatCompletion } from './chat-completions.mjs';
 
 test('proxy forwards chat responses unchanged and records their answers', { timeout: 15000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'raytrace-chat-proxy-'));
@@ -47,4 +48,21 @@ test('proxy forwards chat responses unchanged and records their answers', { time
   const content = JSON.stringify(traces);
   assert.match(content, /json answer/);
   assert.match(content, /streamed answer/);
+});
+
+test('normalizeChatCompletion extracts array content parts and streamed events without stream flag', () => {
+  const withParts = normalizeChatCompletion({
+    choices: [{ index: 0, message: { role: 'assistant', content: [{ type: 'text', text: 'first ' }, { type: 'text', text: 'second' }] } }],
+  });
+  assert.deepEqual(withParts.output, [{ type: 'message', role: 'assistant', content: 'first second' }]);
+  const fromEvents = normalizeChatCompletion({
+    events: [
+      { choices: [{ index: 0, delta: { content: [{ type: 'text', text: 'hi' }] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'bash', arguments: '{"cmd":"ls"}' } }] } }] },
+    ],
+  });
+  assert.deepEqual(fromEvents.output, [
+    { type: 'message', role: 'assistant', content: 'hi' },
+    { type: 'function_call', call_id: 'call_1', name: 'bash', arguments: '{"cmd":"ls"}' },
+  ]);
 });
