@@ -45,12 +45,31 @@ export function portOf(config) {
   return port;
 }
 
+const DEFAULT_BRIDGE_PORT = 8799;
+
+/** Resolves the sandbox bridge port (`config.env` takes precedence over `process.env`). */
+export function bridgePortOf(config = {}, env = process.env, { allowZero = false } = {}) {
+  const hasConfig = Object.prototype.hasOwnProperty.call(config, 'RAYTRACE_BRIDGE_PORT')
+    && String(config.RAYTRACE_BRIDGE_PORT).trim() !== '';
+  const raw = hasConfig ? config.RAYTRACE_BRIDGE_PORT : env.RAYTRACE_BRIDGE_PORT;
+  const value = String(raw ?? '').trim();
+  if (!value) return DEFAULT_BRIDGE_PORT;
+  const min = allowZero && !hasConfig ? 0 : 1;
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < min || port > 65535) {
+    const source = hasConfig ? paths.config : 'environment';
+    throw new Error(`RAYTRACE_BRIDGE_PORT in ${source} must be a port number from ${min} to 65535 (got ${JSON.stringify(raw)}).`);
+  }
+  return port;
+}
+
 /** The environment the proxy and the Codex launcher run with. */
 export function proxyEnv(config = readConfig()) {
   return {
     ...process.env,
     ...config,
     RAYTACE_PORT: String(portOf(config)),
+    RAYTRACE_BRIDGE_PORT: String(bridgePortOf(config, process.env, { allowZero: true })),
     RAYTACE_DATA_DIR: paths.home,
     RAYTACE_DASHBOARD_DIR: paths.dashboard,
   };

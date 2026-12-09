@@ -318,3 +318,67 @@ test('handles explicit status, empty/missing detail, multiline detail, and Markd
   assert.doesNotMatch(md.split('### Empty detail')[1], /\*\*Detail:\*\*/);
   assert.doesNotMatch(md.split('### Empty detail')[1], /\*\*Status:\*\*/);
 });
+
+test('exportCommand resolves local sandbox .raytrace/egress.yaml from outside project cwd across JSON, Markdown, and HTML', async (t) => {
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
+  const { sandboxFactPage } = await import('../proxy/gvisor-forwarder.mjs');
+
+  const root = mkdtempSync(join(tmpdir(), 'rt-export-egress-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const projectDir = join(root, 'project');
+  const outsideDir = join(root, 'outside');
+  const homeDir = join(root, 'home');
+  mkdirSync(join(projectDir, '.raytrace'), { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+  mkdirSync(homeDir, { recursive: true });
+  writeFileSync(join(projectDir, '.raytrace', 'egress.yaml'), 'mode: enforce\ndefault: deny\nrules:\n  - action: allow\n    domain: api.github.com\n');
+
+  const sid = 'rtp-' + 'ee'.repeat(16);
+  writeFileSync(join(homeDir, 'sandboxes.json'), JSON.stringify({ [sid]: { name: 'ebox', root: projectDir } }));
+  const store = openEvidenceStore(join(homeDir, 'evidence.db'));
+  const ts = Date.parse('2026-12-09T12:00:00.000Z');
+  store.recordExchange({
+    event_type: 'model.exchange',
+    span_id: 'ex_eg_1',
+    trace_id: 'turn_eg_1',
+    session_id: sid,
+    session_started_at: new Date(ts).toISOString(),
+    provider: 'anthropic',
+    route: '/v1/messages',
+    method: 'POST',
+    timestamp: new Date(ts).toISOString(),
+    completed_at: new Date(ts + 100).toISOString(),
+    request: { headers: {}, bytes: 20, sha256: 'reg1', payload: { model: 'claude-sonnet-4', input: [{ role: 'user', content: 'fetch external endpoint' }] } },
+    response: { status: 200, headers: {}, bytes: 20, sha256: 'seg1', payload: { output: [{ type: 'function_call', call_id: 'c_eg_1', name: 'Bash', arguments: JSON.stringify({ command: 'curl https://evil.example' }) }] } },
+  });
+  const page = sandboxFactPage({
+    facts: [{ id: 1, fact_id: 'n1', kind: 'network', name: 'evil.example', port: 443, call_id: 'c_eg_1', last_ns: String((ts + 50) * 1e6) }],
+  });
+  store.recordActivityFacts({ containerId: 'e'.repeat(64), projectId: sid, facts: page.facts });
+  const turnId = store.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('ex_eg_1').turn_id;
+  store.close();
+
+  const runExport = (format) => spawnSync(process.execPath, [join(process.cwd(), 'bin/raytrace.mjs'), 'export', turnId, '--format', format], {
+    cwd: outsideDir,
+    env: { ...process.env, RAYTRACE_HOME: homeDir },
+    encoding: 'utf8',
+  });
+
+  const jsonCli = runExport('json');
+  assert.equal(jsonCli.status, 0, jsonCli.stderr);
+  const parsed = JSON.parse(jsonCli.stdout);
+  assert.equal(parsed.trace.call_verifications[0].egress_violations.some((v) => v.destination === 'evil.example:443' && v.action === 'deny'), true);
+  assert.deepEqual(parsed.trace.egress_policy?.denied, ['evil.example:443']);
+
+  const mdCli = runExport('markdown');
+  assert.equal(mdCli.status, 0, mdCli.stderr);
+  assert.match(mdCli.stdout, /`evil\.example:443`.*denied by egress policy/);
+
+  const htmlCli = runExport('html');
+  assert.equal(htmlCli.status, 0, htmlCli.stderr);
+  assert.match(htmlCli.stdout, /evil\.example:443<\/code> <span class="badge bad">denied<\/span>/);
+});

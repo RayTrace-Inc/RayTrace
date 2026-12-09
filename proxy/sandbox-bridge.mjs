@@ -21,6 +21,11 @@ import { Readable } from 'node:stream';
 const MAX_BODY = 4_500_000;
 const GEMINI_ROUTE = /^\/raytace\/gemini\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
 const GEMINI_PATH = /^\/v1(?:beta)?\/models\/[^/]+:(?:stream)?(?:generateContent|countTokens)$|^\/v1beta\/models(?:\/[^/]+)?$/;
+// OpenCode's relay: its config points this path at the proxy, carrying the
+// sandbox token in the URL (like Gemini) so the user's provider key travels
+// untouched in Authorization / x-api-key. Only the four API paths are relayed.
+const OPENCODE_ROUTE = /^\/raytace\/opencode\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
+const OPENCODE_PATH = /^\/v1\/(?:models|responses|chat\/completions|messages)$/;
 
 export function startSandboxBridge({
   dataDir,
@@ -47,25 +52,37 @@ export function startSandboxBridge({
     if (req.method === 'GET' && pathname === '/raytace/identity') {
       return json(200, { service: 'raytrace-bridge', version: 1 });
     }
-    const gem = GEMINI_ROUTE.exec(pathname);
-    if (gem) {
-      const entry = await sandboxEntryFor(gem[1]);
-      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
-      if (!GEMINI_PATH.test(gem[2])) return json(403, { error: 'Unsupported Gemini bridge path.' });
+    async function relayToProxy(entry, targetPath) {
       const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
       if (!base) return json(503, { error: 'Proxy URL unavailable.' });
-      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k) && !k.toLowerCase().startsWith('x-raytace-')));
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k.toLowerCase()) && !k.toLowerCase().startsWith('x-raytace-')));
       headers['x-raytace-session-id'] = entry.id;
       headers['x-raytace-session-started-at'] = entry.sandbox?.created || new Date().toISOString();
       const hasBody = !['GET', 'HEAD'].includes(req.method || '');
       try {
-        const up = await fetch(`${base.replace(/\/$/, '')}${gem[2]}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
+        const up = await fetch(`${base.replace(/\/$/, '')}${targetPath}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
         const down = Object.fromEntries(up.headers);
         delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
         res.writeHead(up.status, down);
         if (up.body) for await (const chunk of up.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
         return res.end();
       } catch (error) { return json(502, { error: error.message }); }
+    }
+    const gem = GEMINI_ROUTE.exec(pathname);
+    if (gem) {
+      const entry = await sandboxEntryFor(gem[1]);
+      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      if (!GEMINI_PATH.test(gem[2])) return json(403, { error: 'Unsupported Gemini bridge path.' });
+      return relayToProxy(entry, gem[2]);
+    }
+    const oc = OPENCODE_ROUTE.exec(pathname);
+    if (oc) {
+      const entry = await sandboxEntryFor(oc[1]);
+      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      // The provider's baseURL ends at /v1; its requests append their own path.
+      const target = oc[2] === '/v1' ? '/v1/models' : oc[2];
+      if (!OPENCODE_PATH.test(target)) return json(403, { error: 'Unsupported OpenCode bridge path.' });
+      return relayToProxy(entry, target);
     }
     if (pathname.startsWith('/raytace/external/')) {
       const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);

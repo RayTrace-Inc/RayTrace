@@ -198,8 +198,10 @@ test('readTraces lists each call\'s network destinations from host-observed fact
     };
     const [trace] = await readTraces(withFacts, { includeHistory: true });
     const call = trace.callVerifications.find((c) => c.call_id === 'call_net');
-    assert.deepEqual(call.network, ['example.com', 'example.com:443']);
-    // The local store has no host facts yet: the list is simply empty.
+    // A lookup is how an address got its name, not a destination: only the
+    // connection it named is listed (and a `file` fact is not network at all).
+    assert.deepEqual(call.network, ['example.com:443']);
+    // A sandbox that recorded nothing: the list is empty, not invented.
     const [local] = await readTraces(store, { includeHistory: true });
     assert.deepEqual(local.callVerifications.find((c) => c.call_id === 'call_net').network, []);
   } finally {

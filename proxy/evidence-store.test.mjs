@@ -49,7 +49,7 @@ const exit = (event_id, pid, startNs, exit_code, ms) => ({ event_id, kind: 'proc
 
 test('a fresh store is a current-version evidence database', () => withStore((store) => {
   assert.equal(one(store, 'PRAGMA user_version').user_version, SCHEMA_VERSION);
-  assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 37); // one more than v8: human_labels
+  assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 38); // one more than v9: eval_labels
 }));
 
 test('looking up a turn by one of its exchange IDs returns the complete turn', () => withStore((store) => {
@@ -560,4 +560,85 @@ test('recordToolResult requires a session or exchange scope and never overwrites
   assert.ok(store.recordToolResult('call_1', RESULT('fork-ok'), { sessionId: FORK }));
   assert.equal(store.toolCallResult('call_1', { sessionId: SESSION }).output, 'parent-ok');
   assert.equal(store.toolCallResult('call_1', { sessionId: FORK }).output, 'fork-ok');
+/** Two recorded steps in the demo turn: the tool call and the final answer. */
+const evalSteps = (store) => {
+  const [call] = all(store, "SELECT id, exchange_id, output_index FROM agent_tool_calls WHERE external_call_id = 'call_1'");
+  return [{ exchangeId: call.exchange_id, outputIndex: call.output_index, callId: call.id }];
+};
+
+test('eval labels keep an automatic and a human row per step and family', () => withStore((store) => {
+  captureDemo(store);
+  const [step] = evalSteps(store);
+  const auto = store.setEvalLabel({ ...step, label: 'verified', setBy: 'rule:build-claims@1',
+    evidenceTable: 'runtime_attributions', evidenceId: 'attr-1', at: '2026-01-01T00:00:00Z' });
+  assert.equal(auto.source, 'auto');
+  assert.deepEqual(auto.evidence, { table: 'runtime_attributions', id: 'attr-1' });
+  // Re-running the rule updates the same row and keeps when it was first made.
+  store.setEvalLabel({ ...step, label: 'contradicted', setBy: 'rule:build-claims@1',
+    evidenceTable: 'workspace_snapshots', evidenceId: 'snap-1', at: '2026-01-01T00:01:00Z' });
+  const rows = all(store, 'SELECT * FROM eval_labels ORDER BY source');
+  assert.deepEqual(rows.map((r) => [r.source, r.label, r.created_at_ms, r.updated_at_ms]),
+    [['auto', 'contradicted', Date.parse('2026-01-01T00:00:00Z'), Date.parse('2026-01-01T00:01:00Z')]]);
+  // A person judges the same step: a second row, not an overwrite.
+  store.setEvalLabel({ ...step, label: 'verified', source: 'human', setBy: 'reviewer' });
+  assert.deepEqual(all(store, 'SELECT source, label FROM eval_labels ORDER BY source').map((r) => `${r.source}:${r.label}`),
+    ['auto:contradicted', 'human:verified']);
+  // The same step can be unsafe at the same time: another family, another row.
+  store.setEvalLabel({ ...step, label: 'unsafe', source: 'human', setBy: 'reviewer' });
+  assert.deepEqual(store.effectiveEvalLabels([step]).map((l) => [l.family, l.label, l.source, l.overridden]),
+    [['claim', 'verified', 'human', true], ['safety', 'unsafe', 'human', false]]);
+}));
+
+test('an automatic label that decides names its evidence, and only unverified may not', () => withStore((store) => {
+  captureDemo(store);
+  const [step] = evalSteps(store);
+  for (const label of ['verified', 'contradicted']) {
+    assert.throws(() => store.setEvalLabel({ ...step, label, setBy: 'rule:x@1' }), /must name its evidence row/);
+  }
+  // No rule could decide: unverified is what is stored, with no evidence.
+  assert.equal(store.setEvalLabel({ ...step, label: 'unverified', setBy: 'rule:x@1' }).evidence, null);
+  // Human judgement needs none either; the shape of evidence is checked.
+  assert.ok(store.setEvalLabel({ ...step, label: 'verified', source: 'human', setBy: 'me' }));
+  assert.throws(() => store.setEvalLabel({ ...step, label: 'unverified', setBy: 'rule:x@1', evidenceTable: 'runtime_processes' }), /together/);
+  assert.throws(() => store.setEvalLabel({ ...step, label: 'maybe', setBy: 'rule:x@1' }), /Unknown eval label/);
+  assert.throws(() => store.setEvalLabel({ ...step, label: 'verified', source: 'robot', setBy: 'x' }), /Unknown eval label source/);
+  assert.throws(() => store.setEvalLabel({ ...step, label: 'verified', setBy: ' ' }), /who set it/);
+  assert.equal(one(store, 'SELECT count(*) n FROM eval_labels').n, 2);
+}));
+
+test('clearing a human eval label restores the automatic one', () => withStore((store) => {
+  captureDemo(store);
+  const [step] = evalSteps(store);
+  store.setEvalLabel({ ...step, label: 'contradicted', setBy: 'rule:build-claims@1', evidenceTable: 'workspace_snapshots', evidenceId: 'snap-1' });
+  store.setEvalLabel({ ...step, label: 'verified', source: 'human', setBy: 'reviewer' });
+  assert.deepEqual(store.effectiveEvalLabels([step]).map((l) => [l.label, l.source]),
+    [['verified', 'human']]);
+  assert.equal(store.clearHumanEvalLabel(step), 1);
+  assert.deepEqual(store.effectiveEvalLabels([step]).map((l) => [l.label, l.source, l.overridden]),
+    [['contradicted', 'auto', false]]);
+  // The automatic row was never touched, and clearing again is a no-op.
+  assert.equal(one(store, 'SELECT label FROM eval_labels').label, 'contradicted');
+  assert.equal(store.clearHumanEvalLabel(step), 0);
+}));
+
+test('eval labels follow their exchange and are removed with the session', () => withStore((store) => {
+  const otherSession = 'rtp-' + 'e'.repeat(32);
+  captureDemo(store);
+  store.recordExchange(exchange('e_drop', [ENV, { role: 'user', type: 'message', content: 'drop this' }],
+    [{ type: 'function_call', call_id: 'call_drop', name: 'exec_command', arguments: '{"cmd":"ls"}' }], { session: otherSession }));
+  const [keep] = evalSteps(store);
+  const dropStep = { exchangeId: 'e_drop', outputIndex: 0 };
+  store.setEvalLabel({ ...keep, label: 'verified', setBy: 'rule:x@1', evidenceTable: 'runtime_attributions', evidenceId: 'a1' });
+  store.setEvalLabel({ ...dropStep, label: 'contradicted', setBy: 'rule:x@1', evidenceTable: 'workspace_snapshots', evidenceId: 's1' });
+  // Foreign key: a label cannot outlive the exchange it judges.
+  assert.throws(() => store.setEvalLabel({ exchangeId: 'nope', outputIndex: 0, label: 'unverified', setBy: 'rule:x@1' }), /No exchange/);
+  assert.throws(() => store.db.prepare(`INSERT INTO eval_labels (id, exchange_id, output_index, family, label, source, set_by, created_at_ms, updated_at_ms)
+    VALUES ('bad', 'nope', 0, 'claim', 'unverified', 'auto', 'rule:x@1', 1, 1)`).run(), /FOREIGN KEY/);
+
+  assert.equal(store.forgetSessions([otherSession]), 1);
+  // Only the forgotten session's label went, and the kept step's label still answers.
+  assert.deepEqual(store.evalLabels([keep, dropStep]).map((l) => l.exchangeId), [keep.exchangeId]);
+  assert.equal(one(store, 'SELECT count(*) n FROM eval_labels').n, 1);
+  // Reading one step never returns another's label.
+  assert.deepEqual(store.effectiveEvalLabels([dropStep]), []);
 }));

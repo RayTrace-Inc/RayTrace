@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const core = fileURLToPath(new URL('../worker/sandbox/', import.meta.url));
 const python = spawnSync('python3', ['--version']);
 
-test('the sandbox core\'s Python tests pass', { skip: python.error ? 'python3 not installed' : false }, () => {
+test('the sandbox core\'s Python tests pass', { skip: process.platform === 'win32' ? 'sandbox core runs on Linux; covered by the sandbox-core CI job' : (python.error ? 'python3 not installed' : false) }, () => {
   const run = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s', core, '-p', 'test_*.py'], { cwd: core, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
 });

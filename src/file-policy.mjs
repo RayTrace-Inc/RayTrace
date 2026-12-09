@@ -730,9 +730,9 @@ export function evaluateFileAccess(policy, candidatePath, {
 // Target extraction from recorded calls
 // ---------------------------------------------------------------------------
 
-const FILE_TOOL_WRITE = /^(?:Write|Edit|MultiEdit|NotebookEdit|create_file|write_file|str_replace_editor|apply_patch)$/i;
+const FILE_TOOL_WRITE = /^(?:Write|Edit|MultiEdit|NotebookEdit|create_file|write_file|write|edit|patch|multiedit|str_replace_editor|apply_patch)$/i;
 const FILE_TOOL_DELETE = /^(?:Delete|Remove|delete_file|remove_file|rm)$/i;
-const FILE_TOOL_READ = /^(?:Read|View|Open|read_file|view_file|cat)$/i;
+const FILE_TOOL_READ = /^(?:Read|View|Open|read|read_file|view_file|cat)$/i;
 const COMMAND_TOOL = /^(?:Bash|Shell|exec_command|run_command|terminal|shell|command|execute)$/i;
 const SENSITIVE_NAMES = /^(?:\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials(?:\.json)?|\.netrc|\.npmrc|\.pypirc|authorized_keys|known_hosts)$/i;
 const SYSTEM_PREFIXES = /^\/(?:dev|proc|sys|run|usr|lib|lib64|bin|sbin)(?:\/|$)/;

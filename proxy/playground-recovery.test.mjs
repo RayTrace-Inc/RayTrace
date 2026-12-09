@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startPlayground } from './playground.mjs';
 
+// The fake limactl below is a POSIX shebang script Windows cannot spawn; Lima is unavailable on native Windows.
+const skipFakeLimactl = process.platform === 'win32' ? 'fake limactl is a POSIX script; Lima is not available on native Windows' : false;
+
 const id = (letter) => `rtf-${letter.repeat(32)}`;
 const job = (letter, status, extra = {}) => ({ id: id(letter), kind: 'fork', status,
   created_at: new Date().toISOString(), check: { status: 'pending' }, ...extra });
@@ -56,7 +59,7 @@ process.exitCode = code;
   return { playground, host, saveHost, saves };
 }
 
-test('recovery stops each known active fork before saving it interrupted, retaining kept data', async (t) => {
+test('recovery stops each known active fork before saving it interrupted, retaining kept data', { skip: skipFakeLimactl }, async (t) => {
   const records = ['creating', 'running', 'collecting', 'checking'].map((status, index) => job('abcd'[index], status, { keep: true }));
   const { playground, host, saves } = await fixture(t, records);
   await playground.recover();
@@ -82,7 +85,7 @@ test('queued, completed and deleted jobs do not stop unrelated workers', async (
   assert.equal((await host()).boxes[0].running, true);
 });
 
-test('failed stop remains active and blocks new runs until a successful recovery retry', async (t) => {
+test('failed stop remains active and blocks new runs until a successful recovery retry', { skip: skipFakeLimactl }, async (t) => {
   const record = job('a', 'checking');
   const { playground, host, saveHost } = await fixture(t, [record], { failStop: [record.id] });
   await playground.recover();
@@ -98,7 +101,7 @@ test('failed stop remains active and blocks new runs until a successful recovery
   assert.equal((await host()).boxes[0].running, false);
 });
 
-test('a creating job confirmed absent does not permanently block new runs', async (t) => {
+test('a creating job confirmed absent does not permanently block new runs', { skip: skipFakeLimactl }, async (t) => {
   const record = job('a', 'creating');
   const { playground, host } = await fixture(t, [record], { boxes: [{ id: id('b'), running: true }] });
   await playground.recover();
@@ -116,7 +119,7 @@ test('failed host inventory cannot establish a missing fork is stopped', async (
   assert.equal(playground.get(record.id).recovery_stop_pending, true);
 });
 
-test('new fork creation is blocked while restart recovery is still stopping old work', async (t) => {
+test('new fork creation is blocked while restart recovery is still stopping old work', { skip: skipFakeLimactl }, async (t) => {
   const record = job('a', 'running');
   const { playground, host } = await fixture(t, [record], { stopDelayMs: 300 });
   const recovery = playground.recover();

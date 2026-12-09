@@ -56,6 +56,15 @@ export function turnWindow(requests: RequestMetric[] | undefined): { since?: num
   return times.length ? { since: Math.min(...times) - 1000, until: Math.max(...times) + 1000 } : {};
 }
 
+/** The text of an Anthropic tool_result whose content is a list of text
+ * blocks, which is what the agent read; null for any other shape (images,
+ * mixed blocks, objects), which stays shown as its JSON. */
+export function blockText(content: unknown): string | null {
+  if (!Array.isArray(content) || !content.length) return null;
+  if (!content.every((part) => part?.type === 'text' && typeof part.text === 'string')) return null;
+  return content.map((part) => part.text).join('\n');
+}
+
 /** What the agent's runner said happened to one call, read from the tool
  * result it sent back. Codex writes "Process exited with code N" or, when its
  * sandbox policy refused the command, "exec_command failed: … Rejected(". */
@@ -63,7 +72,10 @@ export type Reported = { state: 'ok' | 'failed' | 'rejected' | 'none'; code: num
 export function reportedResult(events: TraceEvent[], callId: string): Reported {
   const event = events.find((item) => {
     if (!item.title.startsWith('Tool result:')) return false;
-    try { return JSON.parse(item.raw).call_id === callId; } catch { return false; }
+    try {
+      const raw = JSON.parse(item.raw);
+      return (raw.call_id ?? raw.tool_call_id) === callId;
+    } catch { return false; }
   });
   if (!event) return { state: 'none', code: null, output: '' };
   let output = '';
@@ -72,7 +84,7 @@ export function reportedResult(events: TraceEvent[], callId: string): Reported {
   try {
     const raw = JSON.parse(event.raw);
     const content = raw.output ?? raw.content;
-    output = typeof content === 'string' ? content : JSON.stringify(content ?? '');
+    output = typeof content === 'string' ? content : blockText(content) ?? JSON.stringify(content ?? '');
     isError = raw.is_error === true || raw.status === 'failed';
     const codeVal = typeof raw.exit_code === 'number' ? raw.exit_code : (content && typeof content === 'object' && typeof content.exit_code === 'number' ? content.exit_code : null);
     if (typeof codeVal === 'number') explicitCode = codeVal;

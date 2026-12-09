@@ -55,9 +55,9 @@ Sandboxes (cloud or --local):
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
                                             auth, or none; defaults to workspace,env)
-  raytrace connect [id] [--local] [--claude|--codex|--gemini]
+  raytrace connect [id] [--local] [--claude|--codex|--gemini|--opencode]
                                             open a shell (alias: raytrace sandbox shell [id]);
-                                            --claude, --codex, or --gemini launches that agent directly
+                                            --claude, --codex, --gemini, or --opencode launches that agent
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
   raytrace sandbox start [id] [--size small|medium|large]
                                             start a stopped or archived sandbox (optionally resize)
@@ -213,10 +213,10 @@ if (command === 'auth') {
 
 // `raytrace connect <id>`: the sandbox's terminal, by the id the dashboard shows.
 if (command === 'connect') {
-  const agents = ['claude', 'codex', 'gemini'].filter((agent) => rest.includes(`--${agent}`));
+  const agents = ['claude', 'codex', 'gemini', 'opencode'].filter((agent) => rest.includes(`--${agent}`));
   const flags = { local: rest.includes('--local'), agent: agents[0] };
-  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--gemini'].includes(arg));
-  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini]'); process.exit(2); }
+  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--gemini', '--opencode'].includes(arg));
+  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini | --opencode]'); process.exit(2); }
   const sandbox = await import('../src/sandbox.mjs');
   try { await sandbox.shell(args[0], flags); process.exit(0); }
   catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(1); }
@@ -453,8 +453,12 @@ if (command === 'export') {
     console.error(exportUsage);
     process.exit(2);
   }
+  if (parsed.values.output !== undefined && !parsed.values.output.trim()) {
+    console.error('Invalid --output path: value must not be empty.');
+    process.exit(2);
+  }
   if (parsed.values.dataset) {
-    if (parsed.values.format && parsed.values.format !== 'jsonl') {
+    if (parsed.values.format && String(parsed.values.format).toLowerCase() !== 'jsonl') {
       console.error('Invalid --format with --dataset: dataset export only supports JSONL.');
       process.exit(2);
     }
@@ -483,10 +487,6 @@ if (command === 'export') {
   const format = String(parsed.values.format ?? 'markdown').toLowerCase();
   if (!['markdown', 'json', 'html', 'otlp'].includes(format)) {
     console.error(`Invalid format: ${parsed.values.format}. Expected 'markdown', 'json', 'html' or 'otlp'.`);
-    process.exit(2);
-  }
-  if (parsed.values.output !== undefined && !parsed.values.output.trim()) {
-    console.error('Invalid --output path: value must not be empty.');
     process.exit(2);
   }
   const { exportCommand } = await import('../src/export.mjs');

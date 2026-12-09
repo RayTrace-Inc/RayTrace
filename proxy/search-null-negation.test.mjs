@@ -24,7 +24,9 @@ test('negating a field filter includes events whose field is missing', (t) => {
     assert.deepEqual(runSearch(db, { q }).hits.map((row) => row.id), ['matched'], q);
     assert.deepEqual(runSearch(db, { q: '-' + q }).hits.map((row) => row.id).sort(), ['missing', 'other'], '-' + q);
   }
-  assert.deepEqual(runSearch(db, { q: 'tool:ReadFile -exit:invalid' }).hits.map((row) => row.id), ['other']);
+  const invalid = runSearch(db, { q: 'tool:ReadFile -exit:invalid' });
+  assert.deepEqual(invalid.hits, []);
+  assert.match(invalid.errors.join(' '), /Invalid exit_code number/);
 });
 
 test('aggregation applies the same complement to missing numeric values', (t) => {

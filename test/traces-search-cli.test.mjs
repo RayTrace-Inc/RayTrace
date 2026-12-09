@@ -171,6 +171,21 @@ test('search rejects impossible calendar dates rather than silently shifting the
   }
 });
 
+test('search rejects inverted date ranges where --from is after --to', (t) => {
+  const home = makeFixture(t);
+  for (const args of [
+    ['search', '--from', '2026-12-08', '--to', '2026-12-01'],
+    ['search', '--signatures', '--from', '2026-12-08T12:00:00Z', '--to', '2026-12-08T08:00:00Z'],
+    ['search', 'failed', '--from', '2026-12-08', '--to', '2026-12-01', '--json'],
+  ]) {
+    const result = runCli(home, args);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /--from.*after --to/i);
+  }
+  const sameDay = runCli(home, ['search', '--from', '2026-12-08', '--to', '2026-12-08', '--json']);
+  assert.equal(sameDay.status, 0, sameDay.stderr);
+});
+
 test('raytrace search returns failure for fatal query errors in text and JSON', (t) => {
   const home = makeFixture(t);
   const query = '| stats count by typo';
@@ -207,4 +222,39 @@ test('raytrace search keeps nonfatal warnings and empty results successful', (t)
     assert.deepEqual(result.errors, query === warningQuery ? ['Unknown field: unknownfield'] : []);
     assert.equal(result.error, undefined);
   }
+});
+
+test('raytrace search --signatures --from/--to returns sample_turn and sample_call within the requested range', (t) => {
+  const home = makeFixture(t);
+  const store = openEvidenceStore(join(home, 'evidence.db'), { redaction: { enabled: false } });
+  const laterMs = 1_797_000_000_000;
+  let oldTurnId;
+  try {
+    oldTurnId = store.db.prepare("SELECT turn_id FROM agent_exchanges WHERE id = 'ex1'").get().turn_id;
+    const pLater = { role: 'user', type: 'message', content: 'Run tests again later' };
+    const cLater = { type: 'function_call', call_id: 'call_fail_later', name: 'Bash', arguments: '{"command":"npm test"}' };
+    const rLater = { type: 'function_call_output', call_id: 'call_fail_later', output: "Wall time: 0.4 seconds\nProcess exited with code 1\nOutput:\nError: Cannot find module './missing.js'" };
+    const mkLater = (id, ts, input, output) => ({
+      event_type: 'model.exchange', span_id: id, trace_id: id, session_id: BOX_B,
+      session_started_at: new Date(ts).toISOString(),
+      provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      timestamp: new Date(ts).toISOString(), completed_at: new Date(ts + 200).toISOString(),
+      metrics: { cost: 0.001 },
+      request: { headers: {}, bytes: 10, sha256: `req-${id}`, payload: { model: 'claude-sonnet-4-5', tools: [], input } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: `res-${id}`, payload: { output } },
+    });
+    store.recordExchange(mkLater('ex_later_1', laterMs, [pLater], [cLater]));
+    store.recordExchange(mkLater('ex_later_2', laterMs + 500, [pLater, cLater, rLater], [{ type: 'message', content: [{ type: 'output_text', text: 'Failed.' }] }]));
+  } finally {
+    store.close();
+  }
+
+  const res = runCli(home, ['search', '--signatures', '--from', '1796000000000', '--to', '1796000100000', '--json']);
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  const sig = parsed.signatures.find((s) => /cannot find module/i.test(s.label ?? ''));
+  assert.ok(sig);
+  assert.equal(sig.count, 1);
+  assert.equal(sig.sample_turn, oldTurnId);
+  assert.equal(sig.sample_call, 'call_fail');
 });

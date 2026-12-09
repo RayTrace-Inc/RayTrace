@@ -198,11 +198,17 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
   let conversation = [];
   let instructions = null;
   let lastWrittenMs = null;
+  // After a compaction the conversation restarts from a summary, with no
+  // prompt of the person's in it; the calls that follow still answer the
+  // prompt asked before it. They name the last call before the boundary so
+  // the store can file them under that call's turn, until a new prompt.
+  let lastSpan = null;
+  let compactedFrom = null;
 
   for (let i = 0; i < main.length; i++) {
     if (grouped.has(i)) continue;
     const line = main[i];
-    if (line.type === 'system' && line.subtype === 'compact_boundary') { conversation = []; continue; }
+    if (line.type === 'system' && line.subtype === 'compact_boundary') { conversation = []; compactedFrom = lastSpan ?? compactedFrom; continue; }
     if (line.type === 'attachment') {
       const attachment = line.attachment;
       if (attachment?.type === 'prompt_snapshot' && Array.isArray(attachment.systemPrompt)) instructions = attachment.systemPrompt.join('\n\n');
@@ -213,7 +219,9 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
       continue;
     }
     if (line.type === 'user') {
-      conversation.push(...userItems(line));
+      const items = userItems(line);
+      if (items.some((item) => item.role === 'user')) compactedFrom = null;
+      conversation.push(...items);
       lastWrittenMs = toMs(line.timestamp) ?? lastWrittenMs;
       continue;
     }
@@ -246,6 +254,7 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
       trace_id: stableId('trace', transcriptSession, requestId),
       span_id: stableId('claude-code', transcriptSession, requestId),
       parent_span_id: null,
+      ...(compactedFrom ? { compacted_from_span_id: compactedFrom } : {}),
       timestamp: new Date(startedMs ?? Date.now()).toISOString(),
       completed_at: new Date(completedMs ?? Date.now()).toISOString(),
       provider: 'claude-code',
@@ -259,6 +268,7 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
     });
     conversation.push(...output.filter((item) => item.type !== 'reasoning'));
     lastWrittenMs = completedMs;
+    lastSpan = rows.at(-1).span_id;
   }
   return rows;
 }

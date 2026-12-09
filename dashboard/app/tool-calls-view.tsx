@@ -7,7 +7,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ArrowRight, Brain, ChevronRight, GitFork, Info, Layers, Workflow } from 'lucide-react';
-import { type CallVerification, type FileViolation, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
+import { type CallVerification, type EgressSummary, type EgressViolation, type FileViolation, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
 import { callArgs, groupSteps, groupSummary, type StepGroup } from './step-groups';
 import { CATEGORY_LABEL, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
 import { money, duration, count as tokenCount } from './request-metrics';
@@ -169,6 +169,27 @@ function FileViolations({ violations }: { violations: FileViolation[] }) {
   </>;
 }
 
+/** A badge for the connections an egress policy denies: what the rules say,
+ * which is all this build knows, since nothing is blocked yet. */
+function EgressFlag({ violations }: { violations?: EgressViolation[] }) {
+  const list = violations ?? [];
+  if (!list.length) return null;
+  return <span className="rt-flag rt-warn" title={list.map((v) => v.destination).join('\n')}>egress would block{list.length > 1 ? ` ×${list.length}` : ''}</span>;
+}
+
+/** What the run's egress policy is and what it saw; only when the project has
+ * one (a run without it is not "clean", it is unjudged). "enforce · audited"
+ * is a policy no firewall holds yet: the rules are reported, nothing blocked. */
+function EgressSummaryLine({ egress }: { egress: EgressSummary }) {
+  const mode = egress.mode === 'audit' ? 'audit · nothing blocked' : 'enforce · audited, nothing blocked yet';
+  return <div className="rt-egress-summary">
+    <span className="rt-flag rt-warn">egress {mode}</span>
+    <span>{egress.rules} rule{egress.rules === 1 ? '' : 's'}, default {egress.default}; {egress.destinations.length} destination{egress.destinations.length === 1 ? '' : 's'} audited, {egress.violations ? `${egress.violations} denied` : 'none denied'}.</span>
+    {egress.destinations.length ? <details><summary>Destinations</summary><ul>{egress.destinations.map((destination) =>
+      <li key={destination}><code>{destination}</code>{egress.denied.includes(destination) && <span className="rt-flag rt-warn">denied</span>}</li>)}</ul></details> : null}
+  </div>;
+}
+
 /** One row standing in for a run of similar calls while it is collapsed. */
 function GroupRow({ group, trace, open, onToggle }: { group: StepGroup; trace: Trace; open: boolean; onToggle: () => void }) {
   const summary = groupSummary(group, trace);
@@ -289,6 +310,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
         not on one row: the step that went bad is picked inside it. */}
     <HumanLabels trace={trace} />
 
+    {trace.egress_policy && <EgressSummaryLine egress={trace.egress_policy} />}
     {graph ? <TraceGraph trace={trace} blocks={blocks} summaries={summaries} onSelectStep={() => setGraph(false)} /> :
       <div className="rt-table-wrap"><table className="rt-table rt-calls">
         <thead><tr><th>#</th><Explained name="Tool" section="tool-categories" /><th>Command</th><th>Agent reported</th><Explained name="Sandbox" section="sandbox-labels" /><th>Ran for</th></tr></thead>
@@ -344,11 +366,13 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                       ? <><span className="rt-plain">{call.description}</span><span className="rt-cmd-raw" title={call.proposed ?? undefined}><CommandText text={call.proposed || call.name} /></span></>
                       : <CommandText text={call.proposed || call.name} />}</td>
                     <td className={`rt-reported ${reported.state}`}>{reported.state === 'none' ? '—' : reported.state === 'rejected' ? 'rejected' : reported.code != null ? `exit ${reported.code}` : reported.state}</td>
-                    <td><Sandboxed label={label} onOpen={openEvidence} />{call.file_violations?.length ? <> <PolicyFlag violations={call.file_violations} /></> : null}</td>
+                    <td><Sandboxed label={label} onOpen={openEvidence} />{call.file_violations?.length ? <> <PolicyFlag violations={call.file_violations} /></> : null}{call.egress_violations?.length ? <> <EgressFlag violations={call.egress_violations} /></> : null}</td>
                     <td className="rt-time">{Number.isFinite(started) && Number.isFinite(ended) ? span(ended - started) : '—'}</td>
                   </tr>
                   {expanded && <tr className="rt-expand"><td colSpan={6}>
                     {call.file_violations?.length ? <FileViolations violations={call.file_violations} /> : null}
+                    {call.egress_violations?.length ? <><h4>Network policy</h4><ul className="rt-violations">{call.egress_violations.map((v) =>
+                      <li key={v.destination}><span className="rt-flag rt-warn">would block</span><code>{v.destination}</code><small>matched <code>{v.rule}</code></small></li>)}</ul></> : null}
                     <h4>Arguments</h4><pre>{argumentsOf(trace, call)}</pre>
                     <h4>Output the agent got back</h4><pre>{reported.output.trim() || '(no result captured)'}</pre>
                     {call.snapshot && <div id={`files-${call.call_id}`}><FilesChanged snapshot={call.snapshot} sandbox={trace.sandboxId} /></div>}

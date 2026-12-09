@@ -53,13 +53,17 @@ export const DEFAULT_RULES = [
   { type: 'github_token', pattern: /\bgh[pousr]_[A-Za-z0-9]{36,255}\b/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
+  { type: 'openrouter_key', pattern: /\bsk-or-[A-Za-z0-9_-]{16,}/g },
   // Real keys always mix in digits; requiring one keeps kebab-case slugs
   // that happen to start with `sk-` readable. The digit check runs via `test`
   // rather than a `(?=[A-Za-z_-]*\d)` lookahead so repeated `sk-` runs stay O(N).
   { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)[A-Za-z0-9_-]{20,}/g, test: (match) => /\d/.test(match) },
   { type: 'google_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+  { type: 'gitlab_token', pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
+  { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
-  { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{24,}\b/g },
+  { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{16,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
   { type: 'slack_webhook', pattern: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
@@ -212,7 +216,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
 const PATHLIKE = /^(?:\.{0,2}\/|~\/|[A-Za-z]:\\|https?:\/\/)/;
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+const URL_CREDENTIALS = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i;
+const SECRET_QUERY_PARAM = /^(?:.*(?:token|key|sig|signature|secret|auth|password|passwd|pwd)|code|x-amz-.*)$/i;
+const SECRET_ENV_KEY = /(?:^|[_.-])(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pass|pwd|credentials?|auth[_-]?(?:key|token|secret)?|dsn|database[_-]?url|db[_-]?url|signing[_-]?key|webhook[_-]?(?:secret|url)|connection[_-]?(?:str|string|url|uri)|key)(?:[_.-]|$)/i;
+const ORDINARY_SETTING = /^(?:[A-Za-z]+(?:[_-][A-Za-z]+)*\/[A-Za-z0-9+_.-]+|[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z]{2,3}_[A-Z]{2}(?:\.[A-Za-z0-9-]+)?)$/;
 const PLACEHOLDER = /^(?:x+|\*+|\.+|-+|your[_-]|my[_-]|example|placeholder|changeme|redacted|dummy|test|null|none|undefined|true|false)/i;
+
+function isOrdinaryUrl(value) {
+  let parsed;
+  try { parsed = new URL(value); } catch { return false; }
+  if (parsed.username || parsed.password) return false;
+  for (const [name, paramValue] of parsed.searchParams.entries()) {
+    if (SECRET_QUERY_PARAM.test(name) || looksLikeSecretValue(paramValue, { minLength: 16, minEntropy: 3.5 })) return false;
+  }
+  for (const segment of parsed.pathname.split('/').filter(Boolean)) {
+    if (looksLikeSecretValue(segment, { minLength: 14, minEntropy: 3.3 }) || (segment.length >= 24 && shannonEntropy(segment) >= 3.2)) return false;
+  }
+  return true;
+}
 
 /** Shannon entropy in bits per character. */
 export function shannonEntropy(value) {
@@ -248,8 +270,10 @@ export function looksLikeSecretValue(value, { minLength = 16, minEntropy = 3.5 }
 
 /**
  * Values worth masking from a .env file's text. Short values, booleans,
- * numbers and references are left out: matching them exactly everywhere
- * would redact ordinary words ("true", "3000", "production").
+ * numbers, references, and ordinary non-secret settings ("production",
+ * "America/New_York", "smtp.example.com") are left readable, while
+ * secret-named keys, URLs carrying credentials (`scheme://user:pass@host`),
+ * and random credential-like values are masked.
  */
 export function envSecretValues(content, { minLength = 8 } = {}) {
   const values = new Set();
@@ -258,14 +282,30 @@ export function envSecretValues(content, { minLength = 8 } = {}) {
     if (!line || line.startsWith('#')) continue;
     const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/.exec(line);
     if (!match) continue;
+    const key = match[1];
     let value = match[2].trim();
     const quote = value[0];
     if ((quote === '"' || quote === "'") && value.endsWith(quote) && value.length >= 2) value = value.slice(1, -1);
     else value = value.replace(/\s+#.*$/, '');
     if (value.length < minLength) continue;
     if (/^(?:true|false|yes|no|on|off|null|none)$/i.test(value) || /^-?\d+(?:\.\d+)?$/.test(value)) continue;
-    if (REFERENCE.test(value) || PATHLIKE.test(value)) continue;
-    values.add(value);
+    if (REFERENCE.test(value)) continue;
+    if (URL_CREDENTIALS.test(value)) {
+      values.add(value);
+      continue;
+    }
+    const isFilePath = /^(?:\.{0,2}\/|~\/|[A-Za-z]:\\)/.test(value);
+    if (isFilePath) continue;
+    if (SECRET_ENV_KEY.test(key)) {
+      values.add(value);
+      continue;
+    }
+    if (URL_SCHEME.test(value)) {
+      if (!isOrdinaryUrl(value)) values.add(value);
+      continue;
+    }
+    if (PLACEHOLDER.test(value) || PATHLIKE.test(value) || ORDINARY_SETTING.test(value)) continue;
+    if (looksLikeSecretValue(value)) values.add(value);
   }
   return [...values];
 }

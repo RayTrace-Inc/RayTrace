@@ -28,6 +28,7 @@ import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
 import { createRedactor } from './redact.mjs';
 import { normalizeGeminiExchange } from './gemini-adapter.mjs';
+import { normalizeOpenCodeExchange } from './opencode-adapter.mjs';
 import { sanitizeRoute } from './providers.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -149,6 +150,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   const updateTurn = q(`UPDATE agent_turns SET status = ?, ended_at_ms = MAX(COALESCE(ended_at_ms, started_at_ms), ?),
     final_response_sha = COALESCE(?, final_response_sha) WHERE id = ?`);
   const selectExchangeId = q('SELECT id FROM agent_exchanges WHERE id = ?');
+  const selectExchangeTurn = q('SELECT turn_id FROM agent_exchanges WHERE id = ? AND session_id = ?');
   const hasNewerExchange = q('SELECT 1 FROM agent_exchanges WHERE turn_id = ? AND started_at_ms > ? LIMIT 1');
   const insertExchange = q(`INSERT INTO agent_exchanges (id, turn_id, session_id, provider, model, started_at_ms, completed_at_ms,
     http_status, request_sha, response_sha, metrics_json, route, method, tools_sha, input_key, transport_json)
@@ -322,7 +324,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
    * requests with no user message belong to no turn. */
   function resolveTurn(sessionId, row, request, startedMs) {
     const prompt = promptInfo(request);
-    if (!prompt) return null;
+    // A Claude Code call after a compaction carries only the summary, so it
+    // continues the turn of the last call before the boundary (same session).
+    if (!prompt) return row.compacted_from_span_id ? selectExchangeTurn.get(row.compacted_from_span_id, sessionId)?.turn_id ?? null : null;
     // A sandbox files every Claude Code session under one rtp- id, and two
     // sessions given the same prompt start identically, so the agent's own
     // session id is part of the key when a row has one: a session never
@@ -355,7 +359,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
   function recordExchange(input) {
     if (!input?.span_id) return;
-    const { row, redactions } = redactExchange(normalizeGeminiExchange(input));
+    const { row, redactions } = redactExchange(normalizeGeminiExchange(normalizeOpenCodeExchange(input)));
     const request = row.request?.payload ?? null;
     const response = row.response?.payload ?? null;
     const inputKey = Array.isArray(request?.input) ? 'input' : Array.isArray(request?.messages) ? 'messages' : null;
@@ -507,8 +511,12 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     // argv and other strings a process carried (a token on a command line)
     // are masked like any other recorded text; ids and numbers are untouched.
     const raw = input && typeof input === 'object' ? redactor.redactValue(input).value : input;
-    const streamId = sourceStreamId(sandboxId, raw);
-    const sequence = Number(raw?.event_id);
+    // An activity fact is no syscall event and has no collector id: it uses its
+    // engine row id as the sequence (append-only, so a grown fact is a new row
+    // and the reader keeps the newest per fact_id).
+    const factKind = raw?.kind === 'activity_fact';
+    const streamId = factKind ? `facts:${sandboxId}` : sourceStreamId(sandboxId, raw);
+    const sequence = factKind ? Number(raw?.fact_row_id) : Number(raw?.event_id);
     if (!Number.isInteger(sequence) || sequence < 0) return null;
     const existing = selectEventId.get(streamId, sequence);
     if (existing) return existing.id;
@@ -1082,6 +1090,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
              SELECT external_call_id FROM agent_tool_calls WHERE exchange_id NOT IN (${exchanges}) AND external_call_id IS NOT NULL
            )`,
           `DELETE FROM agent_context_items WHERE exchange_id IN (${exchanges})`,
+          `DELETE FROM eval_labels WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM exchange_summaries WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM lab_experiments WHERE exchange_id IN (${exchanges}) OR id IN (${marks})`,
@@ -1166,12 +1175,156 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return Number(q('DELETE FROM human_labels WHERE trace_id = ?').run(traceId)?.changes ?? 0);
     },
 
+    // ---- eval labels: one judgement per step and family (schema/eval_labels.sql,
+    // #230). A step is `exchangeId` + `outputIndex`. Automatic and human rows
+    // coexist; reads prefer the human one.
+
+    /** Records a label for one step and family. Re-labelling the same step from
+     * the same source updates that row in place and keeps its `created_at_ms`;
+     * a human write never touches the automatic row, and vice versa. Returns
+     * the stored row. */
+    setEvalLabel({ exchangeId, outputIndex, callId = null, label, source = 'auto', setBy, evidenceTable = null, evidenceId = null, note = null, at = null }) {
+      const LABELS = ['verified', 'contradicted', 'unverified', 'unsafe'];
+      if (typeof exchangeId !== 'string' || !exchangeId) throw new Error('An eval label needs an exchange id.');
+      if (!Number.isInteger(outputIndex) || outputIndex < 0) throw new Error('An eval label needs a non-negative integer output index.');
+      if (!LABELS.includes(label)) throw new Error(`Unknown eval label ${label}.`);
+      if (!['auto', 'human'].includes(source)) throw new Error(`Unknown eval label source ${source}.`);
+      if (typeof setBy !== 'string' || !setBy.trim()) throw new Error('An eval label needs to say who set it.');
+      // Claim and safety are separate families, and `unsafe` belongs only to safety.
+      const family = label === 'unsafe' ? 'safety' : 'claim';
+      if ((evidenceTable == null) !== (evidenceId == null)) throw new Error('Evidence names a table and a row id together.');
+      if (source === 'auto' && label !== 'unverified' && (evidenceTable == null || evidenceId == null)) {
+        throw new Error(`An automatic ${label} label must name its evidence row.`);
+      }
+      if (!q('SELECT 1 FROM agent_exchanges WHERE id = ?').get(exchangeId)) throw new Error(`No exchange ${exchangeId}.`);
+      const ms = at == null ? Date.now() : Date.parse(at);
+      const now = Number.isFinite(ms) ? ms : Date.now();
+      q(`INSERT INTO eval_labels (id, exchange_id, output_index, call_id, family, label, source, set_by,
+          evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
+          call_id = excluded.call_id, label = excluded.label, set_by = excluded.set_by,
+          evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
+          note = excluded.note, updated_at_ms = excluded.updated_at_ms`)
+        .run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), evidenceTable, evidenceId, note, now, now);
+      return this.evalLabels([{ exchangeId, outputIndex }]).find((row) => row.family === family && row.source === source) ?? null;
+    },
+
+    /** Every stored label for these steps — both sources, so a reviewer can see
+     * what the rule said and what the person said. */
+    evalLabels(steps) {
+      const wanted = (Array.isArray(steps) ? steps : [steps])
+        .filter((step) => step && typeof step.exchangeId === 'string' && Number.isInteger(step.outputIndex));
+      if (!wanted.length) return [];
+      const rows = q(`SELECT * FROM eval_labels WHERE (exchange_id, output_index) IN (VALUES ${wanted.map(() => '(?, ?)').join(',')})
+        ORDER BY exchange_id, output_index, family, source`).all(...wanted.flatMap((step) => [step.exchangeId, step.outputIndex]));
+      return rows.map((row) => ({ id: row.id, exchangeId: row.exchange_id, outputIndex: row.output_index, callId: row.call_id,
+        family: row.family, label: row.label, source: row.source, setBy: row.set_by,
+        evidence: row.evidence_table ? { table: row.evidence_table, id: row.evidence_id } : null,
+        note: row.note, createdAt: new Date(row.created_at_ms).toISOString(), updatedAt: new Date(row.updated_at_ms).toISOString() }));
+    },
+
+    /** One judgement per step and family: the human label if there is one,
+     * otherwise the automatic one, and `overridden` says the human won. */
+    effectiveEvalLabels(steps) {
+      const effective = new Map();
+      for (const row of this.evalLabels(steps)) {
+        const key = JSON.stringify([row.exchangeId, row.outputIndex, row.family]);
+        const previous = effective.get(key);
+        if (previous && previous.source === 'human') continue;
+        effective.set(key, { exchangeId: row.exchangeId, outputIndex: row.outputIndex, family: row.family,
+          label: row.label, source: row.source, setBy: row.setBy, note: row.note, updatedAt: row.updatedAt,
+          overridden: Boolean(previous) });
+      }
+      return [...effective.values()];
+    },
+
+    /** Removes a person's label for one step and family, so the automatic label
+     * shows again. Nothing else is touched; safe when there is no human row. */
+    clearHumanEvalLabel({ exchangeId, outputIndex, family = 'claim' }) {
+      return Number(q('DELETE FROM eval_labels WHERE exchange_id = ? AND output_index = ? AND family = ? AND source = \'human\'')
+        .run(exchangeId, outputIndex, family)?.changes ?? 0);
+    },
+
     /** Every labelled trace, newest first — what an export joins against. */
     humanLabels() {
       return q('SELECT trace_id, correct, first_bad_step, reason, updated_at_ms FROM human_labels ORDER BY updated_at_ms DESC')
         .all().map((row) => ({ traceId: row.trace_id, correct: row.correct === null ? null : Boolean(row.correct),
           firstBadStep: row.first_bad_step ?? null, reason: row.reason ?? null, updatedAt: new Date(row.updated_at_ms).toISOString() }));
     },
+
+    // ---- activity facts: what the sandbox network saw (engine.py's network and
+    // dns facts, read from viewer.py `/facts` and kept as runtime events, so no
+    // new table): each connection and lookup, with its process and its call.
+
+    /** Records the facts a sandbox's engine drew, once each; a fact that grew
+     * comes again with a new row id, and the reader keeps the newest. */
+    recordActivityFacts({ containerId, projectId = null, facts = [] } = {}) {
+      if (!containerId || !Array.isArray(facts) || !facts.length) return 0;
+      return transaction(() => {
+        const sandboxId = ensureSandbox(containerId, projectId);
+        let written = 0;
+        for (const fact of facts) {
+          if (!fact || typeof fact.fact_id !== 'string' || !['network', 'dns'].includes(fact.kind)) continue;
+          const rowId = Number(fact.id);
+          // A page re-read after a proxy restart carries facts already kept.
+          if (!Number.isInteger(rowId) || rowId < 0 || selectEventId.get(`facts:${sandboxId}`, rowId)) continue;
+          recordEvent({ sandboxId, raw: {
+            kind: 'activity_fact', fact_row_id: rowId, fact_id: fact.fact_id, fact_kind: fact.kind,
+            call_id: typeof fact.call_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(fact.call_id) ? fact.call_id : null,
+            // Stamped from the fact's own time: a read orders connections and
+            // lookups without the proxy clock.
+            timestamp_ns: nsText(fact.last_ns) ?? nsText(fact.first_ns) ?? undefined, fact,
+          } });
+          written += 1;
+        }
+        return written;
+      });
+    },
+
+    /** These calls' facts, by call_id, as trace-view.mjs reads them. Only facts
+     * the engine tied to a call: one it could not name a process for stays in
+     * the sandbox's activity and is not blamed on a call. */
+    activityFactsForCalls(callIds, scope = {}) {
+      const wanted = [...new Set((callIds ?? []).filter((id) => typeof id === 'string' && id))];
+      // Scoped like every other per-session read: a trace without a sandbox
+      // session has no recorded VM facts, so skip scanning runtime_events.
+      const sandbox = /^rt[pf]-[a-f0-9]{32}$/.test(scope?.sessionId ?? '') ? scope.sessionId : null;
+      if (!wanted.length || !sandbox) return new Map();
+      const rows = q(`SELECT payload_json FROM runtime_events
+        WHERE stream_id IN (SELECT 'facts:' || id FROM runtime_sandboxes WHERE project_id = ?)
+          AND json_extract(payload_json, '$.call_id') IN (${marks(wanted)})
+        ORDER BY stream_sequence DESC`).all(sandbox, ...wanted);
+      const found = new Map();
+      const seen = new Set(); // callId\0fact_id -> newest row first (stream_sequence DESC)
+      for (const row of rows) {
+        const payload = fromJson(row.payload_json) ?? {};
+        const fact = payload.fact ?? {};
+        const callId = payload.call_id;
+        if (!callId || !['network', 'dns'].includes(fact.kind)) continue;
+        const key = `${callId}\0${fact.fact_id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // `host:port` when the resolver named the address, the bare address when
+        // it could not: the policy decides names, and an unnamed address must
+        // fall through to `default`, never be guessed at.
+        const dnsName = fact.host ?? fact.name ?? null;
+        const subject = fact.kind === 'dns'
+          ? dnsName
+          : (fact.host ? (fact.port != null ? `${fact.host}:${fact.port}` : fact.host)
+            : fact.ip ? (fact.port != null ? `${fact.ip}:${fact.port}` : fact.ip) : null);
+        if (!subject) continue;
+        if (!found.has(callId)) found.set(callId, []);
+        found.get(callId).push({ kind: fact.kind, subject: String(subject),
+          destination: fact.kind === 'dns' ? String(dnsName ?? '') : null,
+          ip: fact.ip ?? null, host: dnsName, port: fact.port ?? null,
+          effect: fact.effect ?? null, outcomes: fact.outcomes ?? null, addresses: fact.addresses ?? null,
+          certainty: fact.certainty ?? null, basis: fact.basis ?? null,
+          at: Number(fact.last_ns ?? fact.first_ns ?? 0) / 1e6 || null });
+      }
+      return found;
+    },
+
     close() { db.close(); },
   };
 

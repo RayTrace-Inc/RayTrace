@@ -16,9 +16,10 @@ import { detectBuildInstallClaims } from './build-install-claims.mjs';
 import { injectionSignals, toolResultText } from './injection-check.mjs';
 import { checkFileClaims } from './file-claims.mjs';
 import { evaluateCallFileViolations, loadFilePolicy } from '../src/file-policy.mjs';
-import { evaluateCallEgressViolations, loadEgressPolicy } from '../src/egress-policy.mjs';
+import { evaluateCallEgressViolations, loadEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
 import { checkTestClaims } from './test-claims.mjs';
 import { normalizeGeminiExchange } from './gemini-adapter.mjs';
+import { normalizeOpenCodeExchange } from './opencode-adapter.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -61,15 +62,19 @@ export function splitExchange(row, replayReason = () => undefined, redactPreview
   let decision = null; try { decision = outcome(response); } catch { /* incomplete capture */ }
   const steps = [event('model', 'Context assembled', `${request.model || 'unknown model'} · ${input.length} input items · ${toolCount} available tools`, started, { exchange_id: row.span_id, model: request.model, stream: request.stream, input_items: input.length, tool_count: toolCount, reasoning: request.reasoning ?? null, replay_reason: reason, decision })];
   for (const item of input) {
+    const isChatResult = item?.role === 'tool' && typeof item?.tool_call_id === 'string' && item.tool_call_id;
     const blocks = TOOL_RESULT_KINDS.includes(item?.type)
       ? [item]
-      : (item?.role === 'user' && Array.isArray(item.content))
-        ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type))
-        : [];
+      : isChatResult
+        ? [{ ...item, type: 'tool_result', call_id: item.tool_call_id }]
+        : (item?.role === 'user' && Array.isArray(item.content))
+          ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type))
+          : [];
     for (const resultItem of blocks) {
-      const name = resultItem.name || resultItem.tool_name || resultItem.call_id || resultItem.tool_use_id || 'tool';
-      const normalized = resultItem.call_id || !resultItem.tool_use_id ? resultItem : { ...resultItem, call_id: resultItem.tool_use_id };
-      steps.push(event(toolKind(name), `Tool result: ${name}`, toolResultStatus(resultItem), started, normalized));
+      const name = resultItem.name || resultItem.tool_name || resultItem.call_id || resultItem.tool_use_id || resultItem.tool_call_id || 'tool';
+      const callId = resultItem.call_id || resultItem.tool_use_id || resultItem.tool_call_id;
+      const normalized = resultItem.call_id || !callId ? resultItem : { ...resultItem, call_id: callId };
+      steps.push(event(toolKind(name), `Tool result: ${name}`, toolResultStatus(normalized), started, normalized));
     }
   }
   for (const [outputIndex, item] of output.entries()) {
@@ -103,10 +108,13 @@ export async function readTraces(db, {
   homeDir = undefined,
   projectRoot = undefined,
   policyForSandbox = null,
+  /** (sandboxId) -> the egress policy its project defines, or null. */
+  egressForSandbox = null,
 } = {}) {
   let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory }))
     .map(omitToolChunkIds)
-    .map(normalizeGeminiExchange);
+    .map(normalizeGeminiExchange)
+    .map(normalizeOpenCodeExchange);
   const truncated=Boolean(turnId && rows.length>2000);
   if(turnId) rows=rows.slice(0,2000);
   // Rows arrive already grouped: each carries its turn as trace_id and the
@@ -182,7 +190,7 @@ export async function readTraces(db, {
     try { const text = outcome(row.response?.payload || {}).text; if (text) trace.answer = text; } catch { /* incomplete capture */ }
     trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
-      const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id;
+      const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
       const origin = callId ? originByCall.get(`${row.session_id || ''}:${callId}`) : null;
       // The tool result carries only a call_id and output, never the tool's
       // name — fall back to the exchange that originally proposed the call,
@@ -201,7 +209,7 @@ export async function readTraces(db, {
       // would otherwise appear again in every later request's input — once is
       // enough; the repeats carry no new information.
       const raw = JSON.parse(step.raw);
-      const callId = raw.call_id || raw.tool_use_id;
+      const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
       if (!callId || !shownResults.has(callId)) { if (callId) shownResults.add(callId); return true; }
       return false;
     }));
@@ -216,6 +224,7 @@ export async function readTraces(db, {
   // the one field both sides share. Falls back to evidenceFor's regex
   // heuristic (succeeded, based on scanning the result text) wherever no
   // process was tied to the call, e.g. a session run outside the sandbox.
+  const egressResolved = new Map(); // trace -> policy, for the run summary below
   for (const trace of grouped.values()) {
     const shownResults = shownResultsByTrace.get(trace.id) || new Set();
     const traceOrigins = [...origins.values()].filter((origin) => origin.trace_id === trace.id);
@@ -280,10 +289,16 @@ export async function readTraces(db, {
       catch { activeFilePolicy = null; }
     }
     let activeEgressPolicy = egressPolicy;
+    if (activeEgressPolicy === undefined && egressForSandbox) {
+      // A resolver that answers nothing (a trace with no local sandbox) is no
+      // policy, not a failed read: it may answer null, or not a promise at all.
+      try { activeEgressPolicy = (await egressForSandbox(trace.sandboxId ?? null)) ?? null; } catch { activeEgressPolicy = null; }
+    }
     if (activeEgressPolicy === undefined) {
       try { activeEgressPolicy = loadEgressPolicy({ projectRoot: projectRoot ?? process.cwd() }); }
       catch { activeEgressPolicy = null; }
     }
+    egressResolved.set(trace, activeEgressPolicy);
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
     const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
     const policyHomeDir = activeHomeDir ?? (isSandboxTrace ? '/home/node' : undefined);
@@ -460,14 +475,18 @@ export async function readTraces(db, {
         // so every guest path is canonicalized lexically.
         virtualRoots: isSandboxTrace ? ['/'] : undefined,
       });
+      // Destinations this call connected to; the lookups behind their names
+      // stay in the call's activity, since a lookup is not egress.
       const callNetwork = [...new Set((isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [])
-        .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
+        .filter((fact) => fact.kind === 'network' && fact.subject)
         .map((fact) => String(fact.subject)))];
+      const callFacts = isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [];
       const egressViolations = evaluateCallEgressViolations({
         network: callNetwork,
-        activityFacts: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [],
+        activityFacts: callFacts,
         egressPolicy: activeEgressPolicy,
       });
+      const refused = refusedByPolicy(callFacts);   // the one witness a rule acted
       return {
         call_id: origin.call_id,
         exchange_id: origin.exchange_id,
@@ -500,6 +519,7 @@ export async function readTraces(db, {
         snapshot: callSnapshot,
         file_violations: fileViolations,
         egress_violations: egressViolations,
+        ...(refused.length ? { egress_refused: refused } : {}),
         // Where this call connected to, from host-observed network/dns facts
         // (hosted store only today), so exports can list destinations.
         network: callNetwork,
@@ -563,6 +583,15 @@ export async function readTraces(db, {
     trace.captureHealth=await db.captureHealth?.(trace.sandboxId ?? trace.id,
     {since:Date.parse(trace.startedAt),until:Date.parse(trace.endedAt)});
     trace.claimFlags = detectBuildInstallClaims(trace);
+    // The policy over the whole run: its mode, what it reached, what it denied.
+    const policy = egressResolved.get(trace);
+    if (policy) {
+      const calls = trace.callVerifications ?? [];
+      const denied = calls.flatMap((call) => call.egress_violations ?? []);
+      trace.egress_policy = { mode: policy.mode, default: policy.default, enforced: false,
+        rules: (policy.rules ?? []).length, destinations: [...new Set(calls.flatMap((call) => call.network ?? []))].sort(),
+        violations: denied.length, denied: denied.map((v) => v.destination) };
+    }
   }
   return result;
 }

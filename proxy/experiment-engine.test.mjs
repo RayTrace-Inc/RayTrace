@@ -98,3 +98,50 @@ test('replayEligibility accepts Responses routes with query strings and rejects 
   assert.match(replayEligibility({ ...entry(), route: '/v1/responses/compact?beta=1' }), /Responses captures only/);
   assert.match(replayEligibility({ ...entry(), route: '/v1/messages?beta=true' }), /Responses captures only/);
 });
+
+test('evidenceFor and makeVariant support Chat Completions messages and role:tool results', () => {
+  const payload = {
+    model: 'openai/gpt-4o-mini',
+    messages: [
+      { role: 'user', content: 'Inspect README and summarize' },
+      { role: 'assistant', content: 'Reading README.', tool_calls: [{ id: 'call_chat_1', type: 'function', function: { name: 'bash', arguments: '{"command":"cat README.md"}' } }] },
+      { role: 'tool', tool_call_id: 'call_chat_1', content: 'Project README summary line' },
+    ],
+  };
+  const items = evidenceFor(payload, 'ex_chat');
+  assert.equal(items.length, 3);
+  assert.equal(items[2].kind, 'tool result');
+  assert.equal(items[2].call_id, 'call_chat_1');
+  assert.equal(items[2].label, '#3 · bash');
+  assert.equal(items[2].source_call.name, 'bash');
+  assert.match(items[2].action, /cat README\.md/);
+
+  const variant = makeVariant(payload, items[2]);
+  assert.equal(variant.messages[2].content, '');
+  assert.equal(variant.messages[2].tool_call_id, 'call_chat_1');
+  assert.equal(payload.messages[2].content, 'Project README summary line');
+});
+
+test('evidenceFor and makeVariant extract Anthropic /v1/messages assistant tool_use and nested user tool_result blocks', () => {
+  const payload = {
+    model: 'claude-sonnet-4-5',
+    system: [{ type: 'text', text: 'Be concise.' }],
+    messages: [
+      { role: 'user', content: 'Inspect package.json' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_anth_1', name: 'Read', input: { file_path: 'package.json' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_anth_1', content: '{"name":"raytrace"}' }] },
+    ],
+  };
+  const items = evidenceFor(payload, 'ex_anth');
+  assert.equal(items.length, 2);
+  assert.equal(items[0].kind, 'user');
+  assert.equal(items[1].kind, 'tool result');
+  assert.equal(items[1].call_id, 'toolu_anth_1');
+  assert.equal(items[1].source_call.name, 'Read');
+  assert.equal(items[1].content, '{"name":"raytrace"}');
+
+  const variant = makeVariant(payload, items[1]);
+  assert.equal(variant.messages[2].content[0].content, '');
+  assert.equal(variant.messages[2].content[0].tool_use_id, 'toolu_anth_1');
+  assert.equal(payload.messages[2].content[0].content, '{"name":"raytrace"}');
+});

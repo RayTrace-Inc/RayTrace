@@ -327,6 +327,9 @@ export function startGvisorForwarder({
   loadCheckpoint = async () => 0,
   saveProgress = async () => {},
   onPoll = null,
+  /** Per poll, per sandbox, before its events: what its network did is not in
+   * the event stream, and is read from the same viewer. */
+  onSandbox = null,
   log = (message) => console.error(message),
   fetchImpl = globalThis.fetch,
   viewerHeaders = () => ({}),
@@ -429,6 +432,10 @@ export function startGvisorForwarder({
   };
   const pollOnce = async () => {
     for (const [containerId, { sessionId, tracker }] of sandboxes) {
+      if (typeof onSandbox === 'function') {
+        try { await onSandbox({ sessionId, containerId }); }
+        catch (error) { log(`[raytace][gvisor] ${sessionId.slice(0, 12)}: sandbox activity not read: ${error.message}`); }
+      }
       let coverage;
       try { coverage = await getJson(`${viewerBase}/coverage?container=${containerId}`, viewerHeaders()); }
       catch(error) {
@@ -500,4 +507,27 @@ export function startGvisorForwarder({
     /** Test/inspection hook: the VM->proxy clock mapping in use. */
     clock: () => clock,
   };
+}
+
+/** A page of the engine's own facts, as viewer.py `/facts` serves them, checked
+ * field by field: this is a sandbox's page crossing into the store, and only
+ * what a fact is about is kept (engine.py names an address `name`, both kinds). */
+export function sandboxFactPage(value) {
+  const text = (item, max) => (typeof item === 'string' && item.length > 0 && item.length <= max ? item : null);
+  const count = (item) => (Number.isInteger(Number(item)) && Number(item) >= 0 ? Number(item) : null);
+  let after = count(value?.next_after);
+  const facts = [];
+  for (const item of (Array.isArray(value?.facts) ? value.facts : []).slice(0, 1000)) {
+    const id = count(item?.id);
+    if (id == null || !text(item.fact_id, 64) || !['network', 'dns'].includes(item.kind)) continue;
+    after = Math.max(after ?? 0, id);
+    facts.push({ id, fact_id: item.fact_id, kind: item.kind, call_id: text(item.call_id, 128),
+      ip: text(item.ip, 45), host: text(item.name, 253), port: count(item.port),
+      addresses: (Array.isArray(item.addresses) ? item.addresses : []).slice(0, 32).map((ip) => text(ip, 45)).filter(Boolean),
+      outcomes: item.outcomes && typeof item.outcomes === 'object'   // counts only, never text
+        ? Object.fromEntries(Object.entries(item.outcomes).slice(0, 8).map(([key, n]) => [text(key, 32), count(n)])
+          .filter(([key, n]) => key && n != null)) : null,
+      first_ns: text(item.first_ns, 32), last_ns: text(item.last_ns, 32) });
+  }
+  return { facts, after };
 }

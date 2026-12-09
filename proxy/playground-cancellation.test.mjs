@@ -13,6 +13,9 @@ const REQUEST_ID = 'req-step-1';
 const COMMIT_A = '1'.repeat(40);
 const COMMIT_B = '2'.repeat(40);
 
+// The fake limactl below is a POSIX shebang script Windows cannot spawn; Lima is unavailable on native Windows.
+const skipFakeLimactl = process.platform === 'win32' ? 'fake limactl is a POSIX script; Lima is not available on native Windows' : false;
+
 const realSetTimeout = globalThis.setTimeout;
 const realClearTimeout = globalThis.clearTimeout;
 
@@ -198,7 +201,7 @@ test('vmAction rejects immediately on pre-aborted signal without spawning worker
   assert.deepEqual(events(), []);
 });
 
-test('removing a fork while creating aborts branch, leaves no orphan container, and unlocks new forks immediately', async (t) => {
+test('removing a fork while creating aborts branch, leaves no orphan container, and unlocks new forks immediately', { skip: skipFakeLimactl }, async (t) => {
   const h = await setupHarness(t, { hold: { branch: true } });
   const job = await h.createFork();
   await h.waitForAction('branch', job.id);
@@ -223,7 +226,7 @@ test('removing a fork while creating aborts branch, leaves no orphan container, 
   });
 });
 
-test('removing a fork while running awaits settlement before delete, skips collect-snapshots, and never overwrites status to failed', async (t) => {
+test('removing a fork while running awaits settlement before delete, skips collect-snapshots, and never overwrites status to failed', { skip: skipFakeLimactl }, async (t) => {
   const h = await setupHarness(t, { hold: { exec: true } });
   const job = await h.createFork();
   await h.waitForAction('exec', job.id);
@@ -255,7 +258,7 @@ test('removing a fork while running awaits settlement before delete, skips colle
   await h.playground.remove(followUp.id);
 });
 
-test('removing a fork during collecting cancels wait immediately and skips check', async (t) => {
+test('removing a fork during collecting cancels wait immediately and skips check', { skip: skipFakeLimactl }, async (t) => {
   const h = await setupHarness(t);
   const job = await h.createFork();
   await waitFor(() => h.playground.get(job.id)?.status === 'collecting', 'collecting status');
@@ -273,7 +276,7 @@ test('removing a fork during collecting cancels wait immediately and skips check
   assert.equal(h.events().some((e) => e.action === 'collect-snapshots'), false);
 });
 
-test('removing a timed-out fork while checking cancels check cleanly instead of running to completion', async (t) => {
+test('removing a timed-out fork while checking cancels check cleanly instead of running to completion', { skip: skipFakeLimactl }, async (t) => {
   const h = await setupHarness(t, { hold: { exec: true, check: true } });
   const timer = realSetTimeout(() => t.mock.timers.reset(), 5000);
   t.after(() => realClearTimeout(timer));
@@ -295,7 +298,7 @@ test('removing a timed-out fork while checking cancels check cleanly instead of 
   assert.deepEqual(h.boxes(), {});
 });
 
-test('removing an already completed fork keeps completed status and results while setting deleted_at', async (t) => {
+test('removing an already completed fork keeps completed status and results while setting deleted_at', { skip: skipFakeLimactl }, async (t) => {
   const h = await setupHarness(t, { checkCommand: '' });
   const job = await h.createFork({ check: '' });
   await waitFor(() => h.playground.get(job.id)?.status === 'completed', 'completed status', 6000);
@@ -307,7 +310,7 @@ test('removing an already completed fork keeps completed status and results whil
   assert.deepEqual(h.boxes(), {});
 });
 
-test('a timed-out fork without deletion still collects snapshots and completes its check', async (t) => {
+test('a timed-out fork without deletion still collects snapshots and completes its check', { skip: skipFakeLimactl }, async (t) => {
   const h = await setupHarness(t, { hold: { exec: true } });
   const timer = realSetTimeout(() => t.mock.timers.reset(), 5000);
   t.after(() => realClearTimeout(timer));
@@ -332,7 +335,7 @@ test('a timed-out fork without deletion still collects snapshots and completes i
   assert.equal(h.boxes()[job.id]?.status, 'exited');
 });
 
-test('cancelling a fork blocked on exclusive lock and concurrent remove() calls serialize cleanly', async (t) => {
+test('cancelling a fork blocked on exclusive lock and concurrent remove() calls serialize cleanly', { skip: skipFakeLimactl }, async (t) => {
   let releaseLock;
   const gate = new Promise((resolve) => { releaseLock = resolve; });
   const h = await setupHarness(t, {

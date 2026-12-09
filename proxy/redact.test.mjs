@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { redact, redactValue, createRedactor, envSecretValues, compileExtraPatterns, looksLikeSecretValue, shannonEntropy, marker, redactionSettings } from './redact.mjs';
 
 // Test secrets are assembled at runtime from obviously fake parts, so the
@@ -107,23 +108,75 @@ test('kebab-case words that start with sk- are not OpenAI keys', () => {
   assert.equal(redact(line).text, line);
 });
 
-test('.env values are masked exactly, wherever they appear', () => {
+test('.env secrets and URL credentials are masked while ordinary settings stay readable', () => {
+  const randomSecret = mixed(20, 17);
   const env = [
     '# local settings',
     'DATABASE_URL="postgres://app:hunter2hunter2@localhost/app"',
+    'REPLICA_URL="https://user:hunter2hunter2@db.example.com/app"',
+    'CUSTOM_URI=https://admin:passw0rd99@service.internal/v1',
     'export INTERNAL_TOKEN=plainwordsbutsecret',
+    `UNMARKED_VALUE=${randomSecret}`,
     'DEBUG=true',
     'PORT=3000',
     'NODE_ENV=production',
+    'TZ=America/New_York',
+    'LANG=en_US.UTF-8',
+    'SMTP_HOST=smtp.example.com',
+    'CONTENT_TYPE=application/json',
     'SHORT=abc',
     'HOME_DIR=~/projects',
+    'PUBLIC_API=https://api.example.com/v1',
   ].join('\n');
   const values = envSecretValues(env);
-  assert.deepEqual(values, ['postgres://app:hunter2hunter2@localhost/app', 'plainwordsbutsecret', 'production']);
-  const redactor = createRedactor({ envValues: values.filter((value) => value !== 'production') });
-  const { text, counts } = redactor.redact('connecting with plainwordsbutsecret to postgres://app:hunter2hunter2@localhost/app on port 3000');
-  assert.equal(text, `connecting with ${marker('env_value')} to ${marker('env_value')} on port 3000`);
-  assert.deepEqual(counts, { env_value: 2 });
+  assert.deepEqual(values, [
+    'postgres://app:hunter2hunter2@localhost/app',
+    'https://user:hunter2hunter2@db.example.com/app',
+    'https://admin:passw0rd99@service.internal/v1',
+    'plainwordsbutsecret',
+    randomSecret,
+  ]);
+  const redactor = createRedactor({ envValues: values });
+  const { text, counts } = redactor.redact(
+    `production America/New_York smtp.example.com connecting with plainwordsbutsecret and ${randomSecret} to postgres://app:hunter2hunter2@localhost/app and https://user:hunter2hunter2@db.example.com/app on port 3000`,
+  );
+  assert.equal(
+    text,
+    `production America/New_York smtp.example.com connecting with ${marker('env_value')} and ${marker('env_value')} to ${marker('env_value')} and ${marker('env_value')} on port 3000`,
+  );
+  assert.deepEqual(counts, { env_value: 4 });
+});
+
+test('secret-named .env keys including *_PASS and placeholder-prefixed values are still masked', () => {
+  const values = envSecretValues([
+    'DB_PASSWORD=testing-pass-2024',
+    'SECRET=my_super_secret_pw',
+    'ADMIN_PASS=hunter2secret',
+    'SMTP_PASS=smtp_pass_1234',
+    'APP_ENV=test_environment',
+  ].join('\n'));
+  assert.deepEqual(values, [
+    'testing-pass-2024',
+    'my_super_secret_pw',
+    'hunter2secret',
+    'smtp_pass_1234',
+  ]);
+});
+
+test('URLs with high-entropy path segments or secret query params stay masked while ordinary URLs stay readable', () => {
+  const slackHook = 'https://hooks.slack.com/services/T0AAAA/B0BBBB/q8Hk2mLx9pZr4vTn7wYc';
+  const discordHook = 'https://discord.com/api/webhooks/1234567890/AbCdEfGhIjKlMnOpQrStUvWx';
+  const statusPing = 'https://api.example.com/ping?token=9f8e7d6c5b4a3210fedcba98';
+  const uploadTarget = 'https://bucket.s3.amazonaws.com/x?X-Amz-Signature=0123456789abcdef0123456789abcdef';
+  const values = envSecretValues([
+    `SLACK_HOOK=${slackHook}`,
+    `DISCORD_WEBHOOK=${discordHook}`,
+    `STATUS_PING=${statusPing}`,
+    `UPLOAD_TARGET=${uploadTarget}`,
+    'PUBLIC_API=https://api.example.com/v1',
+    'HEALTH_URL=https://api.example.com/health-check?page=1',
+  ].join('\n'));
+  assert.deepEqual(values, [slackHook, discordHook, statusPing, uploadTarget]);
 });
 
 test('a longer .env value containing a shorter one is masked whole', () => {
@@ -210,9 +263,11 @@ test('settings: RAYTACE_REDACT=off turns masking off', () => {
 });
 
 test('settings: extra patterns from a JSON file or inline, .env values from the named files', () => {
+  // Keys go through resolve() like production does: on Windows the POSIX
+  // spellings would come back as E:\home\me\... and miss the mock.
   const files = {
-    '/home/me/patterns.json': JSON.stringify(['ACME-\\d{6}', { type: 'ticket', pattern: 'TKT-\\d+' }]),
-    '/work/app/.env': 'API_TOKEN=plainwordsbutsecret\nDEBUG=true\n',
+    [resolve('/work/app', '/home/me/patterns.json')]: JSON.stringify(['ACME-\\d{6}', { type: 'ticket', pattern: 'TKT-\\d+' }]),
+    [resolve('/work/app', '.env')]: 'API_TOKEN=plainwordsbutsecret\nDEBUG=true\n',
   };
   const readFile = (path) => { if (path in files) return files[path]; throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
   const { options, warnings } = redactionSettings({ RAYTACE_REDACT_PATTERNS: '/home/me/patterns.json' }, { cwd: '/work/app', readFile });
@@ -226,7 +281,7 @@ test('settings: extra patterns from a JSON file or inline, .env values from the 
 });
 
 test('settings: a bad setting is reported and skipped, never thrown', () => {
-  const readFile = (path) => { if (path === '/p.json') return '{not json'; throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
+  const readFile = (path) => { if (path === resolve('/', '/p.json')) return '{not json'; throw Object.assign(new Error('missing'), { code: 'ENOENT' }); };
   const bad = redactionSettings({ RAYTACE_REDACT_PATTERNS: '/p.json', RAYTACE_REDACT_ENV_FILES: '/nope/.env' }, { cwd: '/', readFile });
   assert.equal(bad.options.enabled, true);
   assert.deepEqual(bad.options.extraPatterns, []);
@@ -316,4 +371,20 @@ test('linear assignment scanner preserves := and => operators and segment bounda
   assert.equal(redact(`my_api_key_v2="${secret}"`).text, `my_api_key_v2="${marker('secret')}"`);
   assert.equal(redact(`token_1=${secret}`).text, `token_1=${marker('secret')}`);
   assert.equal(redact(`token1=${secret}`).text, `token1=${secret}`);
+});
+
+test('canonical redactor masks OpenRouter, GitLab, npm, and Hugging Face tokens', () => {
+  const tokens = [
+    ['openrouter_key', 'sk-' + 'or-' + 'v1-aBcDeFgHiJkLmNoPqRsTuVwXyZ'],
+    ['gitlab_token', 'glpat-' + 'Ab12Cd34Ef56Gh78Ij90'],
+    ['npm_token', 'npm_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789'],
+    ['huggingface_token', 'hf_' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ012345'],
+    ['stripe_key', 'whsec_' + 'aBcDeFgHiJkLmNoPqRsT'],
+  ];
+  for (const [type, token] of tokens) {
+    const { text, count, counts } = redact(`output: ${token}`);
+    assert.equal(text, `output: ${marker(type)}`);
+    assert.equal(count, 1);
+    assert.deepEqual(counts, { [type]: 1 });
+  }
 });

@@ -180,7 +180,16 @@ export function parseSearchQuery(input = '') {
       const fieldMatch = /^[a-z][a-z0-9+.-]*:\/\//i.test(token.value) ? null : token.value.match(/^([a-z_]+):(.*)$/i);
       if (fieldMatch) {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
-        if (KNOWN_FIELDS.has(field)) { filters.push({ field, value: fieldMatch[2], negated: token.negated }); continue; }
+        if (KNOWN_FIELDS.has(field)) {
+          if ((field === 'after' || field === 'before') && dateBound(fieldMatch[2], field === 'before') == null) {
+            errors.push(`Invalid ${field} date: ${fieldMatch[2] || '(empty)'}`);
+          }
+          if ((field === 'exit_code' || field === 'http_status') && numericBound(fieldMatch[2]) == null) {
+            errors.push(`Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`);
+          }
+          filters.push({ field, value: fieldMatch[2], negated: token.negated });
+          continue;
+        }
         errors.push(`Unknown field: ${fieldMatch[1]}`);
       }
     }
@@ -199,9 +208,19 @@ const NUMERIC = { exit_code: 'exit_code', http_status: 'http_status' };
 
 const likeEscape = (value) => value.replace(/[%_\\]/g, '\\$&');
 
+function numericBound(value) {
+  const match = /^(>=|<=|>|<)?(-?\d+)$/.exec(value);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) return null;
+  return { operator: match[1] ?? '=', number: Number(match[2]) };
+}
+
 function dateBound(value, upper) {
+  if (!value.trim()) return null;
   const ms = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
   if (!Number.isFinite(ms)) return null;
+  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(value)?.[1];
+  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
+  if (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay)) return null;
   // A bare date for `before:` means the end of that day.
   return upper && /^\d{4}-\d{2}-\d{2}$/.test(value) ? ms + 86_399_999 : ms;
 }
@@ -219,6 +238,7 @@ function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {})
       const upper = filter.field === 'before';
       const bound = dateBound(filter.value, upper);
       if (bound != null) { clauses.push(`${not}(ts_ms ${upper ? '<=' : '>='} ?)`); params.push(bound); }
+      else { clauses.push('0=1'); }
       continue;
     }
     if (EQUALITY[filter.field]) {
@@ -226,8 +246,9 @@ function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {})
       if (filter.value.endsWith('*')) { clauses.push(`${not}(${column} LIKE ? ESCAPE '\\')`); params.push(`${likeEscape(filter.value.slice(0, -1))}%`); }
       else { clauses.push(`${not}(LOWER(COALESCE(${column},'')) = LOWER(?))`); params.push(filter.value); }
     } else if (NUMERIC[filter.field]) {
-      const m = filter.value.match(/^(>=|<=|>|<)?(-?\d+)$/);
-      if (m) { clauses.push(`${not}(${NUMERIC[filter.field]} ${m[1] ?? '='} ?)`); params.push(Number(m[2])); }
+      const bound = numericBound(filter.value);
+      if (bound) { clauses.push(`${not}(${NUMERIC[filter.field]} ${bound.operator} ?)`); params.push(bound.number); }
+      else { clauses.push('0=1'); }
     } else if (filter.field === 'file') {
       clauses.push(`${not}(file_paths LIKE ? ESCAPE '\\')`); params.push(`%${likeEscape(filter.value.replace(/\*/g, ''))}%`);
     } else if (filter.field === 'signature') {
@@ -437,15 +458,28 @@ export function topFailureSignatures(db, { fromMs = null, toMs = null, session =
   if (fromMs != null) { clauses.push('ts_ms >= ?'); params.push(fromMs); }
   if (toMs != null) { clauses.push('ts_ms <= ?'); params.push(toMs); }
   if (session) { clauses.push('(session_id = ? OR session_external = ?)'); params.push(session, session); }
-  const sampleScope = session ? ' AND (s2.session_id = ? OR s2.session_external = ?)' : '';
-  const sampleParams = session ? [session, session] : [];
-  const rows = db.prepare(`SELECT failure_signature AS signature, signature_label AS label,
-      COUNT(*) AS count, MIN(ts_ms) AS first_ms, MAX(ts_ms) AS last_ms,
-      GROUP_CONCAT(DISTINCT tool_name) AS tools, GROUP_CONCAT(DISTINCT exit_code) AS exit_codes,
-      (SELECT turn_id FROM search_events s2 WHERE s2.failure_signature = se.failure_signature${sampleScope} ORDER BY s2.ts_ms DESC LIMIT 1) AS sample_turn,
-      (SELECT external_call_id FROM search_events s2 WHERE s2.failure_signature = se.failure_signature${sampleScope} ORDER BY s2.ts_ms DESC LIMIT 1) AS sample_call
-    FROM search_events se WHERE ${clauses.join(' AND ')} GROUP BY failure_signature ORDER BY count DESC LIMIT ?`)
-    .all(...sampleParams, ...sampleParams, ...params, boundedInteger(limit, 20, 1, 100));
+  const rows = db.prepare(`WITH filtered AS (
+      SELECT rowid, failure_signature, signature_label, ts_ms, tool_name, exit_code, turn_id, external_call_id
+      FROM search_events WHERE ${clauses.join(' AND ')}
+    ),
+    grouped AS (
+      SELECT failure_signature AS signature,
+        MAX(signature_label) AS label,
+        COUNT(*) AS count, MIN(ts_ms) AS first_ms, MAX(ts_ms) AS last_ms,
+        GROUP_CONCAT(DISTINCT tool_name) AS tools, GROUP_CONCAT(DISTINCT exit_code) AS exit_codes
+      FROM filtered GROUP BY failure_signature ORDER BY count DESC, last_ms DESC LIMIT ?
+    )
+    SELECT g.signature, COALESCE(s.signature_label, g.label) AS label, g.count, g.first_ms, g.last_ms, g.tools, g.exit_codes,
+      s.turn_id AS sample_turn, s.external_call_id AS sample_call
+    FROM grouped g
+    LEFT JOIN filtered s ON s.rowid = (
+      SELECT f.rowid FROM filtered f
+      WHERE f.failure_signature = g.signature
+      ORDER BY (f.turn_id IS NOT NULL) DESC, f.ts_ms DESC, f.rowid DESC
+      LIMIT 1
+    )
+    ORDER BY g.count DESC, g.last_ms DESC`)
+    .all(...params, boundedInteger(limit, 20, 1, 100));
   return rows.map((row) => ({ ...row,
     tools: (row.tools ?? '').split(',').filter(Boolean).slice(0, 4),
     exit_codes: (row.exit_codes ?? '').split(',').filter(Boolean).slice(0, 4),

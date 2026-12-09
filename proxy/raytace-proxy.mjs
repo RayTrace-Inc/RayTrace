@@ -24,7 +24,7 @@ import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDes
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
-import { startGvisorForwarder } from './gvisor-forwarder.mjs';
+import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
@@ -32,6 +32,8 @@ import { redactionSettings } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
+import { loadEgressPolicy } from '../src/egress-policy.mjs';
+import { bridgePortOf } from '../src/config.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
@@ -196,10 +198,23 @@ function sandboxPolicyResolver() {
   };
 }
 
+/** The trace view's egress resolver: the project's policy, read from the same
+ * sandboxes.json the file policy's resolver uses. It only reports the policy:
+ * this build audits what a call reached and blocks nothing. */
+function sandboxEgressResolver() {
+  return (sandboxId) => {
+    try {
+      const root = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8'))[sandboxId]?.root;
+      return root ? loadEgressPolicy({ projectRoot: root, env: {} }) : null;
+    } catch { return null; }
+  };
+}
+
 /** The trace view over this proxy's store; a replay is offered for exchanges
  * still held in memory (liveExchanges). */
 function readTraces(includeHistory = false, { evidence = true, turnId = null } = {}) {
-  return traceView(db, { includeHistory, evidence, turnId, policyForSandbox: sandboxPolicyResolver(), replayReason: (spanId) => {
+  return traceView(db, { includeHistory, evidence, turnId, policyForSandbox: sandboxPolicyResolver(),
+    egressForSandbox: sandboxEgressResolver(), replayReason: (spanId) => {
     const live = liveExchanges.get(spanId);
     return live ? replayEligibility(live) : undefined;
   } });
@@ -1147,12 +1162,28 @@ server.listen(port, '127.0.0.1', () => {
 // evidence viewer (:8798), recording matched execs as the primary witness
 // for those sessions. Best-effort: with neither service running it logs
 // once and idles. RAYTACE_GVISOR_FORWARDER=0 turns it off entirely.
+// Where each sandbox's `/facts` page reached (the engine's row id, per
+// container): a poll reads only what arrived since. A restart re-reads from the
+// start, and the store treats a re-sent row as one it already has.
+const factCursors = new Map();
 const gvisorForwarder = process.env.RAYTACE_GVISOR_FORWARDER === '0' ? null : startGvisorForwarder({
   listProjects: () => sandboxes.list(),
   recordCapture: row => db.recordCaptureEvent(row),
   loadCheckpoint: (container,source) => db.captureCheckpoint(container,source),
   saveProgress: row => db.saveCaptureProgress(row),
   onPoll: ({ sessionId, counts }) => { if (counts?.unattributed) return attributeLateProcesses(db, sessionId); },
+  // What the sandbox's network did, from the same viewer: connections and
+  // lookups, so a local trace judges the destinations it really reached.
+  onSandbox: async ({ sessionId, containerId }) => {
+    const cursor = factCursors.get(containerId) ?? { value: 0 };
+    factCursors.set(containerId, cursor);
+    const page = await fromViewer(`${EVIDENCE_VIEWER}/facts?container=${encodeURIComponent(containerId)}&after=${cursor.value}&limit=1000`)
+      .then((response) => (response.ok ? response.json() : null));
+    if (!page) return;
+    const { facts, after } = sandboxFactPage(page);
+    if (after != null) cursor.value = after;
+    if (facts.length) db.recordActivityFacts({ containerId, projectId: sessionId ?? null, facts });
+  },
   viewerBase: EVIDENCE_VIEWER,
   fetchImpl: fromViewer,
   ingest: (events, { sessionId }) => ingestExecutions(db, events, { sessionId }),
@@ -1177,7 +1208,7 @@ function recordExit(row) {
 // Local sandboxes' Claude Code transcripts & external service relay (raytrace sandbox create --local).
 startSandboxBridge({
   dataDir,
-  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  port: bridgePortOf({}, process.env, { allowZero: true }),
   ingest: ingestFromSandbox,
   proxyUrl: () => `http://127.0.0.1:${server.address()?.port || port}`,
   recordExternalAccess: (entry) => db.recordExternalAccess(entry),
