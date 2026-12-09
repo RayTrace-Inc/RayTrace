@@ -1,0 +1,45 @@
+import type { FileScore, Guardrails, Scan } from './file-scan';
+import type { ScanTab } from './scan-tabs';
+
+export const INITIAL_SCAN_PAGE = 200;
+
+export type ScanFilterState = {
+  tab: ScanTab;
+  level: number | null;
+  only: 'restricted' | 'notify' | null;
+  search: string;
+  closedLevels: ReadonlySet<number>;
+  shown: number;
+};
+
+/** Resets per-sandbox filter/tab state so switching sandboxes never carries
+ * search text, severity filters, or tabs from the previous sandbox. */
+export function resetScanViewFilters(): ScanFilterState {
+  return {
+    tab: 'files',
+    level: null,
+    only: null,
+    search: '',
+    closedLevels: new Set([5, 4, 3, 2, 1]),
+    shown: INITIAL_SCAN_PAGE,
+  };
+}
+
+/** True only while an in-flight request's target sandbox is still active. */
+export function isActiveScanBox(activeBox: string, targetBox: string): boolean {
+  return Boolean(targetBox) && activeBox === targetBox;
+}
+
+/** Merges server-confirmed guardrail/file updates onto the active scan. */
+export function applySavedScanFiles(
+  prev: Scan | null,
+  saved: { guardrails: Guardrails | null; files: FileScore[] },
+): Scan | null {
+  if (!prev) return null;
+  const kept = new Map(saved.files.map((file) => [file.path, file]));
+  return {
+    ...prev,
+    guardrails: saved.guardrails ?? prev.guardrails,
+    files: prev.files.map((file) => kept.get(file.path) ?? file),
+  };
+}

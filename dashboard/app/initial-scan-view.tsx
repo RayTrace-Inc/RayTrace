@@ -9,16 +9,17 @@ import { LoadingState } from './loading-state';
 // attempts it made (an edit that was refused, a read, a command naming one),
 // each with who saw it: the sandbox's hook or the kernel. Activity is what the
 // kernel layer saw of the whole sandbox: connections, packages, files.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Ban, Bell, ChevronDown, ChevronRight, Lock, RotateCcw } from 'lucide-react';
 import { api } from './api';
 import { type FileAlert, type FileScore, type FileUpdate, type Scan, LEVEL_ACTIONS, LEVEL_WORDS, forgetFileLevels, loadAlerts, loadNotify, loadScan, markSeen, saveFiles, saveNotify } from './file-scan';
 import { SandboxActivity } from './sandbox-activity';
 import { scanTabs } from './scan-tabs';
+import { INITIAL_SCAN_PAGE, applySavedScanFiles, isActiveScanBox, resetScanViewFilters } from './initial-scan-state';
 import { type Trace } from './types';
 
 type Box = { id: string; name: string; status: string; created: number | string };
-const PAGE = 200;
+const PAGE = INITIAL_SCAN_PAGE;
 const FLAG_WORDS: Record<string, [string, string]> = {
   untested: ['no test', 'No test file is named after this file.'],
   unreferenced: ['not imported', 'No other file imports this one, and nothing was found that starts it.'],
@@ -121,10 +122,15 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
   const [alerts, setAlerts] = useState<FileAlert[]>([]);
   /** Whether alerts are emailed; null where there is no account (the local dashboard). */
   const [email, setEmail] = useState<boolean | null>(null);
+  const activeBox = useRef(box);
+  activeBox.current = box;
   useEffect(() => { let closed = false; void loadNotify().then((on) => { if (!closed) setEmail(on); }); return () => { closed = true; }; }, []);
 
   useEffect(() => {
-    setScan(null); setError(null); setProblem(null); setShown(PAGE); setClosedLevels(new Set([5, 4, 3, 2, 1]));
+    const fresh = resetScanViewFilters();
+    setScan(null); setError(null); setProblem(null);
+    setTab(fresh.tab); setLevel(fresh.level); setOnly(fresh.only); setSearch(fresh.search);
+    setShown(fresh.shown); setClosedLevels(fresh.closedLevels);
     if (!box) return;
     let closed = false;
     loadScan(box).then((found) => { if (!closed) { setScan(found); setTab('files'); } },
@@ -146,16 +152,20 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
 
   // Shown at once, then confirmed by what the control plane kept; a refusal puts the scan back as it is there.
   const change = useCallback(async (update: FileUpdate, optimistic: Partial<FileScore>) => {
+    const targetBox = box;
     setProblem(null);
     setScan((prev) => prev && { ...prev, files: prev.files.map((file) => (file.path === update.path ? { ...file, ...optimistic } : file)) });
     try {
-      const saved = await saveFiles(box, [update]);
-      const kept = new Map(saved.files.map((file) => [file.path, file]));
-      setScan((prev) => prev && { ...prev, guardrails: saved.guardrails ?? prev.guardrails, files: prev.files.map((file) => kept.get(file.path) ?? file) });
-      forgetFileLevels(box);
+      const saved = await saveFiles(targetBox, [update]);
+      forgetFileLevels(targetBox);
+      if (!isActiveScanBox(activeBox.current, targetBox)) return;
+      setScan((prev) => applySavedScanFiles(prev, saved));
     } catch (failed) {
+      if (!isActiveScanBox(activeBox.current, targetBox)) return;
       setProblem(failed instanceof Error ? failed.message : 'That change could not be saved.');
-      loadScan(box).then(setScan, () => undefined);
+      loadScan(targetBox).then((found) => {
+        if (isActiveScanBox(activeBox.current, targetBox)) setScan(found);
+      }, () => undefined);
     }
   }, [box]);
 
