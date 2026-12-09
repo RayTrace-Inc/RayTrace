@@ -115,6 +115,9 @@ export function buildDatasetRecords(trace, humanLabel = null) {
 }
 
 export async function exportDatasetCommand({ traceId = null, since = null, provider = null, output = null } = {}, deps = {}) {
+  if (output !== null && output !== undefined && !String(output).trim()) {
+    throw new Error('Invalid --output path: value must not be empty.');
+  }
   const sinceMs = parseSinceMs(since), providerFilter = provider ? String(provider).trim().toLowerCase() : null, cleanTraceId = traceId ? String(traceId).trim() : null;
   let traces = deps.traces, labels = deps.humanLabels ?? null;
   if (!traces) {

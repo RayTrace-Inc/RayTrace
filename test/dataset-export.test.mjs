@@ -79,3 +79,37 @@ test('buildDatasetRecords scopes arguments by (exchange_id, call_id), isolates c
   await exportDatasetCommand({ since: '2026-12-01', provider: 'Anthropic' }, { traces: [trace], env: {}, stdout: { write: (s) => written.push(s) } });
   assert.equal(written.join('').trim().split('\n').length, 2);
 });
+
+test('raytrace export --dataset accepts case-insensitive --format JSONL and rejects empty --output', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
+
+  await assert.rejects(
+    () => exportDatasetCommand({ output: '   ' }, { traces: [] }),
+    /Invalid --output path/,
+  );
+
+  const home = mkdtempSync(join(tmpdir(), 'rt-dataset-cli-'));
+  try {
+    openEvidenceStore(join(home, 'evidence.db')).close();
+    const ok = spawnSync(process.execPath, ['bin/raytrace.mjs', 'export', '--dataset', '--format', 'JSONL'], {
+      cwd: process.cwd(),
+      env: { ...process.env, RAYTRACE_HOME: home },
+      encoding: 'utf8',
+    });
+    assert.equal(ok.status, 0, ok.stderr);
+
+    const emptyOut = spawnSync(process.execPath, ['bin/raytrace.mjs', 'export', '--dataset', '--output', ''], {
+      cwd: process.cwd(),
+      env: { ...process.env, RAYTRACE_HOME: home },
+      encoding: 'utf8',
+    });
+    assert.equal(emptyOut.status, 2);
+    assert.match(emptyOut.stderr, /Invalid --output path/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
