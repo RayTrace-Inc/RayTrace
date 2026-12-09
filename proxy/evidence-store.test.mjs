@@ -560,6 +560,8 @@ test('recordToolResult requires a session or exchange scope and never overwrites
   assert.ok(store.recordToolResult('call_1', RESULT('fork-ok'), { sessionId: FORK }));
   assert.equal(store.toolCallResult('call_1', { sessionId: SESSION }).output, 'parent-ok');
   assert.equal(store.toolCallResult('call_1', { sessionId: FORK }).output, 'fork-ok');
+}));
+
 /** Two recorded steps in the demo turn: the tool call and the final answer. */
 const evalSteps = (store) => {
   const [call] = all(store, "SELECT id, exchange_id, output_index FROM agent_tool_calls WHERE external_call_id = 'call_1'");
