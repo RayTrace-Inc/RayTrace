@@ -507,8 +507,12 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     // argv and other strings a process carried (a token on a command line)
     // are masked like any other recorded text; ids and numbers are untouched.
     const raw = input && typeof input === 'object' ? redactor.redactValue(input).value : input;
-    const streamId = sourceStreamId(sandboxId, raw);
-    const sequence = Number(raw?.event_id);
+    // An activity fact is no syscall event and has no collector id: it uses its
+    // engine row id as the sequence (append-only, so a grown fact is a new row
+    // and the reader keeps the newest per fact_id).
+    const factKind = raw?.kind === 'activity_fact';
+    const streamId = factKind ? `facts:${sandboxId}` : sourceStreamId(sandboxId, raw);
+    const sequence = factKind ? Number(raw?.fact_row_id) : Number(raw?.event_id);
     if (!Number.isInteger(sequence) || sequence < 0) return null;
     const existing = selectEventId.get(streamId, sequence);
     if (existing) return existing.id;
@@ -1172,6 +1176,80 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         .all().map((row) => ({ traceId: row.trace_id, correct: row.correct === null ? null : Boolean(row.correct),
           firstBadStep: row.first_bad_step ?? null, reason: row.reason ?? null, updatedAt: new Date(row.updated_at_ms).toISOString() }));
     },
+
+    // ---- activity facts: what the sandbox network saw (engine.py's network and
+    // dns facts, read from viewer.py `/facts` and kept as runtime events, so no
+    // new table): each connection and lookup, with its process and its call.
+
+    /** Records the facts a sandbox's engine drew, once each; a fact that grew
+     * comes again with a new row id, and the reader keeps the newest. */
+    recordActivityFacts({ containerId, projectId = null, facts = [] } = {}) {
+      if (!containerId || !Array.isArray(facts) || !facts.length) return 0;
+      return transaction(() => {
+        const sandboxId = ensureSandbox(containerId, projectId);
+        let written = 0;
+        for (const fact of facts) {
+          if (!fact || typeof fact.fact_id !== 'string' || !['network', 'dns'].includes(fact.kind)) continue;
+          const rowId = Number(fact.id);
+          // A page re-read after a proxy restart carries facts already kept.
+          if (!Number.isInteger(rowId) || rowId < 0 || selectEventId.get(`facts:${sandboxId}`, rowId)) continue;
+          recordEvent({ sandboxId, raw: {
+            kind: 'activity_fact', fact_row_id: rowId, fact_id: fact.fact_id, fact_kind: fact.kind,
+            call_id: typeof fact.call_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(fact.call_id) ? fact.call_id : null,
+            // Stamped from the fact's own time: a read orders connections and
+            // lookups without the proxy clock.
+            timestamp_ns: nsText(fact.last_ns) ?? nsText(fact.first_ns) ?? undefined, fact,
+          } });
+          written += 1;
+        }
+        return written;
+      });
+    },
+
+    /** These calls' facts, by call_id, as trace-view.mjs reads them. Only facts
+     * the engine tied to a call: one it could not name a process for stays in
+     * the sandbox's activity and is not blamed on a call. */
+    activityFactsForCalls(callIds, scope = {}) {
+      const wanted = [...new Set((callIds ?? []).filter((id) => typeof id === 'string' && id))];
+      if (!wanted.length) return new Map();
+      // Scoped like every other per-session read: a call id reused by another
+      // session must not borrow this one's connections.
+      const sandbox = /^rt[pf]-[a-f0-9]{32}$/.test(scope?.sessionId ?? '') ? scope.sessionId : null;
+      const rows = q(`SELECT payload_json FROM runtime_events
+        WHERE event_kind = 'activity_fact' AND json_extract(payload_json, '$.call_id') IN (${marks(wanted)})
+        ${sandbox ? 'AND sandbox_id IN (SELECT id FROM runtime_sandboxes WHERE project_id = ?)' : ''}
+        ORDER BY received_at_ms`).all(...wanted, ...(sandbox ? [sandbox] : []));
+      const found = new Map();
+      const newest = new Map(); // fact_id -> the row that says the most about it
+      for (const row of rows) {
+        const payload = fromJson(row.payload_json) ?? {};
+        const fact = payload.fact ?? {};
+        const callId = payload.call_id;
+        if (!callId || !['network', 'dns'].includes(fact.kind)) continue;
+        // Append-only: a fact that grew is a second row for its fact_id, and
+        // the one written last is the whole of it.
+        const seen = newest.get(fact.fact_id);
+        if (seen && seen.callId === callId && Number(seen.rowId) >= Number(fact.id)) continue;
+        newest.set(fact.fact_id, { callId, rowId: fact.id });
+        // `host:port` when the resolver named the address, the bare address when
+        // it could not: the policy decides names, and an unnamed address must
+        // fall through to `default`, never be guessed at.
+        const subject = fact.kind === 'dns'
+          ? (fact.name ?? null)
+          : (fact.host ? (fact.port != null ? `${fact.host}:${fact.port}` : fact.host)
+            : fact.ip ? (fact.port != null ? `${fact.ip}:${fact.port}` : fact.ip) : null);
+        if (!subject) continue;
+        if (!found.has(callId)) found.set(callId, []);
+        found.get(callId).push({ kind: fact.kind, subject: String(subject),
+          destination: fact.kind === 'dns' ? String(fact.name ?? '') : null,
+          ip: fact.ip ?? null, host: fact.host ?? null, port: fact.port ?? null,
+          effect: fact.effect ?? null, outcomes: fact.outcomes ?? null, addresses: fact.addresses ?? null,
+          certainty: fact.certainty ?? null, basis: fact.basis ?? null,
+          at: Number(fact.last_ns ?? fact.first_ns ?? 0) / 1e6 || null });
+      }
+      return found;
+    },
+
     close() { db.close(); },
   };
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy } from '../src/egress-policy.mjs';
+import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 
@@ -46,7 +46,7 @@ test('evaluateEgress always sets enforced: false and flags unresolved IPs under 
   assert.equal(unresolvedIp.enforced, false);
 });
 
-test('local openEvidenceStore has no network facts (empty violations) while activityFactsForCalls stores audit violations', async (t) => {
+test('the local store judges the connections its sandbox reported, and stays empty when none arrived', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-egress-'));
   let store = null;
   t.after(() => { store?.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -60,7 +60,8 @@ test('local openEvidenceStore has no network facts (empty violations) while acti
   assert.deepEqual(direct.map((v) => v.destination), ['evil.example:443', '93.184.216.34:443']);
   assert.equal(direct.every((v) => v.action === 'audit' && v.would_block && !v.enforced), true);
 
-  // Real local SQLite store (no wrapper/stub): openEvidenceStore does not record network facts yet -> egress_violations stays []
+  // Real local SQLite store (no wrapper/stub), empty of activity: no facts
+  // arrived, so nothing is blamed on the call -- [] and not a guess.
   store = openEvidenceStore(join(dir, 'evidence.db'));
   const ts = Date.now();
   store.recordExchange({
@@ -73,16 +74,40 @@ test('local openEvidenceStore has no network facts (empty violations) while acti
   });
   const [localTrace] = await readTraces(store, { projectRoot: dir, includeHistory: true, includeActivity: true });
   assert.deepEqual(localTrace.callVerifications[0].egress_violations, []);
+  assert.equal(localTrace.callVerifications[0].network.length, 0);
 
-  // Store implementing activityFactsForCalls (hosted Postgres contract) audits violations honestly
-  const hostedStore = {
-    exchangeRows: () => store.exchangeRows({ history: true }),
-    divergence: (ids) => store.divergence(ids),
-    descendants: (ids) => store.descendants(ids),
-    snapshotsForCalls: (ids, opts) => store.snapshotsForCalls(ids, opts),
-    activityFactsForCalls: async () => new Map([['c_net', [{ kind: 'dns', subject: 'blocked.invalid' }, { kind: 'network', subject: '93.184.216.34:443' }]]]),
-  };
-  const [hostedTrace] = await readTraces(hostedStore, { projectRoot: dir, includeHistory: true, includeActivity: true });
-  assert.deepEqual(hostedTrace.callVerifications[0].egress_violations.map((v) => v.destination), ['blocked.invalid', '93.184.216.34:443']);
-  assert.equal(hostedTrace.callVerifications[0].egress_violations.every((v) => v.enforced === false && v.action === 'audit'), true);
+  // Now the sandbox reports what it connected to: the same real store keeps it
+  // and the trace judges it, with evidence rather than a stub.
+  const at = String(ts * 1e6), facts = [
+    { id: 1, fact_id: 'n1', kind: 'network', host: 'blocked.invalid', port: 443, call_id: 'c_net', last_ns: at },
+    // No lookup named this one: judged by its address, which falls to `default`.
+    { id: 2, fact_id: 'n2', kind: 'network', host: null, ip: '93.184.216.34', port: 8443, call_id: 'c_net', last_ns: at },
+    // A lookup for the allowed name is not egress, and its connection is allowed.
+    { id: 3, fact_id: 'n3', kind: 'dns', name: 'api.anthropic.com', addresses: ['1.2.3.4'], call_id: 'c_net', last_ns: at },
+    { id: 4, fact_id: 'n4', kind: 'network', host: 'api.anthropic.com', ip: '1.2.3.4', port: 443, call_id: 'c_net', last_ns: at },
+  ];
+  assert.equal(store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: 'sess_egress', facts }), 4);
+  // A page re-read after a restart carries facts already kept: no second row.
+  assert.equal(store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: 'sess_egress', facts: facts.slice(0, 1) }), 0);
+  const [traced] = await readTraces(store, { projectRoot: dir, includeHistory: true, includeActivity: true });
+  const call = traced.callVerifications[0];
+  assert.deepEqual(call.network, ['blocked.invalid:443', '93.184.216.34:8443', 'api.anthropic.com:443']);
+  assert.deepEqual(call.egress_violations.map((v) => v.destination), ['blocked.invalid:443', '93.184.216.34:8443']);
+  assert.equal(call.egress_violations.every((v) => v.action === 'audit' && !v.enforced), true);
+  assert.deepEqual([traced.egress_policy.violations, traced.egress_policy.enforced], [2, false]);
+  // Supplied by a resolver (as the proxy does for a sandbox), the same facts are
+  // judged by the policy the project's file names -- the wiring, end to end.
+  const policy = parseEgressPolicy('mode: audit\ndefault: deny\nrules:\n  - action: allow\n    domain: api.anthropic.com\n    port: 443\n');
+  const [resolved] = await readTraces(store, { includeHistory: true, includeActivity: true, egressForSandbox: () => policy });
+  assert.deepEqual([resolved.egress_policy.mode, resolved.egress_policy.denied],
+    ['audit', ['blocked.invalid:443', '93.184.216.34:8443']]);
+});
+
+test('a refused connection is evidence the policy acted, and a policy alone blocks nothing', () => {
+  const policy = parseEgressPolicy('mode: enforce\ndefault: deny\nrules:\n  - action: allow\n    domain: api.anthropic.com\n    port: 443\n');
+  const facts = [{ kind: 'network', subject: 'evil.example:443' },
+    { kind: 'network', subject: '169.254.169.254:80', outcomes: { refused_by_policy: 2 } }];
+  // Parsed, and nothing else: the mode alone blocks nothing.
+  assert.equal(evaluateCallEgressViolations({ activityFacts: facts, egressPolicy: policy }).every((v) => !v.enforced), true);
+  assert.deepEqual(refusedByPolicy(facts), ['169.254.169.254:80']);
 });

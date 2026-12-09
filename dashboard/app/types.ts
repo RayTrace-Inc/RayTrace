@@ -63,7 +63,35 @@ export type CallVerification = {
   /** Paths this call touched that the file access policy warns about or
    * denies. Warn-only in this build: nothing is blocked. */
   file_violations?: FileViolation[];
+  /** Where this call connected to: `host:port`, or `ip:port` if unnamed. */
+  network?: string[];
+  /** Connections this call made that the egress policy denies. */
+  egress_violations?: EgressViolation[];
+  /** Destinations the sandbox's own firewall refused. */
+  egress_refused?: string[];
 } & ExecutionFields;
+
+/** One connection that matched a `.raytrace/egress.yaml` rule (a lookup is how
+ * one gets its host, not egress, and is never judged). */
+export type EgressViolation = {
+  destination: string;
+  action: 'audit' | 'deny';
+  would_block: boolean;
+  enforced: boolean;
+  rule: string;
+  reason: string | null;
+};
+
+/** The egress policy over one run, as readTraces summarizes it. */
+export type EgressSummary = {
+  mode: 'audit' | 'enforce';
+  default: 'allow' | 'deny';
+  enforced: boolean;   // never true here: no firewall was given this policy yet
+  rules: number;
+  destinations: string[];
+  violations: number;
+  denied: string[];
+};
 
 /** One recorded file operation that matched a `.raytrace/files.yaml` rule. */
 export type FileViolation = {
@@ -203,6 +231,8 @@ export type Trace = {
   callVerifications?: CallVerification[];
   /** Secrets masked in this trace's recorded requests (proxy/redact.mjs). */
   redactions?: number;
+  /** The egress policy this run was judged by, when its project has one. */
+  egress_policy?: EgressSummary;
 };
 
 /** One piece of context sent into a model request (a message, instructions,

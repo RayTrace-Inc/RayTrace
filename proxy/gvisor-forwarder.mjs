@@ -327,6 +327,9 @@ export function startGvisorForwarder({
   loadCheckpoint = async () => 0,
   saveProgress = async () => {},
   onPoll = null,
+  /** Per poll, per sandbox, before its events: what its network did is not in
+   * the event stream, and is read from the same viewer. */
+  onSandbox = null,
   log = (message) => console.error(message),
   fetchImpl = globalThis.fetch,
   viewerHeaders = () => ({}),
@@ -429,6 +432,10 @@ export function startGvisorForwarder({
   };
   const pollOnce = async () => {
     for (const [containerId, { sessionId, tracker }] of sandboxes) {
+      if (typeof onSandbox === 'function') {
+        try { await onSandbox({ sessionId, containerId }); }
+        catch (error) { log(`[raytace][gvisor] ${sessionId.slice(0, 12)}: sandbox activity not read: ${error.message}`); }
+      }
       let coverage;
       try { coverage = await getJson(`${viewerBase}/coverage?container=${containerId}`, viewerHeaders()); }
       catch(error) {

@@ -5,7 +5,7 @@ Define outbound domain, IPv4/CIDR, and port rules in `.raytrace/egress.yaml` for
 ## Schema & Modes
 
 - **`audit`** (default): `deny` decisions record `action: "audit"`, `would_block: true`, and `enforced: false` in `callVerifications[].egress_violations`.
-- **`enforce`**: Parses cleanly for future firewall enforcement, emits a validation warning on `policy.warnings`, and still reports `enforced: false` until egress blocking is wired.
+- **`enforce`**: audited for now. The mode is reported and warns on `policy.warnings`; every violation still reports `enforced: false` until a firewall holds the same rules.
 
 ```yaml
 version: 1
@@ -25,7 +25,16 @@ rules:
 
 Rules evaluate top-to-bottom (first match wins), falling back to `default` (`allow` or `deny`).
 
-## Scope & Unresolved IP Destinations
+## Where the facts come from
 
-- **Hosted vs. local storage:** `readTraces()` evaluates `egress_violations` from `db.activityFactsForCalls`, which is currently populated by the hosted Postgres store (`worker/gvisor/evidence-pg.mjs`); local SQLite `openEvidenceStore()` does not store network/DNS facts yet, so `egress_violations` stays `[]` locally.
-- **Unresolved IPs under `default: deny`:** Observed network facts are keyed by domain name when DNS lookup resolved the address, and by raw IP otherwise. With `default: deny` and only `domain` allow-rules, any connection the collector could not map to a hostname has `host: null`, does not match domain rules, and falls through to `default: deny`.
+Both stores answer `activityFactsForCalls`: the hosted Postgres one, and the local SQLite one,
+which keeps what the sandbox's engine recorded (`engine.py` draws a `network` fact per connection
+and a `dns` fact per lookup; `viewer.py` `/facts` serves them; the proxy polls it and stores rows
+as append-only `activity_fact` events).
+
+**Only connections are judged**: a lookup is how one gets its name, carries no port, and
+`default: deny` would flag it merely because a port-scoped allow cannot match it. An unresolved
+address is judged as `ip:port`, so it matches no `domain` rule and falls through to `default`.
+
+A connection a sandbox's own firewall refused is recorded as `refused_by_policy` and surfaced as
+`egress_refused` — evidence that a rule acted, not a prediction that one would.

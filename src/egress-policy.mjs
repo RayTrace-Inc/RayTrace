@@ -215,13 +215,25 @@ export function evaluateEgress(policy, { host = null, ip = null, port = null } =
   return { destination: host || ip || '', host, ip, port, action: fallback, mode, would_block: deny, enforced: false, rule: 'default', source: 'default', reason: null };
 }
 
-/** Evaluates recorded network/DNS destinations of a tool call against `egressPolicy`. */
+/** Destinations the sandbox's firewall refused: engine.py marks such a
+ * connection `refused_by_policy` on the fact, the one witness a rule acted. */
+export function refusedByPolicy(activityFacts = []) {
+  return (activityFacts ?? []).filter((fact) => fact?.kind === 'network'
+    && fact?.outcomes && Number(fact.outcomes.refused_by_policy) > 0)
+    .map((fact) => String(fact.subject));
+}
+
+/** Evaluates the destinations a call connected to against `egressPolicy`.
+ *
+ * Only connections: a lookup is how one gets its host, carries no port, and
+ * `default: deny` would flag it just because a port-scoped allow cannot match.
+ * A connection no lookup named is judged by its address, falling to `default`. */
 export function evaluateCallEgressViolations({ network = [], activityFacts = [], egressPolicy } = {}) {
   if (!egressPolicy) return [];
   const subjects = new Set();
   for (const dest of network ?? []) if (dest) subjects.add(String(dest));
   for (const fact of activityFacts ?? []) {
-    if ((fact?.kind === 'network' || fact?.kind === 'dns') && fact?.subject) subjects.add(String(fact.subject));
+    if (fact?.kind === 'network' && fact?.subject) subjects.add(String(fact.subject));
   }
   const violations = [];
   for (const subject of subjects) {
