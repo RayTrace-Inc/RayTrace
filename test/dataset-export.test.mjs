@@ -122,3 +122,82 @@ test('dataset export rejects impossible calendar dates in --since', async () => 
     assert.equal(await exportDatasetCommand({ since }, { traces: [] }), '');
   }
 });
+
+test('exportDatasetCommand applies sandbox project file policy outside project cwd and extracts string model_intent', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
+
+  const [stringIntentRecord] = buildDatasetRecords({
+    id: 'turn_intent',
+    startedAt: '2026-12-09T10:00:00.000Z',
+    provider: 'openai',
+    model: 'gpt-5',
+    events: [
+      { exchange_id: 'ex_str', title: 'Model answer', raw: JSON.stringify({ type: 'message', role: 'assistant', content: 'Inspecting deploy config.' }) },
+      { exchange_id: 'ex_str', output_index: 1, title: 'Tool call: Read', raw: JSON.stringify({ call_id: 'c_str', arguments: JSON.stringify({ file_path: 'config/deploy.yml' }) }) },
+    ],
+    callVerifications: [
+      { call_id: 'c_str', exchange_id: 'ex_str', output_index: 1, name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
+    ],
+  });
+  assert.equal(stringIntentRecord.call.model_intent, 'Inspecting deploy config.');
+
+  const root = mkdtempSync(join(tmpdir(), 'rt-ds-policy-'));
+  try {
+    const projectDir = join(root, 'project');
+    const outsideDir = join(root, 'outside');
+    const homeDir = join(root, 'home');
+    mkdirSync(join(projectDir, '.raytrace'), { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(join(projectDir, '.raytrace', 'files.yaml'), 'version: 1\nrules:\n  - action: deny\n    pattern: config/secrets.json\n');
+
+    const sid = 'rtp-' + 'cc'.repeat(16);
+    writeFileSync(join(homeDir, 'sandboxes.json'), JSON.stringify({ [sid]: { name: 'box', root: projectDir } }));
+    const dbPath = join(homeDir, 'evidence.db');
+    const store = openEvidenceStore(dbPath);
+    const ts = Date.parse('2026-12-09T10:00:00.000Z');
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_pol_1',
+      trace_id: 'turn_pol',
+      session_id: sid,
+      session_started_at: new Date(ts).toISOString(),
+      provider: 'openai',
+      route: '/v1/responses',
+      method: 'POST',
+      timestamp: new Date(ts).toISOString(),
+      completed_at: new Date(ts + 100).toISOString(),
+      request: { headers: {}, bytes: 20, sha256: 'rp1', payload: { model: 'gpt-5', input: [{ role: 'user', content: 'read secret' }] } },
+      response: {
+        status: 200,
+        headers: {},
+        bytes: 40,
+        sha256: 'sp1',
+        payload: {
+          output: [
+            { type: 'message', role: 'assistant', content: 'Checking secret file.' },
+            { type: 'function_call', call_id: 'c_pol', name: 'Read', arguments: JSON.stringify({ file_path: '/workspace/config/secrets.json' }) },
+          ],
+        },
+      },
+    });
+    store.close();
+
+    const cli = spawnSync(process.execPath, [join(process.cwd(), 'bin/raytrace.mjs'), 'export', '--dataset'], {
+      cwd: outsideDir,
+      env: { ...process.env, RAYTRACE_HOME: homeDir },
+      encoding: 'utf8',
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    const [rec] = cli.stdout.trim().split('\n').map((line) => JSON.parse(line));
+    assert.equal(rec.call.model_intent, 'Checking secret file.');
+    assert.equal(rec.observed.file_violations.some((v) => v.action === 'deny' && v.path === '/workspace/config/secrets.json'), true);
+    assert.equal(rec.labels.risk_level, 'high');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
