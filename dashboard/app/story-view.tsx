@@ -10,7 +10,8 @@
 import { useEffect, useState } from 'react';
 import { Brain, ShieldCheck, Sparkles, Wrench } from 'lucide-react';
 import { type Trace } from './types';
-import { keyMoments, mostConsequential, storyFor, type KeyMoment } from './story-data';
+import { keyMoments, momentForCall, mostConsequential, storyFor, type KeyMoment } from './story-data';
+import { createCallFocusState, selectCallFocus, syncCallFocusState } from './call-focus';
 import { CommandText } from './execution-table';
 import { RunRecap } from './run-recap';
 
@@ -27,11 +28,13 @@ export function StoryView({ trace, focusCall, onSelect, onOpenCall, onOpenThough
   const calls = trace.callVerifications ?? [];
   const moments = keyMoments(trace);
   const top = mostConsequential(trace);
-  const [picked, setPicked] = useState<string | null>(focusCall);
-  useEffect(() => { if (focusCall) setPicked(focusCall); }, [focusCall]);
+  const [focusState, setFocusState] = useState(() => createCallFocusState(focusCall));
+  useEffect(() => { setFocusState((state) => syncCallFocusState(state, focusCall)); }, [focusCall]);
+  const picked = focusState.activeCall;
   const selectedId = picked && calls.some((call) => call.call_id === picked) ? picked : top?.call.call_id ?? null;
   const selected = moments.find((moment) => moment.call.call_id === selectedId)
     ?? (top && selectedId === top.call.call_id ? top : null)
+    ?? (selectedId ? momentForCall(trace, selectedId) : null)
     ?? moments[0] ?? null;
   const story = selected ? storyFor(trace, selected.call) : null;
 
@@ -42,12 +45,13 @@ export function StoryView({ trace, focusCall, onSelect, onOpenCall, onOpenThough
 
   if (!calls.length) return <section className="rt-view">{head}<p className="rt-empty">This prompt made no tool calls, so there is no story to rank. The final answer is the whole run.</p></section>;
 
-  const pick = (moment: KeyMoment) => { setPicked(moment.call.call_id); onSelect?.(moment.call.call_id); };
+  const choose = (callId: string) => { setFocusState((state) => selectCallFocus(state, callId)); onSelect?.(callId); };
+  const pick = (moment: KeyMoment) => choose(moment.call.call_id);
   const isTop = (moment: KeyMoment) => top?.call.call_id === moment.call.call_id;
 
   return <section className="rt-view">
     {head}
-    <RunRecap trace={trace} onStep={(callId) => { setPicked(callId); onSelect?.(callId); }} />
+    <RunRecap trace={trace} onStep={choose} />
     <div className="rt-story">
       <aside className="rt-story-rail" aria-label="Timeline of key moments">
         <h2>Key moments</h2>
@@ -87,8 +91,10 @@ export function StoryView({ trace, focusCall, onSelect, onOpenCall, onOpenThough
         <h3>Why it matters</h3>
         <ul className="rt-story-list">{story.consequence.map((line, index) => <li key={index}>{line}</li>)}</ul>
 
-        <h3>What earned its place</h3>
-        <div className="rt-chips">{selected.reasons.map((reason) => <span key={reason} className="rt-chip rt-story-reason">{reason}</span>)}</div>
+        {selected.reasons.length > 0 && <>
+          <h3>What earned its place</h3>
+          <div className="rt-chips">{selected.reasons.map((reason) => <span key={reason} className="rt-chip rt-story-reason">{reason}</span>)}</div>
+        </>}
 
         <div className="rt-story-actions">
           {onOpenCall && <button type="button" className="rt-button" onClick={() => onOpenCall(selected.call.call_id)}><Wrench size={12} /> Open in Tool calls</button>}

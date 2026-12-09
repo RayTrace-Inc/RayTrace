@@ -144,6 +144,15 @@ export function keyMoments(trace: Trace): KeyMoment[] {
   return kept.sort((a, b) => a.step - b.step);
 }
 
+/** Builds a `KeyMoment` entry for any call in `trace` (including low-scoring steps omitted from `keyMoments`). */
+export function momentForCall(trace: Trace, callId: string): KeyMoment | null {
+  const calls = trace.callVerifications ?? [];
+  const index = calls.findIndex((call) => call.call_id === callId);
+  if (index < 0) return null;
+  const call = calls[index];
+  return { call, step: index + 1, ...scoreCall(trace, call, index, calls), label: shortLabel(call) };
+}
+
 /** The single most consequential call of the run, or null when it made none. */
 export function mostConsequential(trace: Trace): KeyMoment | null {
   const calls = trace.callVerifications ?? [];
