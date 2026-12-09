@@ -17,7 +17,7 @@ import { basename, join, posix } from 'node:path';
 import { AGENTS } from './agents.mjs';
 import { paths } from './paths.mjs';
 import { portInUse, runningPid, start as startProxy, stop as stopProxy } from './proxy-process.mjs';
-import { portOf, readConfig } from './config.mjs';
+import { bridgePortOf, portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
@@ -288,7 +288,8 @@ async function ensureBridge() {
     return;
   }
   // A proxy from before local sandboxes is reused as it is, and has no bridge.
-  if (!(await portInUse(Number(readConfig().RAYTRACE_BRIDGE_PORT || 8799)))) {
+  const bridgePort = bridgePortOf(readConfig(), process.env, { allowZero: true });
+  if (bridgePort > 0 && !(await portInUse(bridgePort))) {
     say('Note: the running RayTrace proxy has no sandbox bridge (it predates local sandboxes). '
       + 'Restart it so Claude Code sessions reach the dashboard: raytrace stop && raytrace start');
   }

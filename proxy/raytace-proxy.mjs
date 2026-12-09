@@ -33,6 +33,7 @@ import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
 import { loadEgressPolicy } from '../src/egress-policy.mjs';
+import { bridgePortOf } from '../src/config.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
@@ -1206,7 +1207,7 @@ function recordExit(row) {
 // Local sandboxes' Claude Code transcripts & external service relay (raytrace sandbox create --local).
 startSandboxBridge({
   dataDir,
-  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  port: bridgePortOf({}, process.env, { allowZero: true }),
   ingest: ingestFromSandbox,
   proxyUrl: () => `http://127.0.0.1:${server.address()?.port || port}`,
   recordExternalAccess: (entry) => db.recordExternalAccess(entry),
