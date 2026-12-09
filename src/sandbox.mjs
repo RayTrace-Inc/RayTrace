@@ -555,6 +555,9 @@ export async function create(flags) {
     return createFromParent(flags.from, flags);
   }
   const masterRef = flags['from-master'] || null;
+  if (flags.agent && !Object.hasOwn(AGENTS, flags.agent)) {
+    throw new UsageError(`Unknown agent "${flags.agent}". Choose from: ${Object.keys(AGENTS).join(', ')}.`);
+  }
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
   if (flags['env-profile'] && flags.local) throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   if (masterRef && flags.local) throw new Error('Master sandboxes require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
@@ -581,7 +584,7 @@ export async function create(flags) {
   if (flags.local) await local.preflight(flags, { confirm, interactive });
   const project = root ? policyProject(root, listProject(root)) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files), connect: connecting });
+  if (flags.local) return local.create(localName, { root, ...project, agent: flags.agent || null, archive: await pack(root, project.files), connect: connecting });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();

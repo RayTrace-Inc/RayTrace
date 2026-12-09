@@ -27,6 +27,8 @@ import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extra
 import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
 import { createRedactor } from './redact.mjs';
+import { normalizeGeminiExchange } from './gemini-adapter.mjs';
+import { sanitizeRoute } from './providers.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const toMs = (value) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : null; };
@@ -37,7 +39,7 @@ const nsText = (value) => (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(va
 const intOrNull = (value) => (Number.isInteger(Number(value)) && value !== null && value !== '' ? Number(value) : null);
 const marks = (list) => list.map(() => '?').join(',');
 const CALL_TYPES = /function_call|tool_use|tool_call/i;
-const ROUTES = `(e.route LIKE '%/responses' OR e.route LIKE '%/responses?%' OR e.route LIKE '%/messages' OR e.route LIKE '%/messages?%' OR e.route LIKE '%/chat/completions' OR e.route LIKE '%/chat/completions?%')`;
+const ROUTES = `(e.route LIKE '%/responses' OR e.route LIKE '%/responses?%' OR e.route LIKE '%/messages' OR e.route LIKE '%/messages?%' OR e.route LIKE '%/chat/completions' OR e.route LIKE '%/chat/completions?%' OR e.route LIKE '%generateContent%')`;
 const DECODER_VERSION = 'gvisor-collector-1';
 const ATTRIBUTOR_VERSION = 'causal-window-1';
 
@@ -346,14 +348,14 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return result.value;
     };
     const side = (part) => (part ? { ...part, payload: take(part.payload ?? null), headers: take(part.headers ?? null) } : part);
-    const redacted = { ...row, request: side(row.request), response: side(row.response) };
+    const redacted = { ...row, ...(row.route !== undefined ? { route: sanitizeRoute(row.route) } : {}), request: side(row.request), response: side(row.response) };
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { row: redacted, redactions: count ? { count, counts } : null };
   }
 
   function recordExchange(input) {
     if (!input?.span_id) return;
-    const { row, redactions } = redactExchange(input);
+    const { row, redactions } = redactExchange(normalizeGeminiExchange(input));
     const request = row.request?.payload ?? null;
     const response = row.response?.payload ?? null;
     const inputKey = Array.isArray(request?.input) ? 'input' : Array.isArray(request?.messages) ? 'messages' : null;

@@ -37,6 +37,7 @@ export function providerConfig(env = process.env) {
     openai: env.RAYTACE_OPENAI_UPSTREAM || 'https://api.openai.com',
     anthropic: env.RAYTACE_ANTHROPIC_UPSTREAM || 'https://api.anthropic.com',
     openrouter: (env.RAYTACE_OPENROUTER_UPSTREAM || 'https://openrouter.ai/api').replace(/\/$/, ''),
+    gemini: (env.RAYTACE_GEMINI_UPSTREAM || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),
   } };
 }
 
@@ -45,13 +46,24 @@ function urlPathname(rawUrl) {
   catch { return String(rawUrl || '').split('?')[0]; }
 }
 
+export const isGeminiRequest = (req, pathname) => Boolean(req?.headers?.['x-goog-api-key'])
+  || pathname.startsWith('/v1beta/')
+  || /:(?:stream)?(?:generateContent|countTokens)$/i.test(pathname);
+
+export function sanitizeRoute(rawUrl) {
+  if (typeof rawUrl !== 'string') return rawUrl ?? null;
+  try { const u = new URL(rawUrl, 'http://localhost'); u.searchParams.delete('key'); return `${u.pathname}${u.search}`; }
+  catch { return rawUrl.replace(/([?&])key=[^&#]*/gi, '$1').replace(/[?&]$/, '').replace(/\?&/, '?'); }
+}
+
 export function routeRequest(config, req, body) {
   const pathname = urlPathname(req.url);
   const anthropic = req.headers['anthropic-version'] || pathname.startsWith('/v1/messages');
-  const provider = anthropic ? 'anthropic' : config.mode === 'openrouter' ? 'openrouter' : 'openai';
+  const gemini = isGeminiRequest(req, pathname);
+  const provider = anthropic ? 'anthropic' : gemini ? 'gemini' : config.mode === 'openrouter' ? 'openrouter' : 'openai';
   let payload = null;
   try { payload = JSON.parse(body); } catch { /* Native non-JSON requests pass through. */ }
-  let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !['host', 'content-length', 'connection'].includes(key)));
+  let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(key)));
   if (provider === 'openrouter') {
     if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(pathname)) {
       throw new Error('OpenRouter routing supports POST /v1/responses and /v1/chat/completions only.');

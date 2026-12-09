@@ -174,7 +174,8 @@ def stage_archive(sid):
 # the sandbox already is (and gVisor would not let it set up).
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
-          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox')}
+          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
+          'gemini': ('Gemini CLI', 'gemini --yolo')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 
 def install_claude_hooks(container, hook):
@@ -1262,7 +1263,8 @@ def shell(sid, agent=None, env_file=None):
     that agent first, without approval prompts. With `env_file`, passes that
     host file to `docker exec --env-file` for this session only. Returns the
     shell's exit code. Exiting never stops or removes the sandbox."""
-    line = 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
+    line = f'export GEMINI_CLI_TRUST_WORKSPACE=true; if [ -f /home/node/.raytace/sandbox-token ]; then export GOOGLE_GEMINI_BASE_URL="{bridge()}/raytace/gemini/$(cat /home/node/.raytace/sandbox-token)"; fi; '
+    line += 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

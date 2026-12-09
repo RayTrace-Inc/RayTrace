@@ -7,12 +7,13 @@ export function requestMetrics(row) {
   const frames = Array.isArray(payload?.events) ? payload.events : [];
   const start = frames.find(e => e?.type === 'message_start')?.message;
   const initial = start?.usage;
-  const last = frames.findLast(e => e?.usage || e?.response?.usage);
+  const last = frames.findLast(e => e?.usage || e?.response?.usage || e?.usageMetadata);
+  const meta = payload?.usageMetadata || last?.usageMetadata;
   const usage = payload?.usage || { ...initial, ...(last?.usage || last?.response?.usage) };
   const elapsed = row.completed_at ? Date.parse(row.completed_at) - Date.parse(row.timestamp) : NaN;
   const metrics = {
-    input: numeric(usage.input_tokens ?? usage.prompt_tokens),
-    output: numeric(usage.output_tokens ?? usage.completion_tokens),
+    input: numeric(usage.input_tokens ?? usage.prompt_tokens ?? meta?.promptTokenCount),
+    output: numeric(usage.output_tokens ?? usage.completion_tokens ?? meta?.candidatesTokenCount),
     cost: row.provider === 'openrouter' ? numeric(usage.cost) : null,
     durationMs: numeric(elapsed),
   };

@@ -15,7 +15,7 @@ import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
-import { providerConfig, routeRequest, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
+import { isGeminiRequest, providerConfig, routeRequest, sanitizeRoute, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
 import { inspectStep, createStepRun, runDecision } from './step-lab.mjs';
 import { executeSequence } from './execution-runner.mjs';
 import { explanationRequest, parseExplanations } from './explanations.mjs';
@@ -461,8 +461,8 @@ const server = createServer(async (req, res) => {
   if (!trustedRequest(req, allowedOrigins)) {
     res.writeHead(403); return res.end('Untrusted dashboard origin or host.');
   }
-  const fromAgent = req.headers.authorization || req.headers['x-api-key'] || req.headers['anthropic-version'];
-  if (dashboardDir && req.method === 'GET' && !fromAgent && !req.url?.startsWith('/raytace/') && !req.url?.startsWith('/v1/')) {
+  const fromAgent = req.headers.authorization || req.headers['x-api-key'] || req.headers['anthropic-version'] || isGeminiRequest(req, (req.url || '/').split('?')[0]);
+  if (dashboardDir && req.method === 'GET' && !fromAgent && !req.url?.startsWith('/raytace/') && !req.url?.startsWith('/v1/') && !req.url?.startsWith('/v1beta/')) {
     try { return await serveDashboard(req, res); }
     catch { res.writeHead(404); return res.end('Dashboard not built.'); }
   }
@@ -1062,7 +1062,7 @@ const server = createServer(async (req, res) => {
     const completedAt = new Date().toISOString();
     const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
     recordingStarted = true;
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: requestRecord(), response: { status: response.status, headers: safeHeaders(received.headers), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
+    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: sanitizeRoute(req.url), method: req.method, request: requestRecord(), response: { status: response.status, headers: safeHeaders(received.headers), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
     // fetch decodes compressed bodies; original encoding/length no longer apply.
     if (streaming) return;
     const downstreamHeaders = Object.fromEntries(response.headers);
@@ -1083,13 +1083,13 @@ const server = createServer(async (req, res) => {
       try {
         await record({ ...session, cancelled: true, metrics: requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider }),
           event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt,
-          provider: selectedProvider, route: req.url, method: req.method, request: requestRecord(),
+          provider: selectedProvider, route: sanitizeRoute(req.url), method: req.method, request: requestRecord(),
           response: { status: received.status, headers: received.headers && safeHeaders(received.headers), bytes: received.bytes || null,
             sha256: received.bytes ? received.digest.digest('hex') : null, payload: null } });
       } catch (recordError) { console.error(`Cancelled request ${traceId} could not be recorded: ${recordError.message}`); }
       return;
     }
-    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
+    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: sanitizeRoute(req.url), error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
     if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
     else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
   }
@@ -1150,6 +1150,7 @@ startSandboxBridge({
   dataDir,
   port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
   ingest: ingestFromSandbox,
+  proxyUrl: () => `http://127.0.0.1:${server.address()?.port || port}`,
   recordExternalAccess: (entry) => db.recordExternalAccess(entry),
 });
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });

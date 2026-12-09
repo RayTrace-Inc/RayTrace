@@ -378,7 +378,7 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null }) {
+export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null, agent = null }) {
   await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
@@ -387,7 +387,7 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}) } });
+  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
   // Before the sandbox starts: that is when the host can make denied project
   // files immutable. `allFiles` includes files the pack left out, so a
   // glob-denied file still reaches the hook and the lock.
@@ -403,7 +403,7 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   }
   say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
-  say(`Open it:  raytrace connect ${name}`);
+  say(`Open it:  raytrace connect ${name}${agent ? ` --${agent}` : ''}`);
 }
 
 /** Derives a unique local sandbox name when branching without an explicit `--name`. */

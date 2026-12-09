@@ -57,6 +57,7 @@ export const DEFAULT_RULES = [
   // that happen to start with `sk-` readable. The digit check runs via `test`
   // rather than a `(?=[A-Za-z_-]*\d)` lookahead so repeated `sk-` runs stay O(N).
   { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)[A-Za-z0-9_-]{20,}/g, test: (match) => /\d/.test(match) },
+  { type: 'google_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{24,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
