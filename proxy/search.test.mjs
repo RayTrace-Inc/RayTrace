@@ -61,6 +61,20 @@ test('parser: fields, phrases, negation, pipes, unknown fields', () => {
   assert.deepEqual(parseSearchQuery('http:200').filters, [{ field: 'http_status', value: '200', negated: false }]);
 });
 
+test('invalid numeric search filters cannot silently broaden results', async () => {
+  await withStore((store) => {
+    store.recordExchange(exchange('numeric-filter', [PROMPT], [CALL]));
+    for (const q of ['exit:banana', 'http:', 'http:>=abc', '-exit:banana', 'http:9007199254740992']) {
+      const result = store.search({ q });
+      assert.equal(result.total, 0, q);
+      assert.match(result.errors.join(' '), /Invalid (exit_code|http_status) number/, q);
+    }
+    assert.ok(store.search({ q: 'http:200' }).total > 0);
+    assert.equal(store.search({ q: 'http:>=400' }).total, 0);
+    assert.ok(store.search({ q: '-http:>=400' }).total > 0);
+  });
+});
+
 test('invalid inline date filters do not silently broaden search results', async () => {
   await withStore((store) => {
     store.recordExchange(exchange('date-filter', [PROMPT], [CALL]));

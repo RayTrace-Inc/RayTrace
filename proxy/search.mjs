@@ -184,6 +184,9 @@ export function parseSearchQuery(input = '') {
           if ((field === 'after' || field === 'before') && dateBound(fieldMatch[2], field === 'before') == null) {
             errors.push(`Invalid ${field} date: ${fieldMatch[2] || '(empty)'}`);
           }
+          if ((field === 'exit_code' || field === 'http_status') && numericBound(fieldMatch[2]) == null) {
+            errors.push(`Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`);
+          }
           filters.push({ field, value: fieldMatch[2], negated: token.negated });
           continue;
         }
@@ -204,6 +207,12 @@ const EQUALITY = { outcome: 'outcome', reported: 'outcome_reported', observed: '
 const NUMERIC = { exit_code: 'exit_code', http_status: 'http_status' };
 
 const likeEscape = (value) => value.replace(/[%_\\]/g, '\\$&');
+
+function numericBound(value) {
+  const match = /^(>=|<=|>|<)?(-?\d+)$/.exec(value);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) return null;
+  return { operator: match[1] ?? '=', number: Number(match[2]) };
+}
 
 function dateBound(value, upper) {
   if (!value.trim()) return null;
@@ -237,8 +246,9 @@ function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {})
       if (filter.value.endsWith('*')) { clauses.push(`${not}(${column} LIKE ? ESCAPE '\\')`); params.push(`${likeEscape(filter.value.slice(0, -1))}%`); }
       else { clauses.push(`${not}(LOWER(COALESCE(${column},'')) = LOWER(?))`); params.push(filter.value); }
     } else if (NUMERIC[filter.field]) {
-      const m = filter.value.match(/^(>=|<=|>|<)?(-?\d+)$/);
-      if (m) { clauses.push(`${not}(${NUMERIC[filter.field]} ${m[1] ?? '='} ?)`); params.push(Number(m[2])); }
+      const bound = numericBound(filter.value);
+      if (bound) { clauses.push(`${not}(${NUMERIC[filter.field]} ${bound.operator} ?)`); params.push(bound.number); }
+      else { clauses.push('0=1'); }
     } else if (filter.field === 'file') {
       clauses.push(`${not}(file_paths LIKE ? ESCAPE '\\')`); params.push(`%${likeEscape(filter.value.replace(/\*/g, ''))}%`);
     } else if (filter.field === 'signature') {
