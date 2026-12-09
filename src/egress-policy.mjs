@@ -107,7 +107,7 @@ function validateRule(rule, lineNo) {
 
 /** Parses and validates `.raytrace/egress.yaml`. */
 export function parseEgressPolicy(text, { sourcePath = null } = {}) {
-  const doc = { version: 1, mode: 'enforce', default: 'allow', rules: [] };
+  const doc = { version: 1, mode: 'audit', default: 'allow', rules: [] };
   let inRules = false;
   let current = null;
   let currentLine = 0;
@@ -157,7 +157,8 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
   if (!MODES.has(mode)) throw new Error(`egress policy: mode must be "enforce" or "audit" (got "${doc.mode}")`);
   const fallback = String(doc.default).toLowerCase();
   if (!ACTIONS.has(fallback)) throw new Error(`egress policy: default must be "allow" or "deny" (got "${doc.default}")`);
-  return { version: Number(doc.version) || 1, mode, default: fallback, rules: doc.rules, sourcePath };
+  const warnings = mode === 'enforce' ? ['mode "enforce" is not active yet: egress connections are not blocked and always report enforced: false.'] : [];
+  return { version: Number(doc.version) || 1, mode, default: fallback, rules: doc.rules, warnings, sourcePath };
 }
 
 /** Finds `.raytrace/egress.yaml` (or `RAYTRACE_EGRESS_POLICY`). */
@@ -201,17 +202,17 @@ function splitDestination(dest) {
 
 /** Evaluates `{ host, ip, port }` against `policy` (first match wins). */
 export function evaluateEgress(policy, { host = null, ip = null, port = null } = {}) {
-  const mode = policy?.mode ?? 'enforce';
+  const mode = policy?.mode ?? 'audit';
   const fallback = policy?.default ?? 'allow';
   for (const rule of policy?.rules ?? []) {
     if (rule.domain && !matchDomain(rule.domain, host)) continue;
     if (rule.cidr && !matchCidr(rule.cidr, ip)) continue;
     if (rule.ports && (port == null || !rule.ports.includes(Number(port)))) continue;
     const deny = rule.action === 'deny';
-    return { destination: host || ip || '', host, ip, port, action: rule.action, mode, would_block: deny, enforced: mode === 'enforce' && deny, rule: rule.label, source: 'policy', reason: rule.reason };
+    return { destination: host || ip || '', host, ip, port, action: rule.action, mode, would_block: deny, enforced: false, rule: rule.label, source: 'policy', reason: rule.reason };
   }
   const deny = fallback === 'deny';
-  return { destination: host || ip || '', host, ip, port, action: fallback, mode, would_block: deny, enforced: mode === 'enforce' && deny, rule: 'default', source: 'default', reason: null };
+  return { destination: host || ip || '', host, ip, port, action: fallback, mode, would_block: deny, enforced: false, rule: 'default', source: 'default', reason: null };
 }
 
 /** Evaluates recorded network/DNS destinations of a tool call against `egressPolicy`. */
