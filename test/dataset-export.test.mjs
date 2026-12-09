@@ -6,6 +6,36 @@ import { join } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { DATASET_SCHEMA_VERSION, buildDatasetRecords, exportDatasetCommand } from '../src/dataset-export.mjs';
 
+test('dataset labels activity-confirmed calls as executed without inventing a result', () => {
+  const [record] = buildDatasetRecords({
+    id: 'trace-activity',
+    callVerifications: [{ call_id: 'c1', exchange_id: 'ex1', kind: 'command', status: 'join_pending', kernel_confirmed: false, exit_code: null }],
+  });
+  assert.equal(record.labels.executed, true);
+  assert.equal(record.labels.succeeded, null);
+});
+
+test('dataset export preserves execution from recorded network activity without a process join', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-activity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'evidence.db'), sid = 'rtp-' + '12345678'.repeat(4);
+  const store = openEvidenceStore(dbPath), ts = new Date().toISOString();
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex_activity', trace_id: 'turn_activity', session_id: sid,
+    session_started_at: ts, provider: 'anthropic', route: '/v1/messages', method: 'POST', timestamp: ts, completed_at: ts,
+    metrics: {}, request: { headers: {}, payload: { input: [{ role: 'user', type: 'message', content: 'run' }] } },
+    response: { status: 200, headers: {}, payload: { output: [{ type: 'function_call', call_id: 'call_activity', name: 'Bash', arguments: '{"command":"curl example.test"}' }] } },
+  });
+  store.recordActivityFacts({ containerId: sid, projectId: sid, facts: [{ id: 1, fact_id: 'network-1', kind: 'network', call_id: 'call_activity', host: 'example.test' }] });
+  assert.equal(store.activityFactsForCalls(['call_activity'], { sessionId: sid }).get('call_activity')?.length, 1);
+  store.close();
+  const content = await exportDatasetCommand({}, { dbPath, env: {}, stdout: { write() {} } });
+  const record = JSON.parse(content.trim());
+  assert.equal(record.observed.status, 'join_pending');
+  assert.equal(record.labels.executed, true);
+  assert.equal(record.labels.succeeded, null);
+});
+
 test('real SQLite store -> readTraces -> exportDatasetCommand populates processes, file succeeded, redacts secrets, and sets trace_claims on unrecorded edit answers', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-db-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

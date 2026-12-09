@@ -64,7 +64,7 @@ function splitClaimFlags(trace) {
 
 function executionOutcome(v) {
   const executed = v.status === 'not_executed' ? false
-    : (['completed', 'executed', 'failed'].includes(v.status) || v.kernel_confirmed || typeof v.exit_code === 'number') ? true : null;
+    : (['completed', 'executed', 'failed', 'join_pending'].includes(v.status) || v.kernel_confirmed || typeof v.exit_code === 'number') ? true : null;
   let succeeded = null;
   if (executed === true) {
     if (v.status === 'failed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0)) succeeded = false;
