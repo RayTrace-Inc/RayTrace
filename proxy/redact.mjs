@@ -393,19 +393,58 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     return { text, count, counts };
   }
 
+  function redactKeyedValue(key, input, bump) {
+    if (!enabled || !key || typeof input !== 'string' || !input) return input;
+    if (MARKER.test(input) || UUID.test(input) || GIT_SHA.test(input) || REFERENCE.test(input) || PATHLIKE.test(input) || PLACEHOLDER.test(input)) return input;
+    if (/^authorization$/i.test(key)) {
+      const auth = /^((?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})$/i.exec(input);
+      if (auth) { bump('authorization'); return `${auth[1]}${marker('authorization')}`; }
+      if (looksLikeSecretValue(input)) { bump('authorization'); return marker('authorization'); }
+      return input;
+    }
+    if (/^(?:x-api-key|api-key)$/i.test(key) && /^[A-Za-z0-9._~+/=-]{16,}$/.test(input)) {
+      bump('authorization');
+      return marker('authorization');
+    }
+    if (/^aws_?secret_?access_?key$/i.test(key) && /^[A-Za-z0-9/+=]{40}$/.test(input)) {
+      bump('aws_secret_access_key');
+      return marker('aws_secret_access_key');
+    }
+    if (assignments && secretPrefixStart(key, key.length, 0) !== -1) {
+      const passwordish = /pass|pwd/i.test(key);
+      const isSecret = passwordish
+        ? looksLikeSecretValue(input, { minLength: 8, minEntropy: 2.5 })
+        : looksLikeSecretValue(input);
+      if (isSecret) { bump('secret'); return marker('secret'); }
+    }
+    return input;
+  }
+
   /** Redacts every string inside a JSON-like value (tool arguments, tool
-   * results), leaving keys, numbers and structure alone. */
+   * results, HTTP headers), using parent object keys when values hold bare
+   * credentials while leaving keys, numbers and structure alone. */
   function redactValue(value) {
     const counts = {};
     const merge = (more) => { for (const [type, n] of Object.entries(more)) counts[type] = (counts[type] ?? 0) + n; };
+    const bump = (type) => { counts[type] = (counts[type] ?? 0) + 1; };
     const seen = new WeakMap();
-    const walk = (node) => {
-      if (typeof node === 'string') { const result = redactText(node); merge(result.counts); return result.text; }
+    const walk = (node, parentKey = null) => {
+      if (typeof node === 'string') {
+        const result = redactText(node);
+        merge(result.counts);
+        return redactKeyedValue(parentKey, result.text, bump);
+      }
       if (!node || typeof node !== 'object') return node;
       if (seen.has(node)) return seen.get(node);
-      const copy = Array.isArray(node) ? [] : {};
+      if (Array.isArray(node)) {
+        const copy = [];
+        seen.set(node, copy);
+        for (const child of node) copy.push(walk(child, typeof child === 'string' ? parentKey : null));
+        return copy;
+      }
+      const copy = {};
       seen.set(node, copy);
-      for (const [key, child] of Object.entries(node)) copy[key] = walk(child);
+      for (const [key, child] of Object.entries(node)) copy[key] = walk(child, key);
       return copy;
     };
     const result = walk(value);

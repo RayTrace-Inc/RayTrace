@@ -321,6 +321,47 @@ test('secrets inside JSON-escaped serialized strings are masked without corrupti
   assert.equal(redactValue(value).count, 0, 'JSON-escaped redaction stays idempotent');
 });
 
+test('redactValue masks unprefixed credentials under parsed object keys and headers', () => {
+  const bearer = mixed(32, 3);
+  const xApiKey = mixed(32, 5);
+  const toolKey = mixed(30, 7);
+  const pwd = mixed(14, 9);
+  const payload = {
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      'x-api-key': [xApiKey],
+    },
+    input: {
+      endpoint: 'https://staging.example.com/hook',
+      api_key: toolKey,
+      password: pwd,
+      AWS_SECRET_ACCESS_KEY: FAKE.awsSecret,
+      placeholder_api_key: 'your_api_key_here',
+      commit_token: '0123456789abcdef0123456789abcdef',
+    },
+  };
+  const { value, count, counts } = redactValue(payload);
+  assert.equal(count, 5);
+  assert.equal(counts.authorization, 2);
+  assert.equal(counts.aws_secret_access_key, 1);
+  assert.equal(counts.secret, 2);
+  assert.deepEqual(value, {
+    headers: {
+      authorization: `Bearer ${marker('authorization')}`,
+      'x-api-key': [marker('authorization')],
+    },
+    input: {
+      endpoint: 'https://staging.example.com/hook',
+      api_key: marker('secret'),
+      password: marker('secret'),
+      AWS_SECRET_ACCESS_KEY: marker('aws_secret_access_key'),
+      placeholder_api_key: 'your_api_key_here',
+      commit_token: '0123456789abcdef0123456789abcdef',
+    },
+  });
+  assert.equal(redactValue(value).count, 0, 'key-aware object redaction stays idempotent');
+});
+
 test('custom patterns with group preserve uncaptured prefix/suffix and handle named groups', () => {
   const plain = redact('prefix token=abcdefghij123456; next token=zzzzzzzzzz111111;', {
     extraPatterns: [{ type: 'custom', pattern: 'token=([a-z0-9]{10,});', group: 1 }],
