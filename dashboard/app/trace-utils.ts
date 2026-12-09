@@ -65,6 +65,13 @@ export function blockText(content: unknown): string | null {
   return content.map((part) => part.text).join('\n');
 }
 
+// Only match runner metadata headers anchored at the start of the output so
+// file contents or test fixtures mentioning "failed" or "Process exited with code 1"
+// never masquerade as a tool failure.
+const RUNNER_EXIT = /^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Wall time: [^\r\n]+\r?\n)?Process exited with code (-?\d+)(?:\r?\n|$)/;
+const RUNNER_REJECTED = /^(?:(?:exec_command|shell_command|bash) failed:[^\r\n]*)?Rejected\(/;
+const RUNNER_FAILED = /^(?:exec_command|shell_command|bash|command) failed(?::|\s|$)/i;
+
 /** What the agent's runner said happened to one call, read from the tool
  * result it sent back. Codex writes "Process exited with code N" or, when its
  * sandbox policy refused the command, "exec_command failed: … Rejected(". */
@@ -91,10 +98,14 @@ export function reportedResult(events: TraceEvent[], callId: string): Reported {
   } catch { /* unreadable */ }
   if (isError) return { state: 'failed', code: explicitCode, output };
   if (explicitCode !== null) return { state: explicitCode === 0 ? 'ok' : 'failed', code: explicitCode, output };
-  if (/Rejected\(/.test(output)) return { state: 'rejected', code: null, output };
-  const code = Number(output.match(/Process exited with code (\d+)/)?.[1] ?? NaN);
-  if (Number.isFinite(code)) return { state: code === 0 ? 'ok' : 'failed', code, output };
-  return { state: /failed/i.test(output.slice(0, 80)) ? 'failed' : 'ok', code: null, output };
+  const trimmed = output.trimStart();
+  if (RUNNER_REJECTED.test(trimmed)) return { state: 'rejected', code: null, output };
+  const match = RUNNER_EXIT.exec(trimmed);
+  if (match) {
+    const code = Number(match[1]);
+    return { state: code === 0 ? 'ok' : 'failed', code, output };
+  }
+  return { state: RUNNER_FAILED.test(trimmed) ? 'failed' : 'ok', code: null, output };
 }
 
 /** Where a run happened, and whether the Playground can fork it (and why

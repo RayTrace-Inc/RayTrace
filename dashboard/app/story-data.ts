@@ -13,13 +13,20 @@ const CATEGORY_LABEL: Record<CallCategory, string> = {
   build: 'Build / install', git: 'Git', web: 'Web', plan: 'Plan', delegate: 'Delegate', unsure: 'Not sure',
 };
 
+const RUNNER_EXIT = /^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Wall time: [^\r\n]+\r?\n)?Process exited with code (-?\d+)(?:\r?\n|$)/;
+const RUNNER_REJECTED = /^(?:(?:exec_command|shell_command|bash) failed:[^\r\n]*)?Rejected\(/;
+const RUNNER_FAILED = /^(?:exec_command|shell_command|bash|command) failed(?::|\s|$)/i;
+
 type Reported = { state: 'ok' | 'failed' | 'rejected' | 'none'; code: number | null; output: string };
 /** What the agent's runner said happened to one call (same reading as
  * trace-utils' reportedResult, kept local so this file stays dependency-free). */
 function reportedResult(events: TraceEvent[], callId: string): Reported {
   const event = events.find((item) => {
     if (!item.title.startsWith('Tool result:')) return false;
-    try { return JSON.parse(item.raw).call_id === callId; } catch { return false; }
+    try {
+      const raw = JSON.parse(item.raw);
+      return (raw.call_id ?? raw.tool_call_id) === callId;
+    } catch { return false; }
   });
   if (!event) return { state: 'none', code: null, output: '' };
   let output = '';
@@ -38,10 +45,14 @@ function reportedResult(events: TraceEvent[], callId: string): Reported {
   } catch { /* unreadable */ }
   if (isError) return { state: 'failed', code: explicitCode, output };
   if (explicitCode !== null) return { state: explicitCode === 0 ? 'ok' : 'failed', code: explicitCode, output };
-  if (/Rejected\(/.test(output)) return { state: 'rejected', code: null, output };
-  const code = Number(output.match(/Process exited with code (\d+)/)?.[1] ?? NaN);
-  if (Number.isFinite(code)) return { state: code === 0 ? 'ok' : 'failed', code, output };
-  return { state: /failed/i.test(output.slice(0, 80)) ? 'failed' : 'ok', code: null, output };
+  const trimmed = output.trimStart();
+  if (RUNNER_REJECTED.test(trimmed)) return { state: 'rejected', code: null, output };
+  const match = RUNNER_EXIT.exec(trimmed);
+  if (match) {
+    const code = Number(match[1]);
+    return { state: code === 0 ? 'ok' : 'failed', code, output };
+  }
+  return { state: RUNNER_FAILED.test(trimmed) ? 'failed' : 'ok', code: null, output };
 }
 
 export type KeyMoment = {
