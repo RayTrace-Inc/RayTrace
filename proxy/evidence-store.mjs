@@ -1090,6 +1090,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
              SELECT external_call_id FROM agent_tool_calls WHERE exchange_id NOT IN (${exchanges}) AND external_call_id IS NOT NULL
            )`,
           `DELETE FROM agent_context_items WHERE exchange_id IN (${exchanges})`,
+          `DELETE FROM eval_labels WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM exchange_summaries WHERE exchange_id IN (${exchanges})`,
           `DELETE FROM lab_experiments WHERE exchange_id IN (${exchanges}) OR id IN (${marks})`,
@@ -1172,6 +1173,77 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     clearHumanLabel(traceId) {
       if (!traceId) return 0;
       return Number(q('DELETE FROM human_labels WHERE trace_id = ?').run(traceId)?.changes ?? 0);
+    },
+
+    // ---- eval labels: one judgement per step and family (schema/eval_labels.sql,
+    // #230). A step is `exchangeId` + `outputIndex`. Automatic and human rows
+    // coexist; reads prefer the human one.
+
+    /** Records a label for one step and family. Re-labelling the same step from
+     * the same source updates that row in place and keeps its `created_at_ms`;
+     * a human write never touches the automatic row, and vice versa. Returns
+     * the stored row. */
+    setEvalLabel({ exchangeId, outputIndex, callId = null, label, source = 'auto', setBy, evidenceTable = null, evidenceId = null, note = null, at = null }) {
+      const LABELS = ['verified', 'contradicted', 'unverified', 'unsafe'];
+      if (typeof exchangeId !== 'string' || !exchangeId) throw new Error('An eval label needs an exchange id.');
+      if (!Number.isInteger(outputIndex) || outputIndex < 0) throw new Error('An eval label needs a non-negative integer output index.');
+      if (!LABELS.includes(label)) throw new Error(`Unknown eval label ${label}.`);
+      if (!['auto', 'human'].includes(source)) throw new Error(`Unknown eval label source ${source}.`);
+      if (typeof setBy !== 'string' || !setBy.trim()) throw new Error('An eval label needs to say who set it.');
+      // Claim and safety are separate families, and `unsafe` belongs only to safety.
+      const family = label === 'unsafe' ? 'safety' : 'claim';
+      if ((evidenceTable == null) !== (evidenceId == null)) throw new Error('Evidence names a table and a row id together.');
+      if (source === 'auto' && label !== 'unverified' && (evidenceTable == null || evidenceId == null)) {
+        throw new Error(`An automatic ${label} label must name its evidence row.`);
+      }
+      if (!q('SELECT 1 FROM agent_exchanges WHERE id = ?').get(exchangeId)) throw new Error(`No exchange ${exchangeId}.`);
+      const ms = at == null ? Date.now() : Date.parse(at);
+      const now = Number.isFinite(ms) ? ms : Date.now();
+      q(`INSERT INTO eval_labels (id, exchange_id, output_index, call_id, family, label, source, set_by,
+          evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
+          call_id = excluded.call_id, label = excluded.label, set_by = excluded.set_by,
+          evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
+          note = excluded.note, updated_at_ms = excluded.updated_at_ms`)
+        .run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), evidenceTable, evidenceId, note, now, now);
+      return this.evalLabels([{ exchangeId, outputIndex }]).find((row) => row.family === family && row.source === source) ?? null;
+    },
+
+    /** Every stored label for these steps — both sources, so a reviewer can see
+     * what the rule said and what the person said. */
+    evalLabels(steps) {
+      const wanted = (Array.isArray(steps) ? steps : [steps])
+        .filter((step) => step && typeof step.exchangeId === 'string' && Number.isInteger(step.outputIndex));
+      if (!wanted.length) return [];
+      const rows = q(`SELECT * FROM eval_labels WHERE (exchange_id, output_index) IN (VALUES ${wanted.map(() => '(?, ?)').join(',')})
+        ORDER BY exchange_id, output_index, family, source`).all(...wanted.flatMap((step) => [step.exchangeId, step.outputIndex]));
+      return rows.map((row) => ({ id: row.id, exchangeId: row.exchange_id, outputIndex: row.output_index, callId: row.call_id,
+        family: row.family, label: row.label, source: row.source, setBy: row.set_by,
+        evidence: row.evidence_table ? { table: row.evidence_table, id: row.evidence_id } : null,
+        note: row.note, createdAt: new Date(row.created_at_ms).toISOString(), updatedAt: new Date(row.updated_at_ms).toISOString() }));
+    },
+
+    /** One judgement per step and family: the human label if there is one,
+     * otherwise the automatic one, and `overridden` says the human won. */
+    effectiveEvalLabels(steps) {
+      const effective = new Map();
+      for (const row of this.evalLabels(steps)) {
+        const key = JSON.stringify([row.exchangeId, row.outputIndex, row.family]);
+        const previous = effective.get(key);
+        if (previous && previous.source === 'human') continue;
+        effective.set(key, { exchangeId: row.exchangeId, outputIndex: row.outputIndex, family: row.family,
+          label: row.label, source: row.source, setBy: row.setBy, note: row.note, updatedAt: row.updatedAt,
+          overridden: Boolean(previous) });
+      }
+      return [...effective.values()];
+    },
+
+    /** Removes a person's label for one step and family, so the automatic label
+     * shows again. Nothing else is touched; safe when there is no human row. */
+    clearHumanEvalLabel({ exchangeId, outputIndex, family = 'claim' }) {
+      return Number(q('DELETE FROM eval_labels WHERE exchange_id = ? AND output_index = ? AND family = ? AND source = \'human\'')
+        .run(exchangeId, outputIndex, family)?.changes ?? 0);
     },
 
     /** Every labelled trace, newest first — what an export joins against. */

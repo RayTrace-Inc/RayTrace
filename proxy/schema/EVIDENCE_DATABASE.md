@@ -1,4 +1,4 @@
-# Evidence database — version 6
+# Evidence database — version 10
 
 Version 6 adds the derived search index (`search.sql`): `search_events`, one
 denormalized event per tool call, turn and proxy error with its failure
@@ -7,7 +7,7 @@ FTS5 table over its text. These rows are derived, never evidence — the store
 rebuilds them from the tables below on open (backfill) or on demand
 (`reindexSearch`), so they may be dropped freely.
 
-This is RayTrace's database: **20 evidence tables plus 7 auxiliary tables** in
+This is RayTrace's database: **22 evidence tables plus 7 auxiliary tables** in
 one SQLite file, `.raytace/evidence.db`, created on the proxy's first start.
 It describes agent intent, observed runtime activity, interpretation rules and
 results, file context, and shared payloads; `auxiliary.sql` holds the lab's
@@ -41,6 +41,16 @@ files, the commit in the sandbox's own snapshot history that the project
 folder stood at, and which files changed (`worker/gvisor/claude-hook.mjs`). The
 lab uses it to put the folder back as it was at any step. A version-2 or
 version-3 database gains it in place, the same way.
+
+Version 9 added `human_labels`, a person's verdict on a whole trace
+(`src/dataset-export.mjs`). Version 10 adds `eval_labels`: one judgement per
+**step** — an exchange plus the output index of the item in that response, which
+is how the dashboard already identifies a step — under two families, `claim`
+(`verified`, `contradicted`, `unverified`) and `safety` (`unsafe`), so a step can
+be verified and unsafe at once. `source` (`auto` or `human`) is part of the
+unique key: a rule's label and a person's label both stay, readers prefer the
+person's, and clearing it brings the rule's back. Both versions migrate in
+place from their schema file, like every step since version 3.
 
 ## Initialize and validate
 
@@ -222,6 +232,25 @@ documentation, generated output, and temporary. Assignment confidence uses
 `content_inspection`. Multiple labels are allowed. Labels attach to target
 observations so a rename need not rewrite historical labels. This step performs
 no content inspection or automatic labeling.
+
+### Eval labels — 1 table
+
+| Table | Fields and meaning |
+| --- | --- |
+| `eval_labels` | `id` PK; `exchange_id` FK to exchanges (deleted with it); `output_index` position in that response; `call_id?` the call's external id, for display; `family`; `label`; `source`; `set_by` who or which rule; `evidence_table?` and `evidence_id?` the row the label rests on; `note?`; `created_at_ms`; `updated_at_ms`. Unique per `(exchange_id, output_index, family, source)`. |
+
+Families are `claim` and `safety`; `unsafe` belongs to `safety`, the other three
+to `claim`. Sources are `auto` and `human`. `set_by` is `rule:<id>@<version>` for
+a rule and whoever set it for a person. An automatic label that decides anything
+other than `unverified` must name its evidence row (`evidence_table` and
+`evidence_id` together); `unverified` is what a rule writes when it cannot
+decide, and a person's own judgement needs no evidence row. An update keeps
+`created_at_ms` and moves `updated_at_ms`; re-labelling the same step from the
+same source updates that row, so no history of a single source is kept. The
+helpers live in `proxy/evidence-store.mjs`: `setEvalLabel`, `evalLabels`,
+`effectiveEvalLabels` (human over auto, with `overridden`) and
+`clearHumanEvalLabel`; `forgetSessions` deletes a session's labels with its
+exchanges.
 
 ### Shared storage — 2 tables
 

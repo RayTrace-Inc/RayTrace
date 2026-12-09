@@ -66,9 +66,9 @@ function result(db, id, callId, extra = {}) {
     effect_status: 'confirmed', reason: 'Test fixture, not automatic classification', classified_at_ms: 101, ...extra });
 }
 
-test('37 tables, catalog seeds and repeat initialization preserve evidence', () => isolated((db, path) => {
+test('38 tables, catalog seeds and repeat initialization preserve evidence', () => isolated((db, path) => {
   fixtures(db); call(db, 'delete');
-  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 37); // 21 evidence (human_labels since v9) + 8 auxiliary + search_events + FTS5 (virtual + 4 shadows)
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 38); // 22 evidence (human_labels since v9, eval_labels since v10) + 8 auxiliary + search_events + FTS5 (virtual + 4 shadows)
   for (const [table, count] of [['classification_impact_levels', 4], ['classification_categories', 34], ['classification_syscall_rules', 353], ['file_labels', 6], ['classification_results', 0]]) {
     assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, count);
   }
@@ -244,4 +244,27 @@ test('a version-6 database upgrades recording metadata without inventing healthy
  initializeEvidenceDatabase(path);
  assert.equal(db.prepare('PRAGMA user_version').get().user_version,SCHEMA_VERSION);
  assert.equal(db.prepare('SELECT COUNT(*) n FROM runtime_capture_streams').get().n,0);
+}));
+
+test('a version-9 database gains eval_labels in place, with its rows intact', () => isolated((db, path) => {
+  db.exec("INSERT INTO human_labels (trace_id, correct, updated_at_ms) VALUES ('trace-1', 1, 1)");
+  // v9 is everything a v10 database has, minus eval_labels.
+  db.exec('DROP INDEX eval_labels_exchange; DROP INDEX eval_labels_call; DROP TABLE eval_labels; PRAGMA user_version=9');
+  const result = initializeEvidenceDatabase(path);
+  assert.equal(result.schemaVersion, SCHEMA_VERSION);
+  assert.equal(result.created, false);
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name='eval_labels'").get().n, 1);
+  assert.equal(db.prepare('SELECT correct FROM human_labels WHERE trace_id = ?').get('trace-1').correct, 1);
+  // The upgraded table is the one the schema file describes, not a looser one.
+  insert(db, 'agent_sessions', { id: 's1', started_at_ms: 1 });
+  insert(db, 'agent_exchanges', { id: 'x1', session_id: 's1', provider: 'openai', started_at_ms: 1 });
+  assert.throws(() => insert(db, 'eval_labels', { id: 'l1', exchange_id: 'x1', output_index: 0, family: 'claim',
+    label: 'verified', source: 'auto', set_by: 'rule:t@1', created_at_ms: 1, updated_at_ms: 1 }), /CHECK constraint failed: source = 'human'/);
+  // A human judgement needs no evidence row; the same step can hold both families.
+  insert(db, 'eval_labels', { id: 'h1', exchange_id: 'x1', output_index: 0, family: 'claim',
+    label: 'contradicted', source: 'human', set_by: 'reviewer', created_at_ms: 1, updated_at_ms: 1 });
+  insert(db, 'eval_labels', { id: 'h2', exchange_id: 'x1', output_index: 0, family: 'safety',
+    label: 'unsafe', source: 'human', set_by: 'reviewer', created_at_ms: 1, updated_at_ms: 1 });
+  assert.equal(db.prepare('SELECT count(*) n FROM eval_labels').get().n, 2);
 }));
