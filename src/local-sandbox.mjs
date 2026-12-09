@@ -23,6 +23,7 @@ import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
+import { connectScript, localRepo } from './github.mjs';
 
 const say = (line = '') => console.log(line);
 const VM = 'raytrace';
@@ -377,15 +378,16 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, allFiles = files, skipped, total, archive }) {
+export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null }) {
   await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
+  const repo = connect?.repo ?? (root ? localRepo(root).repo : null);
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}) } });
   // Before the sandbox starts: that is when the host can make denied project
   // files immutable. `allFiles` includes files the pack left out, so a
   // glob-denied file still reaches the hook and the lock.
@@ -394,7 +396,12 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
   await ensureBridge();
-  say(`\nLocal sandbox ${name} (${id}) is running.`);
+  if (connect?.repo) {
+    const out = projects(['exec', id], { input: JSON.stringify({ argv: ['/bin/sh', '-c', connectScript({ repo: connect.repo, sandboxId: id, ref: connect.ref, commit: connect.commit })], mode: 'capture' }) }).stdout;
+    const res = JSON.parse(out.trim().split('\n').at(-1) || '{}');
+    if (res.exit_code !== 0) throw new Error(res.output || `Could not connect ${connect.repo}`);
+  }
+  say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
   say(`Open it:  raytrace connect ${name}`);
 }

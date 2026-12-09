@@ -101,7 +101,7 @@ test('sandbox create --connect refuses before uploading when there is no GitHub 
   const bad = await raytrace(t, root, api.url, 'sandbox', 'create', '--connect', '--repo', 'gitlab.com/acme/app');
   assert.match(bad.stderr, /Not a GitHub repository: gitlab\.com\/acme\/app/);
   const local = await raytrace(t, root, api.url, 'sandbox', 'create', '--connect', '--local');
-  assert.match(local.stderr, /cloud sandboxes only/);
+  assert.match(local.stderr, /origin is not on GitHub/);
   assert.deepEqual(routes(api.calls), []);
 });
 

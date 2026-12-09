@@ -1041,6 +1041,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         const calls = `SELECT id FROM agent_tool_calls WHERE exchange_id IN (${exchanges})`;
         const boxes = `SELECT id FROM runtime_sandboxes WHERE project_id IN (${marks})`;
         for (const sql of [
+          `DELETE FROM external_access WHERE sandbox_id IN (${marks})`,
           `DELETE FROM search_events WHERE session_external IN (${marks}) OR session_id IN (${sessions})`,
           `DELETE FROM workspace_snapshots WHERE session_id IN (${marks})`,
           `DELETE FROM runtime_attributions WHERE tool_call_id IN (${calls})
@@ -1088,6 +1089,25 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     /** Total number of recorded prompt turns across all agents. */
     turnCount() {
       return Number(q('SELECT COUNT(*) AS n FROM agent_turns').get()?.n ?? 0);
+    },
+
+    /** Records an external-service relay call made from a sandbox. */
+    recordExternalAccess({ sandbox_id, service, action, target, allowed, status, detail = null, timestamp = null } = {}) {
+      if (!sandbox_id || !service || !action) return null;
+      const ms = timestamp ? Date.parse(timestamp) : Date.now();
+      const createdAtMs = Number.isFinite(ms) ? ms : Date.now();
+      const id = randomUUID();
+      q(`INSERT INTO external_access (id, sandbox_id, service, action, target, allowed, status, detail, created_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, sandbox_id, service, action, String(target ?? ''), allowed ? 1 : 0, Number(status) || 0, detail ? String(detail) : null, createdAtMs);
+      return id;
+    },
+
+    /** Lists recorded external-service calls for one sandbox, newest first. */
+    externalAccessForSandbox(sandboxId, limit = 200) {
+      if (!sandboxId) return [];
+      return q(`SELECT id, sandbox_id, service, action, target, allowed, status, detail, created_at_ms
+        FROM external_access WHERE sandbox_id = ? ORDER BY created_at_ms DESC LIMIT ?`).all(sandboxId, limit)
+        .map((r) => ({ ...r, allowed: Boolean(r.allowed), timestamp: new Date(r.created_at_ms).toISOString() }));
     },
 
     close() { db.close(); },

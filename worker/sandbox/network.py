@@ -46,6 +46,11 @@ def resolver():
     # A host set up before the forwarder: its sandboxes asked the resolver themselves.
     if RESOLV.exists() and RESOLV.read_text().split()[1] != GATEWAY:
         return RESOLV.read_text().split()[1]
+    systemd = Path('/run/systemd/resolve/resolv.conf')
+    if systemd.exists():
+        for line in systemd.read_text().splitlines():
+            if line.startswith('nameserver 192.168.5.'):
+                return line.split()[1]
     return LIMA_HOST
 
 
@@ -109,7 +114,7 @@ if __name__ == '__main__':
         address, port = bridge.rsplit(':', 1)
         rule('DOCKER-USER', '-i', 'br-raytace', '-d', address, '-p', 'tcp', '--dport', port, '-j', 'ACCEPT')
         direct = bridge
-    elif dns == LIMA_HOST:
+    elif dns in (LIMA_HOST, '192.168.5.3'):
         rule('DOCKER-USER', '-i', 'br-raytace', '-d', LIMA_HOST,
              '-p', 'tcp', '--dport', '8799', '-j', 'ACCEPT')
         direct = f'{LIMA_HOST}:8799'

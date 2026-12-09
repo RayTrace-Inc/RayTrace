@@ -1,16 +1,6 @@
-# External Service Access for Local Sandboxes
+# External Service Connectors (`#178`)
 
-Local sandboxes reach external services through the host's authenticated sandbox bridge (`/raytace/external/<service>/...`) so long-lived credentials never enter the VM.
+Local sandboxes access external services through host-side connectors behind the sandbox bridge (`/raytace/external/<service>/...`) so credentials stay on the host and every call is recorded.
 
-## Connector Interface (`proxy/external-services.mjs`)
-
-Each service connector implements `{ service, handle(req, res, ctx) }` and is registered with `createExternalServiceRegistry()`:
-- `ctx.sandboxId` & `ctx.sandbox`: authenticated via `x-raytace-sandbox-token` against `~/.raytrace/sandboxes.json`.
-- `ctx.recordAccess(entry)`: records `{ timestamp, sandbox_id, service, action, target, allowed, status, detail }` without logging credentials.
-
-## GitHub Relay (`proxy/connectors/github.mjs`)
-
-Routes `/raytace/external/github/<owner>/<repo>.git/{info/refs,git-upload-pack,git-receive-pack}`:
-- **Zero tokens in VM**: injects the host's `gh auth token` only when forwarding upstream to `https://github.com`.
-- **Repo scope**: rejects repositories not attached to the sandbox (`403`), and rejects `git-receive-pack` on read-only repos.
-- **Branch scope**: parses raw and gzipped `git-receive-pack` pkt-line commands and allows pushes only to `refs/heads/raytrace/<sandbox-id-8>/...`, blocking `main`, other branches, and ref deletions (`0000...`).
+- **GitHub relay (`proxy/connectors/github.mjs`)**: authenticates via host `gh auth token`, scopes clones/fetches/pushes to the sandbox's attached `repo` in `sandboxes.json`, restricts pushes to `refs/heads/raytrace/<8chars>/*`, configures `/home/node/.gitconfig` via `set_token`, and streams packs.
+- **Audit evidence**: bridge dispatches persist rows in `external_access`, served via `GET /raytace/sandboxes/:id/external-access` and shown in the dashboard's **External access** panel.

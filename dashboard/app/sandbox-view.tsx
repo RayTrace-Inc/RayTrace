@@ -7,6 +7,7 @@ import { LoadingState } from './loading-state';
 // kernel saw it do: the files it read or changed, where it connected, what it
 // installed (sandbox-activity.tsx).
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { api } from './api';
 import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { type Trace } from './types';
 import { foldedSummary, processKey, SeverityChip, useRuntimeEvidence, type Command } from './runtime-evidence';
@@ -35,13 +36,15 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
   const [open, setOpen] = useState<Set<number>>(new Set());
   // What the kernel saw those commands do, for this prompt's span; read again while the turn is open.
   const [activity, setActivity] = useState<Activity | null>(null);
+  const [extAccess, setExtAccess] = useState<Array<{ id: string; service: string; action: string; target: string; allowed: boolean; status: number; detail?: string | null; timestamp: string }>>([]);
   useEffect(() => {
-    setActivity(null);
+    setActivity(null); setExtAccess([]);
     if (!trace.sandboxId) return;
     let stopped = false; let timer: ReturnType<typeof setTimeout>;
     const controller = new AbortController();
     const load = async () => {
       try { const found = await loadActivity(trace.sandboxId!, since, until, controller.signal); if (!stopped) setActivity(found); } catch { /* the commands still show */ }
+      try { const r = await api().fetch(`/raytace/sandboxes/${encodeURIComponent(trace.sandboxId!)}/external-access`, { signal: controller.signal }); if (r.ok && !stopped) setExtAccess(((await r.json()).access ?? [])); } catch { /* optional */ }
       if (!stopped && !until) timer = setTimeout(load, 5000);
     };
     void load(); return () => { stopped = true; controller.abort(); clearTimeout(timer); };
@@ -161,6 +164,17 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
           <small> pid {event.pid} · #{event.event_id}</small>
         </li>)}</ul>
       </>}
+      {extAccess.length > 0 && <div className="rt-table-wrap">
+        <h2 style={{ fontSize: '0.85rem', margin: '1rem 0 0.5rem' }}>External access</h2>
+        <table className="rt-table">
+          <thead><tr><th>Time</th><th>Service</th><th>Action</th><th>Target</th><th>Result</th></tr></thead>
+          <tbody>{extAccess.map((row) => <tr key={row.id}>
+            <td className="rt-time">{clockTime(Date.parse(row.timestamp))}</td>
+            <td>{row.service}</td><td>{row.action}</td><td><code>{row.target}</code></td>
+            <td className={row.allowed ? 'exec-ok' : 'exec-fail'}>{row.allowed ? `HTTP ${row.status}` : `Denied (${row.status})${row.detail ? `: ${row.detail}` : ''}`}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
     </>}
   </section>;
 }

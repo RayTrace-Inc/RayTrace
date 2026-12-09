@@ -528,6 +528,10 @@ const server = createServer(async (req, res) => {
       return json(200, { id: box.id, name: box.name, ...(await sandboxes.activity(box.id, window)) });
     } catch { return json(503, { error: NO_VM }); }
   }
+  const externalAccessRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/external-access$/);
+  if (req.method === 'GET' && externalAccessRoute) {
+    return json(200, { id: externalAccessRoute[1], access: db.externalAccessForSandbox(externalAccessRoute[1]) });
+  }
   // The initial scan and alerts are not kept for local sandboxes yet. Their restricted and
   // reported files are set from the CLI: raytrace sandbox files <name> (src/local-sandbox.mjs).
   if (/^\/raytace\/(sandboxes\/rtp-[a-f0-9]{32}(\/files)?|alerts(\?sandbox=rtp-[a-f0-9]{32})?|alerts\/seen)$/.test(req.url ?? '')) {
@@ -1117,6 +1121,11 @@ function recordExit(row) {
   return db.recordProcessExit({ containerId: row.container_id, projectId: row.session_id ?? null, raw: row.raw,
     endedMs: row.ended_ms ?? null, exit_code: row.exit_code ?? null, signal: row.signal ?? null });
 }
-// Local sandboxes' Claude Code transcripts (raytrace sandbox create --local).
-startSandboxBridge({ dataDir, port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799), ingest: ingestFromSandbox });
+// Local sandboxes' Claude Code transcripts & external service relay (raytrace sandbox create --local).
+startSandboxBridge({
+  dataDir,
+  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  ingest: ingestFromSandbox,
+  recordExternalAccess: (entry) => db.recordExternalAccess(entry),
+});
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });

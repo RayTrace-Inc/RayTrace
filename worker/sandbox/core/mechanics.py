@@ -1127,11 +1127,18 @@ def write_home_files(sid, files):
 TOKEN = re.compile(r'[A-Za-z0-9_-]{40,100}')
 
 def set_token(sid, token):
-    """The token the sandbox's Claude Code hook (claude-hook.mjs) sends its
-    transcript with, to whatever bridge the host names (network.py)."""
+    """The token the sandbox's hook and external-service relay use, plus git relay config."""
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
+    relay = bridge().rstrip('/')
+    gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
+                 f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
+    with io.BytesIO() as buf:
+        with tarfile.open(fileobj=buf, mode='w') as tar:
+            info = tarfile.TarInfo('.gitconfig'); info.uid = info.gid = 1000; info.mode = 0o600; info.size = len(gitconfig)
+            tar.addfile(info, io.BytesIO(gitconfig))
+        run('docker', 'cp', '-a', '-', sid + ':/home/node', input=buf.getvalue())
 
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""

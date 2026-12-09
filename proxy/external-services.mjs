@@ -2,10 +2,7 @@
 // Credentials stay on the host; every sandbox call is authenticated by
 // sandbox token and recorded without exposing host secrets.
 
-/**
- * Registry of external-service connectors.
- * Each connector implements `{ service, prefix, handle(req, res, ctx) }`.
- */
+/** Registry of external-service connectors (`{ service, handle(req, res, ctx) }`). */
 export function createExternalServiceRegistry(connectors = []) {
   const byService = new Map();
   for (const connector of connectors) {
@@ -21,18 +18,13 @@ export function createExternalServiceRegistry(connectors = []) {
     const rest = pathname.slice(prefix.length);
     const slash = rest.indexOf('/');
     const service = slash === -1 ? rest : rest.slice(0, slash);
-    const subPath = slash === -1 ? '/' : rest.slice(slash);
     const connector = byService.get(service);
-    return connector ? { connector, service, subPath } : null;
+    return connector ? { connector, service, subPath: slash === -1 ? '/' : rest.slice(slash) } : null;
   }
 
   return {
-    register(connector) {
-      byService.set(connector.service, connector);
-    },
-    list() {
-      return [...byService.keys()];
-    },
+    register(c) { byService.set(c.service, c); },
+    list() { return [...byService.keys()]; },
     match,
     async dispatch(req, res, { pathname, sandboxId, sandbox, recordAccess = () => {} }) {
       const hit = match(pathname);
@@ -42,12 +34,7 @@ export function createExternalServiceRegistry(connectors = []) {
         subPath: hit.subPath,
         sandboxId,
         sandbox,
-        recordAccess: (entry) => recordAccess({
-          timestamp: new Date().toISOString(),
-          sandbox_id: sandboxId,
-          service: hit.service,
-          ...entry,
-        }),
+        recordAccess: (entry) => recordAccess({ timestamp: new Date().toISOString(), sandbox_id: sandboxId, service: hit.service, ...entry }),
       });
       return true;
     },
