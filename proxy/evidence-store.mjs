@@ -978,15 +978,15 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return row ? getPayload(row.reported_result_sha) : null;
     },
     recordToolResult(externalCallId, resultItem, { exchangeId, sessionId } = {}) {
-      if (!externalCallId || !resultItem) return null;
+      if (!externalCallId || !resultItem || (!exchangeId && !sessionId)) return null;
       let sql = `SELECT c.id FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
-        WHERE c.external_call_id = ?`;
+        WHERE c.external_call_id = ? AND c.reported_result_sha IS NULL`;
       const params = [externalCallId];
       if (exchangeId) {
         sql += ' AND c.exchange_id = ?';
         params.push(exchangeId);
-      } else if (sessionId) {
+      } else {
         sql += ' AND (e.session_id = ? OR e.session_id IN (SELECT id FROM agent_sessions WHERE external_session_id = ?))';
         params.push(sessionId, sessionId);
       }

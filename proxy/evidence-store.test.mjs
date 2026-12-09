@@ -540,3 +540,24 @@ test('a late cancellation does not overwrite a newer completed continuation', ()
   assert.equal(one(store, 'SELECT COUNT(*) AS n FROM agent_exchanges').n, 3);
   assert.equal(store.search({ q: 'kind:turn' }).hits[0].outcome, 'ok');
 }));
+
+test('recordToolResult requires a session or exchange scope and never overwrites a settled or cross-session call', () => withStore((store) => {
+  const FORK = 'fork-' + 'a'.repeat(24);
+  store.recordExchange(exchange('parent-e1', [ENV, PROMPT], [CALL], { session: SESSION }));
+  assert.equal(store.recordToolResult('call_1', RESULT('unscoped')), null, 'missing sessionId/exchangeId must be rejected');
+  assert.equal(store.toolCallResult('call_1', { sessionId: SESSION }), null);
+
+  assert.ok(store.recordToolResult('call_1', RESULT('parent-ok'), { sessionId: SESSION }));
+  assert.equal(store.toolCallResult('call_1', { sessionId: SESSION }).output, 'parent-ok');
+
+  // A fork with no call of its own yet, or a replay with the same call_id, must not overwrite the parent's settled result.
+  assert.equal(store.recordToolResult('call_1', RESULT('fork-tamper'), { sessionId: FORK }), null);
+  assert.equal(store.recordToolResult('call_1', RESULT('parent-overwrite'), { sessionId: SESSION }), null);
+  assert.equal(store.toolCallResult('call_1', { sessionId: SESSION }).output, 'parent-ok');
+
+  // When the fork records its own exchange with the same external_call_id, each session keeps its own result.
+  store.recordExchange(exchange('fork-e1', [ENV, PROMPT], [CALL], { session: FORK }));
+  assert.ok(store.recordToolResult('call_1', RESULT('fork-ok'), { sessionId: FORK }));
+  assert.equal(store.toolCallResult('call_1', { sessionId: SESSION }).output, 'parent-ok');
+  assert.equal(store.toolCallResult('call_1', { sessionId: FORK }).output, 'fork-ok');
+}));

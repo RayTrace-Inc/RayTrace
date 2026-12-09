@@ -366,8 +366,9 @@ function ingestClaudeCode(path, { final, session = null }) {
     for (const row of rows) {
       await record({ ...row, request: { ...row.request, payload: redact(row.request.payload) }, response: { ...row.response, payload: redact(row.response.payload) } });
     }
+    const sessionId = session?.id ?? lines.find((line) => !line.isSidechain && line.sessionId)?.sessionId ?? null;
     for (const [callId, item] of toolResultsFromTranscript(lines)) {
-      db.recordToolResult?.(callId, item);
+      db.recordToolResult?.(callId, item, { sessionId });
     }
     if (session) await attributeLateProcesses(db, session.id);
   }).catch((error) => console.error(`Claude Code transcript ${path} could not be read: ${error.message}`));
