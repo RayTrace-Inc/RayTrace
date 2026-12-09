@@ -22,11 +22,14 @@ function freePort() {
 async function withIsolatedHome(t, configText) {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-bridge-port-test-'));
   const dataDir = join(dir, '.raytrace');
+  const dashboardDir = join(dir, 'dashboard');
   await mkdir(dataDir, { recursive: true });
+  await mkdir(dashboardDir, { recursive: true });
   await writeFile(join(dataDir, 'config.env'), configText, { mode: 0o600 });
+  await writeFile(join(dashboardDir, 'index.html'), '<!doctype html>\n');
   t.after(async () => rm(dir, { recursive: true, force: true }));
   const cli = (args, extraEnv = {}) => spawnSync(process.execPath, [join(REPO, 'bin/raytrace.mjs'), ...args], {
-    env: { ...process.env, HOME: dir, RAYTACE_DATA_DIR: dataDir, RAYTACE_GVISOR_FORWARDER: '0', ...extraEnv },
+    env: { ...process.env, HOME: dir, RAYTACE_DATA_DIR: dataDir, RAYTACE_DASHBOARD_DIR: dashboardDir, RAYTACE_GVISOR_FORWARDER: '0', ...extraEnv },
     encoding: 'utf8',
     timeout: 10000,
   });
