@@ -76,7 +76,7 @@ export function formatTraceOtlp(trace) {
         'file.path': change.path, 'raytrace.file.status': change.status, 'raytrace.file.additions': change.added, 'raytrace.file.deletions': change.removed,
       }) });
     }
-    for (const fact of verification?.activity ?? []) {
+    for (const [factIndex, fact] of (verification?.activity ?? []).entries()) {
       if (!['file', 'network', 'dns'].includes(fact.kind)) continue;
       const factTime = fact.timestamp ?? fact.at ?? event.time;
       evidence.push({ name: `runtime.${fact.kind}`, timeUnixNano: time(factTime, fallback), attributes: attrs({
@@ -86,7 +86,7 @@ export function formatTraceOtlp(trace) {
       // that opened it instead of folding it into that call's event list.
       if (fact.kind !== 'network') continue;
       const [address, port] = fact.port == null ? [fact.subject, null] : [fact.host || fact.ip || fact.subject, fact.port];
-      children.push(span(id(`net:${trace.id}:${index}:${callId}:${fact.subject}`, 16), toolSpanId,
+      children.push(span(id(`net:${trace.id}:${index}:${callId}:${factIndex}:${fact.subject}`, 16), toolSpanId,
         `connect ${fact.subject}`, factTime, factTime,
         { 'server.address': address, 'server.port': port, 'network.peer.address': fact.ip, 'raytrace.activity.effect': fact.effect }, [], {
           kind: 3, error: fact.effect === 'deny' || fact.effect === 'blocked',
