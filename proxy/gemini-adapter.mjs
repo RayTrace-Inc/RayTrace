@@ -12,16 +12,26 @@ export const normalizeGeminiToolName = (name) => TOOL_NAME_MAP[String(name ?? ''
 export const isGeminiExchange = (row) => Boolean(row && (row.provider === 'gemini'
   || (typeof row.route === 'string' && /\/models\/[^/]+:(?:stream)?[Gg]enerateContent/.test(row.route))
   || Array.isArray(row.request?.payload?.contents) || Array.isArray(row.response?.payload?.candidates)
+  || (Array.isArray(row.response?.payload) && row.response.payload.some((e) => Array.isArray(e?.candidates)))
   || (Array.isArray(row.response?.payload?.events) && row.response.payload.events.some((e) => Array.isArray(e?.candidates)))));
 
 const stableCallId = (scope, idx, name) => `gemini_${createHash('sha1').update(`${scope ?? ''}:${idx}:${name}`).digest('hex').slice(0, 12)}`;
 const textOf = (parts) => (Array.isArray(parts) ? parts.filter((p) => typeof p?.text === 'string' && !p?.thought).map((p) => p.text).join('') : '');
 
+function conversationScope(row, reqPayload) {
+  if (row.session_id) return row.session_id;
+  if (row.agent_session_id) return row.agent_session_id;
+  if (Array.isArray(reqPayload.contents) && reqPayload.contents.length) {
+    return `gemini_${createHash('sha1').update(JSON.stringify(reqPayload.contents[0])).digest('hex').slice(0, 12)}`;
+  }
+  return row.span_id ?? 'gemini';
+}
+
 /** Normalizes a Gemini exchange (JSON or SSE stream) into `{ request, response, metrics }`. */
 export function normalizeGeminiExchange(row) {
   if (!isGeminiExchange(row)) return row;
   const reqPayload = row.request?.payload ?? {}, resPayload = row.response?.payload ?? {};
-  const scope = row.session_id ?? row.span_id ?? 'gemini';
+  const scope = conversationScope(row, reqPayload);
   const input = [], callIdsByName = new Map();
   let callCounter = 0;
 
@@ -41,7 +51,8 @@ export function normalizeGeminiExchange(row) {
     }
   }
 
-  const events = Array.isArray(resPayload.events) ? resPayload.events : [resPayload];
+  const arrayStream = Array.isArray(resPayload);
+  const events = Array.isArray(resPayload.events) ? resPayload.events : arrayStream ? resPayload : [resPayload];
   const candidateParts = events.flatMap((ev) => ev?.candidates?.[0]?.content?.parts ?? []);
   const output = [], answerText = textOf(candidateParts);
   if (answerText) output.push({ type: 'message', role: 'assistant', content: answerText });
@@ -53,13 +64,14 @@ export function normalizeGeminiExchange(row) {
 
   const sysText = textOf(reqPayload.systemInstruction?.parts);
   const model = reqPayload.model || (/\/models\/([^/:]+)/.exec(row.route ?? '')?.[1]) || 'gemini';
-  const usage = resPayload.usageMetadata ?? events.findLast((e) => e?.usageMetadata)?.usageMetadata;
+  const usage = (!arrayStream && resPayload.usageMetadata) ? resPayload.usageMetadata : events.findLast((e) => e?.usageMetadata)?.usageMetadata;
   const metrics = row.metrics ?? (usage ? { input_tokens: usage.promptTokenCount ?? 0, output_tokens: usage.candidatesTokenCount ?? 0, cached_input_tokens: usage.cachedContentTokenCount ?? 0, cost: null } : undefined);
-  const hasCandidates = Boolean(resPayload.candidates?.length || events.some((e) => e?.candidates?.length));
+  const hasCandidates = Boolean((!arrayStream && resPayload.candidates?.length) || events.some((e) => e?.candidates?.length));
+  const baseResponse = arrayStream ? { stream: true, events: resPayload } : resPayload;
   return {
     ...row,
     ...(metrics ? { metrics } : {}),
     request: { ...row.request, payload: { ...reqPayload, model, ...(sysText ? { instructions: sysText } : {}), input } },
-    response: { ...row.response, payload: { ...resPayload, status: resPayload.status ?? (hasCandidates ? 'completed' : undefined), output } },
+    response: { ...row.response, payload: { ...baseResponse, status: baseResponse.status ?? (hasCandidates ? 'completed' : undefined), output } },
   };
 }
