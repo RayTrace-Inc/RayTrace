@@ -242,3 +242,16 @@ test('exports an observed connection as a child span of the call that opened it'
   // A refused connection is an error (2); an allowed one stays unset (0).
   assert.deepEqual(connections.map((s) => s.status.code), [0, 2]);
 });
+
+test('repeated connections to the same destination have distinct stable span IDs', () => {
+  const activity = [1, 2].map((port) => ({ kind: 'network', subject: 'example.test:443', host: 'example.test', port: 443, ip: `192.0.2.${port}` }));
+  const trace = { ...sample, callVerifications: [{ ...sample.callVerifications[0], activity }] };
+  const exportSpans = () => JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
+  const spans = exportSpans();
+  const tool = spans.find((entry) => entry.name === 'execute_tool bash');
+  const connections = spans.filter((entry) => entry.name === 'connect example.test:443');
+  assert.equal(connections.length, 2);
+  assert.notEqual(connections[0].spanId, connections[1].spanId);
+  assert.ok(connections.every((entry) => entry.parentSpanId === tool.spanId));
+  assert.deepEqual(exportSpans(), spans);
+});
