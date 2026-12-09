@@ -310,6 +310,15 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   const printHint = deps.hint ?? (deps.stderr ? (line) => deps.stderr.write(`${line}\n`) : console.error);
   const log = deps.log ?? console.log;
 
+  // The live export is opt-in through the environment, and awaited: a receiver
+  // that refuses the export fails the command rather than reporting success.
+  const otlpEndpoint = process.env.RAYTRACE_OTLP_ENDPOINT;
+  const deliver = async () => {
+    if (cleanFormat !== 'otlp' || !otlpEndpoint) return false;
+    await sendOtlp(content, otlpEndpoint);
+    return true;
+  };
+
   if (output) {
     const outPath = resolve(output);
     try {
@@ -320,12 +329,14 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
       }
       throw error;
     }
-    if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
-    printHint(formatHint(cleanFormat));
+    if (await deliver()) printHint(`Sent to OTLP endpoint. ${formatHint(cleanFormat)}`);
+    else printHint(formatHint(cleanFormat));
     return content;
   }
 
-  if (cleanFormat === 'otlp' && process.env.RAYTRACE_OTLP_ENDPOINT) await sendOtlp(content, process.env.RAYTRACE_OTLP_ENDPOINT);
+  // stdout stays the export itself, so a pipeline still gets clean JSON; where
+  // the export went is a note for the person, on stderr.
+  if (await deliver()) printHint('Sent to OTLP endpoint.');
   log(content);
   if (stdout?.isTTY) printHint(formatHint(cleanFormat));
   return content;
