@@ -214,3 +214,20 @@ test('timeline steps without a status show no status badge', () => {
   assert.ok(timeline.includes('<li>'), 'the sample trace has timeline steps');
   assert.doesNotMatch(timeline, /class="badge[^"]*">unknown</);
 });
+
+test('HTML export renders Anthropic tool_result content, Chat role:tool content, and provider call IDs', () => {
+  const html = formatTraceHtml({
+    id: 'trace-html-providers',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4-5',
+    events: [
+      { kind: 'test', title: 'Tool call: Bash', raw: JSON.stringify({ type: 'tool_use', id: 'toolu_h1', name: 'Bash', input: { command: 'npm test' } }) },
+      { kind: 'test', title: 'Tool result: Bash', raw: JSON.stringify({ type: 'tool_result', tool_use_id: 'toolu_h1', content: 'All 12 tests passed.' }) },
+      { kind: 'read', title: 'Tool result: bash', raw: JSON.stringify({ role: 'tool', tool_call_id: 'call_h2', content: 'README text' }) },
+    ],
+  });
+  assert.match(html, /Call ID <code>toolu_h1<\/code>/);
+  assert.match(html, /Call ID <code>call_h2<\/code>/);
+  assert.match(html, /All 12 tests passed\./);
+  assert.match(html, /README text/);
+});

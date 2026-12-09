@@ -92,9 +92,13 @@ function timelineSection(trace) {
     const raw = parseRaw(ev.raw);
     let body = '';
     if (raw && typeof raw === 'object') {
-      if (raw.output !== undefined) body = `<h4>Result</h4>${block(raw.output)}`;
-      else if (raw.arguments !== undefined || raw.input !== undefined) body = `<h4>Arguments</h4>${block(raw.arguments ?? raw.input)}`;
-      if (raw.call_id) body = `<p class="muted">Call ID <code>${escapeHtml(raw.call_id)}</code></p>${body}`;
+      const isResult = ev.title?.startsWith('Tool result') || raw.type === 'tool_result' || raw.role === 'tool' || raw.output !== undefined;
+      const resultBody = isResult ? (raw.output ?? raw.content) : undefined;
+      const argBody = raw.arguments ?? raw.input ?? raw.function?.arguments;
+      const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
+      if (resultBody !== undefined) body = `<h4>Result</h4>${block(resultBody)}`;
+      else if (argBody !== undefined) body = `<h4>Arguments</h4>${block(argBody)}`;
+      if (callId) body = `<p class="muted">Call ID <code>${escapeHtml(callId)}</code></p>${body}`;
     }
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
     const injection = Array.isArray(ev.injection) && ev.injection.length
@@ -112,6 +116,14 @@ function commandText(call) {
   return call.proposed ?? call.category_command ?? '';
 }
 
+// The dashboard's "agent said vs. sandbox saw" verdict (migration 007):
+// 'agrees' and a missing verdict say nothing worth printing.
+function reportedDivergence(reportedCheck) {
+  if (reportedCheck === 'exit_code_differs') return 'the agent reported a different exit code than the sandbox observed';
+  if (reportedCheck === 'duration_differs') return 'the agent reported a different run time than the sandbox observed';
+  return null;
+}
+
 function commandsSection(calls) {
   const commands = calls.filter((c) => c.kind === 'command' || (Array.isArray(c.argv) && c.argv.length));
   if (!commands.length) return '<p class="muted">No commands were recorded.</p>';
@@ -119,7 +131,9 @@ function commandsSection(calls) {
     const exit = c.exit_code == null ? '<span class="muted">—</span>' : badge(String(c.exit_code), c.exit_code === 0 ? 'ok' : 'failed');
     const status = c.status || (c.verified ? 'verified' : 'not observed');
     const error = c.error ? `<div class="error">${escapeHtml(c.error)}</div>` : '';
-    return `<tr><td><code>${escapeHtml(commandText(c))}</code>${c.description ? `<div class="muted">${escapeHtml(c.description)}</div>` : ''}${error}</td><td>${exit}</td><td>${badge(status)}</td></tr>`;
+    const divergence = reportedDivergence(c.reported_check);
+    const warn = divergence ? `<div class="error">⚠ ${escapeHtml(divergence)}</div>` : '';
+    return `<tr><td><code>${escapeHtml(commandText(c))}</code>${c.description ? `<div class="muted">${escapeHtml(c.description)}</div>` : ''}${error}${warn}</td><td>${exit}</td><td>${badge(status)}</td></tr>`;
   });
   return `<table><thead><tr><th>Command</th><th>Exit code</th><th>What the sandbox saw</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }

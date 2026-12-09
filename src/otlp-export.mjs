@@ -33,12 +33,31 @@ export function formatTraceOtlp(trace) {
       'raytrace.cost.usd': request.cost,
     }));
   }
-  const verifications = new Map((trace.callVerifications ?? []).map((entry) => [`${entry.exchange_id ?? ''}:${entry.call_id}`, entry]));
+  const verifications = new Map();
+  for (const entry of trace.callVerifications ?? []) {
+    const key = JSON.stringify([entry.exchange_id ?? null, entry.call_id ?? null]);
+    const matches = verifications.get(key) ?? [];
+    matches.push(entry);
+    verifications.set(key, matches);
+  }
+  const eventCounts = new Map();
+  for (const event of trace.events ?? []) {
+    if (!event.title?.startsWith('Tool call:')) continue;
+    const raw = parseRaw(event.raw);
+    const key = JSON.stringify([event.exchange_id ?? null, raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id ?? null]);
+    eventCounts.set(key, (eventCounts.get(key) ?? 0) + 1);
+  }
   for (const [index, event] of (trace.events ?? []).entries()) {
     if (!event.title?.startsWith('Tool call:')) continue;
     const raw = parseRaw(event.raw);
-    const callId = raw.call_id ?? raw.id;
-    const verification = verifications.get(`${event.exchange_id ?? ''}:${callId}`);
+    const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
+    const key = JSON.stringify([event.exchange_id ?? null, callId ?? null]);
+    const candidates = verifications.get(key) ?? [];
+    const matches = event.output_index == null ? [] : candidates.filter((entry) => entry.output_index === event.output_index);
+    // Older traces may omit output positions; only use their evidence when
+    // the exchange and call ID identify a single unambiguous call.
+    const verification = matches.length === 1 ? matches[0]
+      : eventCounts.get(key) === 1 && candidates.length === 1 && (event.output_index == null || candidates[0].output_index == null) ? candidates[0] : null;
     const evidence = [];
     if (verification?.pid != null || verification?.exec_id != null) {
       evidence.push({ name: 'runtime.process', timeUnixNano: time(verification.started_at || event.time, fallback), attributes: attrs({

@@ -38,8 +38,8 @@ export function buildBlocks(events: TraceEvent[]): TraceBlock[] {
 
 /** Total of one request metric, or null when no request reported it. */
 export function sumMetric(requests: RequestMetric[] | undefined, key: 'cost' | 'durationMs' | 'input' | 'output'): number | null {
-  const known = (requests ?? []).filter((request) => request[key] !== null);
-  return known.length ? known.reduce((sum, request) => sum + request[key]!, 0) : null;
+  const values = (requests ?? []).map((request) => request[key]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
 }
 
 /** First request start to last response end, in ms. */

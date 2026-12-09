@@ -422,3 +422,115 @@ test('reported_check flags signal-killed processes that report exit 0 and agrees
     assert.equal(row.reported_check, 'agrees');
   });
 });
+
+test('exchanges recorded with query-string routes are returned by exchangeRows and turnExchanges while sub-routes stay excluded', () => withStore((store) => {
+  const routes = [
+    { id: 'q_msg', route: '/v1/messages?beta=true', prompt: 'Query messages prompt' },
+    { id: 'q_res', route: '/v1/responses?beta=1', prompt: 'Query responses prompt' },
+    { id: 'q_chat', route: '/v1/chat/completions?stream=true', prompt: 'Query chat prompt' },
+  ];
+  for (const item of routes) {
+    store.recordExchange({ ...exchange(item.id, [{ role: 'user', type: 'message', content: item.prompt }], []), route: item.route });
+  }
+  store.recordExchange({ ...exchange('q_count', [{ role: 'user', type: 'message', content: 'Ignored count' }], []), route: '/v1/messages/count_tokens?beta=true' });
+  store.recordExchange({ ...exchange('q_compact', [{ role: 'user', type: 'message', content: 'Ignored compact' }], []), route: '/v1/responses/compact?foo=1' });
+
+  const latest = store.exchangeRows({});
+  assert.deepEqual(latest.map((r) => r.span_id), ['q_msg', 'q_res', 'q_chat']);
+  assert.deepEqual(store.exchangeRows({ history: true }).map((r) => r.span_id), ['q_msg', 'q_res', 'q_chat']);
+  assert.deepEqual(store.exchangeRows({ externalSession: SESSION }).map((r) => r.span_id), ['q_msg', 'q_res', 'q_chat']);
+
+  for (const row of latest) {
+    const byTurn = store.turnExchanges(row.trace_id);
+    assert.equal(byTurn.length, 1);
+    assert.equal(byTurn[0].span_id, row.span_id);
+  }
+}));
+
+test('records native Anthropic /v1/messages tool_use proposals and nested user tool_result blocks', async () => {
+  await withStore(async (store) => {
+    const userMsg = { role: 'user', content: 'Run test suite' };
+    const assistantMsg = { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_store_1', name: 'Bash', input: { command: 'npm test' } }] };
+    const toolResultMsg = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_store_1', content: 'Exit code 1\nFailed', is_error: true }] };
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_anth_s1',
+      trace_id: 'turn_anth_s',
+      session_id: SESSION,
+      session_started_at: new Date(0).toISOString(),
+      provider: 'anthropic',
+      route: '/v1/messages',
+      method: 'POST',
+      timestamp: new Date(1_790_000_010_000).toISOString(),
+      completed_at: new Date(1_790_000_011_000).toISOString(),
+      metrics: { cost: 0.001 },
+      request: { headers: {}, bytes: 10, sha256: 'a1', payload: { model: 'claude-sonnet-4-5', messages: [userMsg] } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: 'a2', payload: { id: 'msg_1', type: 'message', role: 'assistant', content: assistantMsg.content } },
+    });
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_anth_s2',
+      trace_id: 'turn_anth_s',
+      session_id: SESSION,
+      session_started_at: new Date(0).toISOString(),
+      provider: 'anthropic',
+      route: '/v1/messages',
+      method: 'POST',
+      timestamp: new Date(1_790_000_012_000).toISOString(),
+      completed_at: new Date(1_790_000_013_000).toISOString(),
+      metrics: { cost: 0.001 },
+      request: { headers: {}, bytes: 20, sha256: 'a3', payload: { model: 'claude-sonnet-4-5', messages: [userMsg, assistantMsg, toolResultMsg] } },
+      response: { status: 200, headers: {}, bytes: 15, sha256: 'a4', payload: { id: 'msg_2', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Tests failed.' }] } },
+    });
+
+    const reported = store.toolCallResult('toolu_store_1', { sessionId: SESSION });
+    assert.equal(reported.tool_use_id, 'toolu_store_1');
+    assert.equal(reported.is_error, true);
+    const candidates = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+    assert.ok(candidates.some((c) => c.external_call_id === 'toolu_store_1' && c.tool_name === 'Bash'));
+    const failed = store.search({ q: 'outcome:failed kind:call' });
+    assert.ok(failed.hits.some((h) => h.external_call_id === 'toolu_store_1' && h.tool_name === 'Bash'));
+  });
+});
+
+test('a prompt the client cancelled is kept as a cancelled turn with no calls handed over', () => withStore((store) => {
+  const cancelled = exchange('cut', [ENV, PROMPT], [CALL]);
+  cancelled.cancelled = true;
+  store.recordExchange(cancelled);
+  const turn = one(store, 'SELECT status, user_prompt_sha FROM agent_turns');
+  assert.equal(turn.status, 'cancelled');
+  assert.ok(turn.user_prompt_sha);
+  assert.equal(one(store, 'SELECT COUNT(*) AS n FROM agent_tool_calls').n, 0);
+  const [row] = store.exchangeRows({ history: true });
+  assert.equal(row.cancelled, true);
+  assert.equal(row.turn_status, 'cancelled');
+  assert.equal(row.promptTitle, PROMPT.content);
+}));
+
+test('cancelling mid-way through a turn ends it cancelled instead of leaving it active', () => withStore((store) => {
+  store.recordExchange(exchange('e1', [ENV, PROMPT], [CALL]));
+  assert.equal(one(store, 'SELECT status FROM agent_turns').status, 'active');
+  const cut = exchange('e2', [ENV, PROMPT, CALL, RESULT(HEADER(0, 0.3))], [{ type: 'message', content: [{ type: 'output_text', text: 'The te' }] }]);
+  cut.cancelled = true;
+  store.recordExchange(cut);
+  assert.deepEqual(all(store, 'SELECT status FROM agent_turns').map((t) => t.status), ['cancelled']);
+}));
+
+test('an identical prompt submitted after cancellation stays a distinct turn', () => withStore((store) => {
+  store.recordExchange({ ...exchange('first-attempt', [ENV, PROMPT], []), cancelled: true });
+  store.recordExchange(exchange('repeated-prompt', [ENV, PROMPT], []));
+  assert.deepEqual(all(store, 'SELECT status FROM agent_turns ORDER BY sequence_number').map((t) => t.status),
+    ['cancelled', 'completed']);
+}));
+
+test('a late cancellation does not overwrite a newer completed continuation', () => withStore((store) => {
+  const input = [ENV, PROMPT, CALL, RESULT('ok')];
+  store.recordExchange(exchange('first', [ENV, PROMPT], [CALL]));
+  store.recordExchange({ ...exchange('newer', input, []), timestamp: new Date(1790000010000).toISOString() });
+  const older = { ...exchange('older', input, []), timestamp: new Date(1790000005000).toISOString(), cancelled: true };
+  store.recordExchange(older);
+  store.recordExchange(older);
+  assert.equal(one(store, 'SELECT status FROM agent_turns').status, 'completed');
+  assert.equal(one(store, 'SELECT COUNT(*) AS n FROM agent_exchanges').n, 3);
+  assert.equal(store.search({ q: 'kind:turn' }).hits[0].outcome, 'ok');
+}));

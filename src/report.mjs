@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { paths } from './paths.mjs';
 import { call } from './api.mjs';
+import { claimWarnings } from './claim-warnings.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -19,6 +20,7 @@ const DASHBOARD = process.env.RAYTRACE_DASHBOARD_URL || 'https://app.raytracer.s
 const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
 const MAX_VIOLATIONS = 40;
+const MAX_CLAIMS = 10;
 const COMMAND_CHARS = 120;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
@@ -112,6 +114,25 @@ export function summarize(trace) {
       fileViolations.push({ ...violation, call: c.name ?? null });
     }
   }
+  // What the agent read that was talking to it (proxy/injection-check.mjs):
+  // the dashboard, the HTML, JSON and Markdown exports all show these signs;
+  // the comment only says how many results carried them and which ways they
+  // tried to steer the agent, never the text itself.
+  const injection = [];
+  let injectionEvents = 0;
+  for (const event of trace.events ?? []) {
+    if (!Array.isArray(event?.injection) || !event.injection.length) continue;
+    injectionEvents += 1;
+    for (const sign of event.injection) {
+      const label = typeof sign?.label === 'string' && sign.label ? sign.label
+        : typeof sign?.type === 'string' && sign.type ? sign.type : null;
+      if (!label) continue;
+      const count = Number.isFinite(sign?.count) && sign.count > 0 ? sign.count : 1;
+      const found = injection.find((entry) => entry.label === label);
+      if (found) found.count += count;
+      else injection.push({ label, count });
+    }
+  }
   let cost = null;
   for (const r of trace.requests ?? []) if (r.cost != null) cost = (cost ?? 0) + r.cost;
   return {
@@ -121,13 +142,19 @@ export function summarize(trace) {
     fileViolations,
     policyWarnings: fileViolations.filter((v) => v.action === 'warn').length,
     policyDenies: fileViolations.filter((v) => v.action === 'deny').length,
+    // What the agent said it did that the evidence does not back
+    // (src/claim-warnings.mjs): the exports and the dashboard already show
+    // these; the pull-request comment is where a reviewer reads the run.
+    claims: claimWarnings(trace),
+    injectionEvents,
+    injection,
     cost,
   };
 }
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost } = summarize(trace);
   let secretCount = 0;
   const redact = (value) => {
     const res = redactSecrets(value);
@@ -137,6 +164,12 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
   const lines = [MARKER, '### RayTrace run report', ''];
   lines.push(`**Status:** ${trace.status ?? 'unknown'} · **Model:** ${trace.model ?? 'unknown'} · **Cost:** ${cost != null ? `$${cost.toFixed(4)}` : 'unknown'}`);
   lines.push(`**Commands:** ${commands.length} · **Failed:** ${failed} · **Files changed:** ${files.length}`);
+  if (injectionEvents) {
+    const safeLabel = (label) => oneLine(redact(label), 100)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '&#124;');
+    const detail = injection.map((sign) => `${safeLabel(sign.label)}${sign.count > 1 ? ` ×${sign.count}` : ''}`).join(' · ');
+    lines.push(`**Prompt injection:** ${injectionEvents} tool result${injectionEvents === 1 ? '' : 's'} tried to steer the agent${detail ? ` — ${detail}` : ''}`);
+  }
   lines.push('');
   if (commands.length) {
     lines.push('| Exit | Command |', '| --- | --- |');
@@ -146,6 +179,14 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     if (commands.length > MAX_COMMANDS) lines.push('', `…and ${commands.length - MAX_COMMANDS} more commands.`);
     lines.push('');
   } else lines.push('No commands were run.', '');
+  // The agent's claims the evidence does not back. The exact summaries the
+  // exports and the dashboard use, so the comment cannot disagree with them.
+  if (claims.length) {
+    lines.push(`**Claims that didn't check out:** ${claims.length}`, '');
+    for (const c of claims.slice(0, MAX_CLAIMS)) lines.push(`- ${cell(oneLine(redact(c.summary), COMMAND_CHARS))}`);
+    if (claims.length > MAX_CLAIMS) lines.push(`- …and ${claims.length - MAX_CLAIMS} more`);
+    lines.push('');
+  }
   if (files.length) {
     lines.push(`<details><summary>Files changed (${files.length})</summary>`, '');
     for (const f of files.slice(0, MAX_FILES)) {

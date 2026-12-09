@@ -46,7 +46,7 @@ export function executionFields(real) {
     window_end_ms: real?.window_end_ms ?? null,
   };
 }
-export function splitExchange(row, replayReason = () => undefined) {
+export function splitExchange(row, replayReason = () => undefined, redactPreview = (value) => value) {
   const request = row.request?.payload || {}; const response = row.response?.payload || {};
   // Preserve the date and UTC offset so each viewer can render their local time.
   const started = new Date(row.timestamp).toISOString(); const completed = new Date(row.completed_at || row.timestamp).toISOString();
@@ -59,9 +59,16 @@ export function splitExchange(row, replayReason = () => undefined) {
   let decision = null; try { decision = outcome(response); } catch { /* incomplete capture */ }
   const steps = [event('model', 'Context assembled', `${request.model || 'unknown model'} · ${input.length} input items · ${toolCount} available tools`, started, { exchange_id: row.span_id, model: request.model, stream: request.stream, input_items: input.length, tool_count: toolCount, reasoning: request.reasoning ?? null, replay_reason: reason, decision })];
   for (const item of input) {
-    if (!TOOL_RESULT_KINDS.includes(item?.type)) continue;
-    const name = item.name || item.tool_name || item.call_id || 'tool';
-    steps.push(event(toolKind(name), `Tool result: ${name}`, toolResultStatus(item), started, item));
+    const blocks = TOOL_RESULT_KINDS.includes(item?.type)
+      ? [item]
+      : (item?.role === 'user' && Array.isArray(item.content))
+        ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type))
+        : [];
+    for (const resultItem of blocks) {
+      const name = resultItem.name || resultItem.tool_name || resultItem.call_id || resultItem.tool_use_id || 'tool';
+      const normalized = resultItem.call_id || !resultItem.tool_use_id ? resultItem : { ...resultItem, call_id: resultItem.tool_use_id };
+      steps.push(event(toolKind(name), `Tool result: ${name}`, toolResultStatus(resultItem), started, normalized));
+    }
   }
   for (const [outputIndex, item] of output.entries()) {
     if (item?.type === 'reasoning') {
@@ -72,12 +79,12 @@ export function splitExchange(row, replayReason = () => undefined) {
     const name = item?.name || item?.function?.name;
     if (name && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
       const data = item.arguments || item.input || item.function?.arguments || '';
-      steps.push({ ...event(toolKind(name), `Tool call: ${name}`, shortened(data), completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
+      steps.push({ ...event(toolKind(name), `Tool call: ${name}`, shortened(redactPreview(data)), completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
       continue;
     }
-    if (/message|text/i.test(item?.type || '')) steps.push({ ...event('model', 'Model answer', shortened(extractText(item), 180) || 'Message completed', completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
+    if (/message|text/i.test(item?.type || '')) steps.push({ ...event('model', 'Model answer', shortened(redactPreview(extractText(item)), 180) || 'Message completed', completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
   }
-  steps.push(event('model', `Exchange complete · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
+  steps.push(event('model', `${row.cancelled ? 'Exchange cancelled' : 'Exchange complete'} · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: row.cancelled ? 'cancelled' : response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
   return steps;
 }
 export async function readTraces(db, {
@@ -87,6 +94,7 @@ export async function readTraces(db, {
   replayReason = () => undefined,
   turnId = null,
   includeActivity = false,
+  redactPreview,
   filePolicy = undefined,
   workspaceRoot = undefined,
   homeDir = undefined,
@@ -108,15 +116,16 @@ export async function readTraces(db, {
   const origins = [];
   const originByCall = new Map();
   for (const row of exchangeRows) {
-    const output = row.response?.payload?.output;
-    if (!Array.isArray(output)) continue;
+    const payload = row.response?.payload;
+    const output = Array.isArray(payload?.output) ? payload.output : Array.isArray(payload?.content) ? payload.content : [];
     for (const [outputIndex, item] of output.entries()) {
-      if (item?.call_id && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
-        const scopedKey = `${row.session_id || ''}:${item.call_id}`;
+      const callId = item?.call_id || item?.id;
+      if (callId && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
+        const scopedKey = `${row.session_id || ''}:${callId}`;
         {
           const args = item.arguments ?? item.input ?? item.function?.arguments ?? '';
           const info = {
-            call_id: item.call_id,
+            call_id: callId,
             trace_id: row.trace_id,
             session_id: row.session_id,
             exchange_id: row.span_id,
@@ -155,15 +164,21 @@ export async function readTraces(db, {
     }
     if (row.redactions?.count) trace.redactions = (trace.redactions ?? 0) + row.redactions.count;
     const metrics = row.metrics || requestMetrics(row);
+    const elapsedMs = row.completed_at ? Date.parse(row.completed_at) - Date.parse(row.timestamp) : NaN;
+    const inputTokens = metrics.input_tokens ?? metrics.input ?? null;
+    const outputTokens = metrics.output_tokens ?? metrics.output ?? null;
+    const durationMs = metrics.durationMs ?? (Number.isFinite(elapsedMs) && elapsedMs >= 0 ? elapsedMs : null);
     trace.requests.push({ id: row.span_id, model: row.request?.payload?.model || 'unknown', startedAt: row.timestamp, completedAt: row.completed_at || null,
-      ...metrics, input_tokens: metrics.input_tokens ?? metrics.input ?? null, output_tokens: metrics.output_tokens ?? metrics.output ?? null });
+      ...metrics, input: metrics.input ?? inputTokens, output: metrics.output ?? outputTokens, durationMs,
+      input_tokens: inputTokens, output_tokens: outputTokens });
     // Rows are oldest-first, so the last request that produced text is the
     // turn's final answer, and the last completion is when the turn ended.
     trace.endedAt = row.completed_at || row.timestamp;
     try { const text = outcome(row.response?.payload || {}).text; if (text) trace.answer = text; } catch { /* incomplete capture */ }
-    trace.events.push(...splitExchange(row, replayReason).map((step) => {
+    trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
-      const raw = JSON.parse(step.raw); const origin = originByCall.get(`${row.session_id || ''}:${raw.call_id}`);
+      const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id;
+      const origin = callId ? originByCall.get(`${row.session_id || ''}:${callId}`) : null;
       // The tool result carries only a call_id and output, never the tool's
       // name — fall back to the exchange that originally proposed the call,
       // where the real name is known, instead of showing the raw id.
@@ -181,7 +196,8 @@ export async function readTraces(db, {
       // would otherwise appear again in every later request's input — once is
       // enough; the repeats carry no new information.
       const raw = JSON.parse(step.raw);
-      if (!raw.call_id || !shownResults.has(raw.call_id)) { if (raw.call_id) shownResults.add(raw.call_id); return true; }
+      const callId = raw.call_id || raw.tool_use_id;
+      if (!callId || !shownResults.has(callId)) { if (callId) shownResults.add(callId); return true; }
       return false;
     }));
     for (const item of evidence ? evidenceFor(row.request?.payload, row.span_id) : []) {

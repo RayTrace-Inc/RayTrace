@@ -8,6 +8,16 @@ import { LoadingState } from './loading-state';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Search as SearchIcon, X } from 'lucide-react';
 import { api } from './api';
+import {
+  applySubmittedQuery,
+  clearCustomRange,
+  createSearchState,
+  RANGES,
+  type RangeId,
+  selectTimeRange,
+  syncExternalQuery,
+  zoomToBucket,
+} from './search-state';
 
 type Hit = {
   id: string; kind: string; ts: string; ts_ms: number;
@@ -33,14 +43,6 @@ type SearchResult = {
   rows?: Record<string, string | number | null>[]; agg?: string; by?: string | null; series?: string[];
   seriesKeys?: string[];
 };
-
-const RANGES = [
-  { id: '24h', label: 'Last 24h', ms: 86_400_000 },
-  { id: '7d', label: 'Last 7d', ms: 7 * 86_400_000 },
-  { id: '30d', label: 'Last 30d', ms: 30 * 86_400_000 },
-  { id: 'all', label: 'All time', ms: null },
-] as const;
-type RangeId = typeof RANGES[number]['id'] | 'custom';
 
 const QUICK = [
   'outcome:failed',
@@ -109,16 +111,20 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   onOpenTrace: (traceId: string) => void;
   onOpenSandbox?: (traceId: string, callId: string) => void;
 }) {
-  const [input, setInput] = useState(initialQuery);
-  const [query, setQuery] = useState(initialQuery);
-  const [range, setRange] = useState<RangeId>('7d');
-  const [custom, setCustom] = useState<{ from: number; to: number } | null>(null);
-  const [offset, setOffset] = useState(0);
+  const [searchState, setSearchState] = useState(() => createSearchState(initialQuery));
+  const { input, query, range, custom, offset } = searchState;
+  const lastExternalQuery = useRef(initialQuery);
   const [result, setResult] = useState<SearchResult | null>(null);
   const [signatures, setSignatures] = useState<Signature[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const run = useRef(0);
+
+  useEffect(() => {
+    if (initialQuery === lastExternalQuery.current) return;
+    lastExternalQuery.current = initialQuery;
+    setSearchState((prev) => (prev.query === initialQuery ? prev : syncExternalQuery(prev, initialQuery)));
+  }, [initialQuery]);
 
   const bounds = useCallback(() => {
     if (range === 'custom' && custom) return custom;
@@ -155,7 +161,9 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   useEffect(() => { const timer = setInterval(() => void load(true), 15_000); return () => clearInterval(timer); }, [load]);
 
   function submit(next: string) {
-    setInput(next); setQuery(next); setOffset(0); onQuery(next);
+    lastExternalQuery.current = next;
+    setSearchState((prev) => applySubmittedQuery(prev, next));
+    onQuery(next);
   }
 
   const summary = result?.summary;
@@ -167,11 +175,11 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
 
     <form className="rt-search-bar" onSubmit={(event) => { event.preventDefault(); submit(input); }}>
       <SearchIcon size={16} />
-      <input value={input} onChange={(event) => setInput(event.target.value)}
+      <input value={input} onChange={(event) => setSearchState((prev) => ({ ...prev, input: event.target.value }))}
         placeholder='outcome:failed tool:Bash "permission denied"  ·  try  failed | stats count by tool'
         aria-label="Search agent activity" spellCheck={false} />
       {input && <button type="button" className="rt-search-clear" onClick={() => submit('')} aria-label="Clear search"><X size={14} /></button>}
-      <select value={range} onChange={(event) => { setRange(event.target.value as RangeId); setCustom(null); setOffset(0); }} aria-label="Time range">
+      <select value={range} onChange={(event) => setSearchState((prev) => selectTimeRange(prev, event.target.value as RangeId))} aria-label="Time range">
         {range === 'custom' && <option value="custom">Selected window</option>}
         {RANGES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select>
@@ -180,7 +188,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
 
     <div className="rt-search-quick">
       {QUICK.map((item) => <button key={item} type="button" className="rt-chip" onClick={() => submit(item)}><code>{item}</code></button>)}
-      {range === 'custom' && custom && <button type="button" className="rt-chip" onClick={() => { setRange('7d'); setCustom(null); }}>
+      {range === 'custom' && custom && <button type="button" className="rt-chip" onClick={() => setSearchState((prev) => clearCustomRange(prev))}>
         {when(new Date(custom.from).toISOString())} – {when(new Date(custom.to).toISOString())} <X size={12} /></button>}
     </div>
 
@@ -201,7 +209,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       {histogram.length > 0 && <div className="rt-search-chart">
         <StackedBars rows={histogram} height={110}
           series={[{ key: 'other', color: '#c2caba', label: 'ok / unknown' }, { key: 'failed', color: '#b03a48', label: 'failed' }]}
-          onBucket={(t) => { setCustom({ from: t, to: t + bucketMs - 1 }); setRange('custom'); setOffset(0); }} />
+          onBucket={(t) => setSearchState((prev) => zoomToBucket(prev, t, bucketMs))} />
         <small>Grey ok/unknown, red failed. Click a bar to zoom to that window.</small>
       </div>}
 
@@ -255,8 +263,8 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
             </li>)}
           </ol>
           <div className="rt-search-pages">
-            <button type="button" className="rt-button" disabled={offset === 0} onClick={() => setOffset(Math.max(offset - 50, 0))}>Newer</button>
-            <button type="button" className="rt-button" disabled={offset + 50 >= (result.total ?? 0)} onClick={() => setOffset(offset + 50)}>Older</button>
+            <button type="button" className="rt-button" disabled={offset === 0} onClick={() => setSearchState((prev) => ({ ...prev, offset: Math.max(prev.offset - 50, 0) }))}>Newer</button>
+            <button type="button" className="rt-button" disabled={offset + 50 >= (result.total ?? 0)} onClick={() => setSearchState((prev) => ({ ...prev, offset: prev.offset + 50 }))}>Older</button>
           </div>
         </div>
       </div>

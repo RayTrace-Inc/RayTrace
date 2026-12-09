@@ -54,8 +54,9 @@ export const DEFAULT_RULES = [
   { type: 'anthropic_key', pattern: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
   // Real keys always mix in digits; requiring one keeps kebab-case slugs
-  // that happen to start with `sk-` readable.
-  { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}/g },
+  // that happen to start with `sk-` readable. The digit check runs via `test`
+  // rather than a `(?=[A-Za-z_-]*\d)` lookahead so repeated `sk-` runs stay O(N).
+  { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)[A-Za-z0-9_-]{20,}/g, test: (match) => /\d/.test(match) },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{24,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
@@ -78,11 +79,133 @@ export const DEFAULT_RULES = [
 // Words that mark the value after them as a secret, and the assignment shape
 // around them: `NAME=value`, `name: value`, `"name": "value"`, including
 // JSON-escaped quotes when values live inside serialized payloads.
-const SECRET_WORDS = '(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pwd|credentials?|auth[_-]?key)';
-const ASSIGNMENT = new RegExp(
-  `((?:[A-Za-z0-9]+[_.-])*${SECRET_WORDS}(?:[_.-][A-Za-z0-9]+)*(?:\\\\*["'])?\\s*(?::|=|:=|=>)\\s*(?:\\\\*["'])?)(?!\\[REDACTED)([^\\s"'\`,;)}\\]\\\\]{8,})`,
-  'gi',
-);
+// Scanned linearly around assignment operators (`:`, `=`, `:=`, `=>`) rather
+// than via an unanchored backtracking regex so huge alphanumeric/base64 runs
+// and repeated `secret_` identifiers stay strictly O(N).
+const SINGLE_SECRET_END = /(?:api|access|secret|private|auth)key$|clientsecret$|secret$|token$|passwd$|password$|pwd$|credentials?$/i;
+const COMPOUND_KEY_PREFIX = /(?:api|access|secret|private|auth)$/i;
+
+const isAlnum = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isSep = (c) => c === 95 || c === 46 || c === 45; // _ . -
+const isQuote = (c) => c === 34 || c === 39; // " '
+const isSpace = (c, text, idx) => c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11
+  || (c > 127 && /\s/.test(text[idx]));
+const isValueStop = (c, text, idx) => isSpace(c, text, idx)
+  || c === 34 || c === 39 || c === 96 || c === 44 || c === 59 || c === 41 || c === 125 || c === 93 || c === 92;
+
+/** Checks whether the identifier immediately before an operator contains a
+ * secret-word segment (`api_key`, `token`, `password`, etc.) in O(|ident|).
+ * Returns the matched prefix start index, or -1 if none. */
+function secretPrefixStart(text, identEnd, floor) {
+  if (identEnd <= floor || !isAlnum(text.charCodeAt(identEnd - 1))) return -1;
+  // Walk backward over alternating `[A-Za-z0-9]+` segments separated by single `[_.-]`.
+  const segs = [];
+  let end = identEnd;
+  let pos = identEnd;
+  while (pos > floor) {
+    while (pos > floor && isAlnum(text.charCodeAt(pos - 1))) pos -= 1;
+    segs.push([pos, end]);
+    if (pos - 2 >= floor && isSep(text.charCodeAt(pos - 1)) && isAlnum(text.charCodeAt(pos - 2))) {
+      pos -= 1;
+      end = pos;
+    } else {
+      break;
+    }
+  }
+  const tailStart = segs[segs.length - 1][0];
+  let midMatchStart = -1;
+  for (let i = segs.length - 1; i >= 0; i -= 1) {
+    const [s, e] = segs[i];
+    const seg = text.slice(s, e);
+    const single = SINGLE_SECRET_END.exec(seg);
+    if (single) {
+      if (single.index === 0) return tailStart;
+      if (midMatchStart === -1) midMatchStart = s + single.index;
+    }
+    if (i > 0) {
+      const sepCode = text.charCodeAt(e);
+      if (sepCode === 95 || sepCode === 45) { // _ or - (not .)
+        const [ns, ne] = segs[i - 1];
+        if (ne - ns === 3 && text.slice(ns, ne).toLowerCase() === 'key') {
+          const compound = COMPOUND_KEY_PREFIX.exec(seg);
+          if (compound) {
+            if (compound.index === 0) return tailStart;
+            if (midMatchStart === -1) midMatchStart = s + compound.index;
+          }
+        }
+      }
+    }
+  }
+  return midMatchStart;
+}
+
+/** Linear O(N) assignment-secret redactor. Every character is visited at most
+ * once backward (bounded by `scanFloor`) and at most once forward. */
+function redactAssignments(text, bump) {
+  const n = text.length;
+  let out = '';
+  let outCursor = 0;
+  let scanFloor = 0;
+
+  for (let pos = 0; pos < n;) {
+    const ch = text.charCodeAt(pos);
+    if (ch !== 58 && ch !== 61) { pos += 1; continue; } // : or =
+    const opStart = pos;
+    const next = pos + 1 < n ? text.charCodeAt(pos + 1) : -1;
+    const opEnd = (ch === 58 && next === 61) || (ch === 61 && next === 62) ? pos + 2 : pos + 1;
+
+    // Scan backward from operator: \s* then optional \\*["'] then identifier.
+    let i = opStart - 1;
+    while (i >= scanFloor && isSpace(text.charCodeAt(i), text, i)) i -= 1;
+    if (i >= scanFloor && isQuote(text.charCodeAt(i))) {
+      i -= 1;
+      while (i >= scanFloor && text.charCodeAt(i) === 92) i -= 1;
+    }
+    const identEnd = i + 1;
+    const prefixStart = secretPrefixStart(text, identEnd, scanFloor);
+    if (prefixStart === -1) {
+      scanFloor = opEnd;
+      pos = opEnd;
+      continue;
+    }
+
+    // Scan forward from operator: \s* then optional \\*["'] then value.
+    let j = opEnd;
+    while (j < n && isSpace(text.charCodeAt(j), text, j)) j += 1;
+    const qStart = j;
+    while (j < n && text.charCodeAt(j) === 92) j += 1;
+    if (j < n && isQuote(text.charCodeAt(j))) j += 1;
+    else j = qStart;
+
+    const valStart = j;
+    if (valStart + 9 <= n && text.slice(valStart, valStart + 9).toLowerCase() === '[redacted') {
+      scanFloor = opEnd;
+      pos = opEnd;
+      continue;
+    }
+    let valEnd = valStart;
+    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (valEnd - valStart < 8) {
+      scanFloor = opEnd;
+      pos = opEnd;
+      continue;
+    }
+
+    const value = text.slice(valStart, valEnd);
+    const passwordish = /pass|pwd/i.test(text.slice(prefixStart, identEnd));
+    const secret = passwordish
+      ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
+      : looksLikeSecretValue(value);
+    if (secret) {
+      bump('secret');
+      out += text.slice(outCursor, valStart) + marker('secret');
+      outCursor = valEnd;
+    }
+    scanFloor = valEnd;
+    pos = valEnd;
+  }
+  return outCursor > 0 ? out + text.slice(outCursor) : text;
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
@@ -180,7 +303,10 @@ export function compileExtraPatterns(patterns = []) {
  *   - assignments (default true): the high-entropy key/token/secret rule.
  */
 export function createRedactor({ enabled = true, envValues = [], extraPatterns = [], assignments = true } = {}) {
-  const rules = [...DEFAULT_RULES, ...compileExtraPatterns(extraPatterns)];
+  const rules = [...DEFAULT_RULES, ...compileExtraPatterns(extraPatterns)].map((rule) => {
+    const flags = rule.group && !rule.pattern.hasIndices ? `${rule.pattern.flags}d` : rule.pattern.flags;
+    return { ...rule, pattern: new RegExp(rule.pattern.source, flags) };
+  });
   const exactValues = [...new Set(envValues.map(String).filter((value) => value.length >= 6))]
     // Longest first, so a value that contains another is masked whole.
     .sort((a, b) => b.length - a.length);
@@ -193,24 +319,23 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     if (!enabled || typeof input !== 'string' || !input) return { text: input, count: 0, counts };
     const bump = (type) => { counts[type] = (counts[type] ?? 0) + 1; };
     let text = input;
-    const apply = ({ type, pattern, group }) => {
+    const apply = ({ type, pattern, group, test }) => {
       pattern.lastIndex = 0;
       if (!group) {
         text = text.replace(pattern, (match) => {
-          if (MARKER.test(match)) return match;
+          if (MARKER.test(match) || (test && !test(match))) return match;
           bump(type);
           return marker(type);
         });
         return;
       }
-      const re = pattern.hasIndices ? pattern : new RegExp(pattern.source, `${pattern.flags}d`);
       let out = '';
       let cursor = 0;
-      for (let m; (m = re.exec(text)) !== null;) {
-        if (m[0].length === 0) { re.lastIndex += 1; continue; }
+      for (let m; (m = pattern.exec(text)) !== null;) {
+        if (m[0].length === 0) { pattern.lastIndex += 1; continue; }
         const span = m.indices?.[group];
         const secret = m[group];
-        if (!secret || !span || MARKER.test(secret)) continue;
+        if (!secret || !span || MARKER.test(secret) || (test && !test(secret))) continue;
         bump(type);
         out += text.slice(cursor, span[0]) + marker(type);
         cursor = span[1];
@@ -222,22 +347,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       envPattern.lastIndex = 0;
       text = text.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
     }
-    if (assignments) {
-      ASSIGNMENT.lastIndex = 0;
-      text = text.replace(ASSIGNMENT, (match, prefix, value) => {
-        const word = prefix.toLowerCase();
-        const passwordish = /pass|pwd/.test(word);
-        // Passwords are chosen by people, not generated: shorter and lower
-        // entropy than keys, but still worth masking when they are not a
-        // placeholder.
-        const secret = passwordish
-          ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
-          : looksLikeSecretValue(value);
-        if (!secret) return match;
-        bump('secret');
-        return `${prefix}${marker('secret')}`;
-      });
-    }
+    if (assignments) text = redactAssignments(text, bump);
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
   }
