@@ -40,6 +40,9 @@ const TOOLS = {
   update_plan: 'plan', view_image: 'read', write_stdin: 'run', web_search: 'web',
   read_file: 'read', list_dir: 'search', list_files: 'search', grep_files: 'search', search_files: 'search',
   write_file: 'write', edit_file: 'edit',
+  // OpenCode's own tool names, which proxy/opencode-adapter.mjs keeps as sent.
+  read: 'read', write: 'write', edit: 'edit', patch: 'edit',
+  grep: 'search', glob: 'search', list: 'search', webfetch: 'web', websearch: 'web', task: 'delegate',
 };
 /** Tools whose argument is a shell command line. */
 const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;

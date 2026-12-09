@@ -21,6 +21,12 @@ import { Readable } from 'node:stream';
 const MAX_BODY = 4_500_000;
 const GEMINI_ROUTE = /^\/raytace\/gemini\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
 const GEMINI_PATH = /^\/v1(?:beta)?\/models\/[^/]+:(?:stream)?(?:generateContent|countTokens)$|^\/v1beta\/models(?:\/[^/]+)?$/;
+// OpenCode's relay: its config points this path at the proxy, and the token it
+// sends (RAYTACE_OPENCODE_KEY) is the sandbox's, so one sandbox's traffic is
+// never recorded as another's. Only the two API surfaces it talks are relayed.
+const OPENCODE_ROUTE = /^\/raytace\/opencode(\/.*)$/;
+const OPENCODE_PATH = /^\/v1\/(?:models|responses|chat\/completions|messages)$/;
+const OPENCODE_TOKEN = /^Bearer ([A-Za-z0-9_-]{40,100})$/;
 
 export function startSandboxBridge({
   dataDir,
@@ -60,6 +66,30 @@ export function startSandboxBridge({
       const hasBody = !['GET', 'HEAD'].includes(req.method || '');
       try {
         const up = await fetch(`${base.replace(/\/$/, '')}${gem[2]}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
+        const down = Object.fromEntries(up.headers);
+        delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
+        res.writeHead(up.status, down);
+        if (up.body) for await (const chunk of up.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
+        return res.end();
+      } catch (error) { return json(502, { error: error.message }); }
+    }
+    const oc = OPENCODE_ROUTE.exec(pathname);
+    if (oc) {
+      const entry = await sandboxEntryFor(OPENCODE_TOKEN.exec(req.headers.authorization || '')?.[1]);
+      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      // The provider's baseURL ends at /v1; its requests append their own path.
+      const target = oc[1] === '/v1' ? '/v1/models' : oc[1];
+      if (!OPENCODE_PATH.test(target)) return json(403, { error: 'Unsupported OpenCode bridge path.' });
+      const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
+      if (!base) return json(503, { error: 'Proxy URL unavailable.' });
+      // The sandbox's token was the key this request used; it names the sandbox
+      // already, so the proxy is sent no credential it would have to store.
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive', 'authorization', 'x-api-key'].includes(k.toLowerCase()) && !k.toLowerCase().startsWith('x-raytace-')));
+      headers['x-raytace-session-id'] = entry.id;
+      headers['x-raytace-session-started-at'] = entry.sandbox?.created || new Date().toISOString();
+      const hasBody = !['GET', 'HEAD'].includes(req.method || '');
+      try {
+        const up = await fetch(`${base.replace(/\/$/, '')}${target}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
         const down = Object.fromEntries(up.headers);
         delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
         res.writeHead(up.status, down);

@@ -28,6 +28,7 @@ import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
 import { createRedactor } from './redact.mjs';
 import { normalizeGeminiExchange } from './gemini-adapter.mjs';
+import { normalizeOpenCodeExchange } from './opencode-adapter.mjs';
 import { sanitizeRoute } from './providers.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
@@ -355,7 +356,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
   function recordExchange(input) {
     if (!input?.span_id) return;
-    const { row, redactions } = redactExchange(normalizeGeminiExchange(input));
+    const { row, redactions } = redactExchange(normalizeGeminiExchange(normalizeOpenCodeExchange(input)));
     const request = row.request?.payload ?? null;
     const response = row.response?.payload ?? null;
     const inputKey = Array.isArray(request?.input) ? 'input' : Array.isArray(request?.messages) ? 'messages' : null;

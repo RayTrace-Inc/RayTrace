@@ -175,8 +175,26 @@ def stage_archive(sid):
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
-          'gemini': ('Gemini CLI', 'gemini --yolo')}
+          'gemini': ('Gemini CLI', 'gemini --yolo'),
+          'opencode': ('OpenCode', 'opencode')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+# OpenCode's system config (/etc/opencode, which a project file cannot widen):
+# its two wire formats both reach the bridge, whose relay holds the token and
+# names the sandbox, and its tool approvals are allowed because the sandbox is
+# what contains the agent -- the file policy still refuses restricted paths.
+def opencode_config(bridge_url):
+    return json.dumps({'$schema': 'https://opencode.ai/config.json', 'providers': {
+        # OpenAI's wire format, which the proxy normalizes chat completions for;
+        # RAYTACE_OPENCODE_KEY carries the sandbox's token to the bridge relay.
+        'raytace': {'name': 'RayTrace', 'package': '@ai-sdk/openai-compatible', 'env': ['RAYTACE_OPENCODE_KEY'],
+                    'settings': {'baseURL': bridge_url + '/raytace/opencode/v1'},
+                    'models': {'raytace': {'name': 'RayTrace'}}},
+        # Anthropic's wire format, for a model chosen as raytace-anthropic/<model>.
+        'raytace-anthropic': {'name': 'RayTrace (Anthropic API)', 'package': '@ai-sdk/anthropic',
+                              'env': ['RAYTACE_OPENCODE_KEY'],
+                              'settings': {'baseURL': bridge_url + '/raytace/opencode/v1'}},
+    }, 'model': 'raytace/raytace', 'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}]},
+        indent=2).encode()
 
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
@@ -203,7 +221,8 @@ def install_claude_hooks(container, hook):
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
         'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
-                          ('/etc/codex/managed_config.toml', CODEX_MANAGED)):
+                          ('/etc/codex/managed_config.toml', CODEX_MANAGED),
+                          ('/etc/opencode/opencode.json', opencode_config(bridge()))):
         write_as_root(container, path, content)
 
 def write_as_root(container, path, content):
@@ -1265,6 +1284,7 @@ def shell(sid, agent=None, env_file=None):
     shell's exit code. Exiting never stops or removes the sandbox."""
     line = f'export GEMINI_CLI_TRUST_WORKSPACE=true; if [ -f /home/node/.raytace/sandbox-token ]; then export GOOGLE_GEMINI_BASE_URL="{bridge()}/raytace/gemini/$(cat /home/node/.raytace/sandbox-token)"; fi; '
     line += 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
+    line += f'if [ -f /home/node/.raytace/sandbox-token ]; then export RAYTACE_OPENCODE_KEY="$(cat /home/node/.raytace/sandbox-token)"; fi; '
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '
