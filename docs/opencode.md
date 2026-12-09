@@ -9,16 +9,16 @@ raytrace sandbox create --local --agent opencode
 raytrace connect --opencode
 ```
 
-`AGENTS.opencode` (`src/agents.mjs`) starts `opencode` inside the sandbox container, where `@opencode/cli` is installed alongside Claude Code, Codex, and Gemini CLI (`worker/sandbox/agents.json` & `worker/sandbox/Dockerfile`, pinned by `OPENCODE_VERSION`).
+`AGENTS.opencode` (`src/agents.mjs`) starts `opencode` inside the sandbox container, where `@opencode/cli` is installed alongside Claude Code, Codex, and Gemini CLI (`worker/sandbox/agents.json` & `worker/sandbox/Dockerfile`, pinned by `OPENCODE_VERSION`). Note: we pin `@opencode/cli` rather than the older `opencode-ai` package name found in some docs — on npm, `@opencode/cli` is published by OpenCode's maintainer and points at the project's current repository.
 
 ## Model Calls
 
 `mechanics.py` writes OpenCode's system config (`/etc/opencode/opencode.json`, root-owned, which a project file cannot widen) with two providers that both point at this machine's sandbox bridge:
 
-- `raytace` (`@ai-sdk/openai-compatible`) — OpenAI Chat Completions, the format `proxy/chat-completions.mjs` normalizes;
-- `raytace-anthropic` (`@ai-sdk/anthropic`) — the Messages format, which the proxy routes to Anthropic.
+- `raytace` (`@ai-sdk/openai-compatible`, using `OPENAI_API_KEY`) — OpenAI Chat Completions, the format `proxy/chat-completions.mjs` normalizes;
+- `raytace-anthropic` (`@ai-sdk/anthropic`, using `ANTHROPIC_API_KEY`) — the Messages format, which the proxy routes to Anthropic.
 
-`shell()` exports `RAYTACE_OPENCODE_KEY` (the sandbox's token, `/home/node/.raytace/sandbox-token`) as the key both providers send, and both providers' `settings.baseURL` ends in `/raytace/opencode/v1`, the path `proxy/sandbox-bridge.mjs` relays. That relay accepts `/v1/{responses,chat/completions,messages}`, resolves the sandbox from the token, drops the credential before the proxy sees it, and stamps the session headers, so a sandbox's traffic is never filed under another's.
+Following the Gemini bridge design, the sandbox token (`/home/node/.raytace/sandbox-token`) travels in the URL path (`/raytace/opencode/<token>/v1`, set in `/etc/opencode/opencode.json` by `set_token()` and exported as `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL` in `shell()` for `--opencode`), while the user signs in to their model provider inside the sandbox and OpenCode sends their provider key untouched. `proxy/sandbox-bridge.mjs` accepts `/raytace/opencode/<token>/v1/{models,responses,chat/completions,messages}`, resolves the sandbox from the URL token, strips client `x-raytace-*` headers, stamps the session headers, and forwards the provider credential to the host proxy.
 
 ## Trace & Tool-Call Recording
 

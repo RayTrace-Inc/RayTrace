@@ -27,7 +27,9 @@ test('opencode is a sandbox agent and the image pins the version it installs', (
   const mechanics = readFileSync(new URL('../worker/sandbox/core/mechanics.py', import.meta.url), 'utf8');
   assert.match(mechanics, /'opencode': \('OpenCode', 'opencode'\)/);
   assert.match(mechanics, /\/etc\/opencode\/opencode\.json/);
-  assert.match(mechanics, /RAYTACE_OPENCODE_KEY/);
+  assert.match(mechanics, /\/raytace\/opencode\/\{token\}\/v1/);
+  assert.match(mechanics, /OPENAI_API_KEY/);
+  assert.match(mechanics, /ANTHROPIC_API_KEY/);
 });
 
 test('both of OpenCode\'s wire formats become function calls RayTrace can attribute', () => {
@@ -96,12 +98,12 @@ test('the bridge relays OpenCode to the proxy and its calls reach the trace stor
   bridge = startSandboxBridge({ dataDir: dir, port: 0, ingest: async () => ({ status: 202, body: {} }), proxyUrl: () => `http://127.0.0.1:${mockProxy.address().port}` });
   await new Promise((r) => bridge.once('listening', r));
 
-  const ask = (path, payload, authorization = `Bearer ${tok}`) => fetch(`http://127.0.0.1:${bridge.address().port}/raytace/opencode${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization, 'x-raytace-session-id': 'spoofed' }, body: JSON.stringify(payload),
+  const ask = (path, payload, token = tok) => fetch(`http://127.0.0.1:${bridge.address().port}/raytace/opencode/${token}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer sk-provider-test', 'x-raytace-session-id': 'spoofed' }, body: JSON.stringify(payload),
   });
-  // The relay only forwards the two API surfaces, from the sandbox's own token.
+  // The relay only forwards the four API paths, from the sandbox's own URL token.
   assert.equal((await ask('/v1/models/anything', {})).status, 403);
-  assert.equal((await ask('/v1/messages', { model: 'fixture', messages: [{ role: 'user', content: 'hi' }] }, 'Bearer tok_' + 'x'.repeat(44))).status, 403);
+  assert.equal((await ask('/v1/messages', { model: 'fixture', messages: [{ role: 'user', content: 'hi' }] }, 'tok_' + 'x'.repeat(44))).status, 403);
   assert.equal((await ask('/v1/messages', { model: 'fixture-model', messages: [{ role: 'user', content: 'run tests' }] })).status, 200);
   // OpenCode's model catalog is fetched from the provider's baseURL itself.
   assert.equal((await ask('/v1', {})).status, 200);
@@ -129,9 +131,13 @@ test('the bridge relays OpenCode to the proxy and its calls reach the trace stor
   assert.equal(stored.includes(tok), false);
 });
 
-test('the real proxy records an OpenCode chat call and its tool result', { timeout: 20000 }, async (t) => {
+test('the real bridge -> real proxy -> mock upstream forwards the provider key and records the OpenCode trace', { timeout: 20000 }, async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'rt-oc-proxy-'));
+  const sid = 'rtp-' + 'b'.repeat(32), sbToken = 'tok_' + 'b'.repeat(44), providerKey = 'sk-opencode-provider-test';
+  writeFileSync(join(directory, 'sandboxes.json'), JSON.stringify({ [sid]: { token: sbToken, created: '2026-12-09T00:00:00.000Z' } }));
+  const seenAuth = [];
   const upstream = createServer(async (req, res) => {
+    seenAuth.push(req.headers.authorization || '');
     await Array.fromAsync(req);
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ index: 0, message: {
       role: 'assistant', content: 'Running.', tool_calls: [{ id: 'call_oc', type: 'function', function: { name: 'bash', arguments: '{"command":"npm test"}' } }] } }] }));
@@ -142,21 +148,28 @@ test('the real proxy records an OpenCode chat call and its tool result', { timeo
       RAYTACE_OPENAI_UPSTREAM: `http://127.0.0.1:${upstream.address().port}` }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
-  t.after(async () => { upstream.closeAllConnections(); upstream.close(); if (child.exitCode === null) child.kill(); await exited; rmSync(directory, { recursive: true, force: true }); });
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (data) => { const match = String(data).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) resolve(match[0]); });
     child.on('exit', (code) => reject(new Error(`Proxy exited: ${code}`)));
   });
-  const token = readToken(directory), post = (messages) => fetch(`${url}/v1/chat/completions`, { method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ model: 'fixture-model', messages }) });
+  const bridge = startSandboxBridge({ dataDir: directory, port: 0, ingest: async () => ({ status: 202, body: {} }), proxyUrl: url });
+  await once(bridge, 'listening');
+  t.after(async () => {
+    bridge.closeAllConnections(); bridge.close(); upstream.closeAllConnections(); upstream.close();
+    if (child.exitCode === null) child.kill(); await exited; rmSync(directory, { recursive: true, force: true });
+  });
+  const token = readToken(directory), post = (messages) => fetch(`http://127.0.0.1:${bridge.address().port}/raytace/opencode/${sbToken}/v1/chat/completions`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${providerKey}` }, body: JSON.stringify({ model: 'fixture-model', messages }),
+  });
   assert.equal((await post([{ role: 'user', content: 'run the tests' }])).status, 200);
   await post([{ role: 'user', content: 'run the tests' }, { role: 'assistant', content: null, tool_calls: [{ id: 'call_oc', type: 'function', function: { name: 'bash', arguments: '{"command":"npm test"}' } }] },
     { role: 'tool', tool_call_id: 'call_oc', content: '10 tests passed' }]);
+  assert.deepEqual(seenAuth, [`Bearer ${providerKey}`, `Bearer ${providerKey}`]);
+  assert.equal(seenAuth.some((h) => h.includes(sbToken)), false);
   const { traces } = await (await fetch(`${url}/raytace/traces?scope=history`, { headers: { authorization: `Bearer ${token}` } })).json();
   const trace = traces[0];
+  assert.equal(trace.sandboxId, sid);
   assert.equal(trace.model, 'fixture-model');
-  // The proxy's own normalization of chat completions is what files the call;
-  // the adapter leaves an already-normalized response as the proxy stored it.
   assert.equal(trace.status, 'active');
   assert.ok(trace.events.some((event) => event.title === 'Tool call: bash'));
   assert.equal(trace.callVerifications[0].name, 'bash');
