@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { sandboxFactPage } from '../proxy/gvisor-forwarder.mjs';
 
 test('parseEgressPolicy defaults to audit, warns on enforce, and rejects invalid rules', () => {
   const def = parseEgressPolicy('rules:\n  - action: allow\n    domain: "*.github.com"\n    ports: [80, 443]\n  - action: deny\n    cidr: 169.254.169.254/32\n    reason: block metadata\n');
@@ -63,9 +64,9 @@ test('the local store judges the connections its sandbox reported, and stays emp
   // Real local SQLite store (no wrapper/stub), empty of activity: no facts
   // arrived, so nothing is blamed on the call -- [] and not a guess.
   store = openEvidenceStore(join(dir, 'evidence.db'));
-  const ts = Date.now();
+  const ts = Date.now(), sid = 'rtp-' + 'a1b2c3d4'.repeat(4);
   store.recordExchange({
-    event_type: 'model.exchange', span_id: 'ex_egress_1', trace_id: 'turn_egress_1', session_id: 'sess_egress',
+    event_type: 'model.exchange', span_id: 'ex_egress_1', trace_id: 'turn_egress_1', session_id: sid,
     session_started_at: new Date(ts - 1000).toISOString(), provider: 'anthropic', route: '/v1/messages', method: 'POST',
     timestamp: new Date(ts).toISOString(), completed_at: new Date(ts + 500).toISOString(),
     metrics: { cost: null, input_tokens: 10, output_tokens: 20 },
@@ -75,24 +76,27 @@ test('the local store judges the connections its sandbox reported, and stays emp
   const [localTrace] = await readTraces(store, { projectRoot: dir, includeHistory: true, includeActivity: true });
   assert.deepEqual(localTrace.callVerifications[0].egress_violations, []);
   assert.equal(localTrace.callVerifications[0].network.length, 0);
+  // Non-sandbox sessions return empty immediately without scanning runtime_events.
+  assert.equal(store.activityFactsForCalls(['c_net'], { sessionId: 'host_session' }).size, 0);
 
-  // Now the sandbox reports what it connected to: the same real store keeps it
-  // and the trace judges it, with evidence rather than a stub.
-  const at = String(ts * 1e6), facts = [
-    { id: 1, fact_id: 'n1', kind: 'network', host: 'blocked.invalid', port: 443, call_id: 'c_net', last_ns: at },
-    // No lookup named this one: judged by its address, which falls to `default`.
-    { id: 2, fact_id: 'n2', kind: 'network', host: null, ip: '93.184.216.34', port: 8443, call_id: 'c_net', last_ns: at },
-    // A lookup for the allowed name is not egress, and its connection is allowed.
+  // Now the sandbox reports what it connected to (via sandboxFactPage, and with
+  // a growing fact row): the same real store keeps only the newest per fact_id.
+  const at = String(ts * 1e6), page = sandboxFactPage({ facts: [
+    { id: 1, fact_id: 'n1', kind: 'network', name: 'blocked.invalid', port: 443, call_id: 'c_net', outcomes: { refused_by_policy: 1 }, last_ns: at },
+    { id: 2, fact_id: 'n2', kind: 'network', ip: '93.184.216.34', port: 8443, call_id: 'c_net', last_ns: at },
     { id: 3, fact_id: 'n3', kind: 'dns', name: 'api.anthropic.com', addresses: ['1.2.3.4'], call_id: 'c_net', last_ns: at },
-    { id: 4, fact_id: 'n4', kind: 'network', host: 'api.anthropic.com', ip: '1.2.3.4', port: 443, call_id: 'c_net', last_ns: at },
-  ];
-  assert.equal(store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: 'sess_egress', facts }), 4);
+    { id: 4, fact_id: 'n4', kind: 'network', name: 'api.anthropic.com', ip: '1.2.3.4', port: 443, call_id: 'c_net', last_ns: at },
+    { id: 5, fact_id: 'n1', kind: 'network', name: 'blocked.invalid', port: 443, call_id: 'c_net', outcomes: { refused_by_policy: 3 }, last_ns: at },
+  ] });
+  assert.equal(store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: sid, facts: page.facts }), 5);
   // A page re-read after a restart carries facts already kept: no second row.
-  assert.equal(store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: 'sess_egress', facts: facts.slice(0, 1) }), 0);
+  assert.equal(store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: sid, facts: page.facts.slice(0, 1) }), 0);
   const [traced] = await readTraces(store, { projectRoot: dir, includeHistory: true, includeActivity: true });
   const call = traced.callVerifications[0];
-  assert.deepEqual(call.network, ['blocked.invalid:443', '93.184.216.34:8443', 'api.anthropic.com:443']);
-  assert.deepEqual(call.egress_violations.map((v) => v.destination), ['blocked.invalid:443', '93.184.216.34:8443']);
+  assert.deepEqual(call.network.slice().sort(), ['93.184.216.34:8443', 'api.anthropic.com:443', 'blocked.invalid:443']);
+  assert.equal(call.activity.some((a) => a.kind === 'dns' && a.subject === 'api.anthropic.com'), true);
+  assert.equal(call.activity.find((a) => a.kind === 'network' && a.subject === 'blocked.invalid:443').outcomes.refused_by_policy, 3);
+  assert.deepEqual(call.egress_violations.map((v) => v.destination).sort(), ['93.184.216.34:8443', 'blocked.invalid:443']);
   assert.equal(call.egress_violations.every((v) => v.action === 'audit' && !v.enforced), true);
   assert.deepEqual([traced.egress_policy.violations, traced.egress_policy.enforced], [2, false]);
   // Supplied by a resolver (as the proxy does for a sandbox), the same facts are

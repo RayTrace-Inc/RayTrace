@@ -1211,38 +1211,37 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
      * the sandbox's activity and is not blamed on a call. */
     activityFactsForCalls(callIds, scope = {}) {
       const wanted = [...new Set((callIds ?? []).filter((id) => typeof id === 'string' && id))];
-      if (!wanted.length) return new Map();
-      // Scoped like every other per-session read: a call id reused by another
-      // session must not borrow this one's connections.
+      // Scoped like every other per-session read: a trace without a sandbox
+      // session has no recorded VM facts, so skip scanning runtime_events.
       const sandbox = /^rt[pf]-[a-f0-9]{32}$/.test(scope?.sessionId ?? '') ? scope.sessionId : null;
+      if (!wanted.length || !sandbox) return new Map();
       const rows = q(`SELECT payload_json FROM runtime_events
-        WHERE event_kind = 'activity_fact' AND json_extract(payload_json, '$.call_id') IN (${marks(wanted)})
-        ${sandbox ? 'AND sandbox_id IN (SELECT id FROM runtime_sandboxes WHERE project_id = ?)' : ''}
-        ORDER BY received_at_ms`).all(...wanted, ...(sandbox ? [sandbox] : []));
+        WHERE stream_id IN (SELECT 'facts:' || id FROM runtime_sandboxes WHERE project_id = ?)
+          AND json_extract(payload_json, '$.call_id') IN (${marks(wanted)})
+        ORDER BY stream_sequence DESC`).all(sandbox, ...wanted);
       const found = new Map();
-      const newest = new Map(); // fact_id -> the row that says the most about it
+      const seen = new Set(); // callId\0fact_id -> newest row first (stream_sequence DESC)
       for (const row of rows) {
         const payload = fromJson(row.payload_json) ?? {};
         const fact = payload.fact ?? {};
         const callId = payload.call_id;
         if (!callId || !['network', 'dns'].includes(fact.kind)) continue;
-        // Append-only: a fact that grew is a second row for its fact_id, and
-        // the one written last is the whole of it.
-        const seen = newest.get(fact.fact_id);
-        if (seen && seen.callId === callId && Number(seen.rowId) >= Number(fact.id)) continue;
-        newest.set(fact.fact_id, { callId, rowId: fact.id });
+        const key = `${callId}\0${fact.fact_id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
         // `host:port` when the resolver named the address, the bare address when
         // it could not: the policy decides names, and an unnamed address must
         // fall through to `default`, never be guessed at.
+        const dnsName = fact.host ?? fact.name ?? null;
         const subject = fact.kind === 'dns'
-          ? (fact.name ?? null)
+          ? dnsName
           : (fact.host ? (fact.port != null ? `${fact.host}:${fact.port}` : fact.host)
             : fact.ip ? (fact.port != null ? `${fact.ip}:${fact.port}` : fact.ip) : null);
         if (!subject) continue;
         if (!found.has(callId)) found.set(callId, []);
         found.get(callId).push({ kind: fact.kind, subject: String(subject),
-          destination: fact.kind === 'dns' ? String(fact.name ?? '') : null,
-          ip: fact.ip ?? null, host: fact.host ?? null, port: fact.port ?? null,
+          destination: fact.kind === 'dns' ? String(dnsName ?? '') : null,
+          ip: fact.ip ?? null, host: dnsName, port: fact.port ?? null,
           effect: fact.effect ?? null, outcomes: fact.outcomes ?? null, addresses: fact.addresses ?? null,
           certainty: fact.certainty ?? null, basis: fact.basis ?? null,
           at: Number(fact.last_ns ?? fact.first_ns ?? 0) / 1e6 || null });

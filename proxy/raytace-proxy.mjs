@@ -24,7 +24,7 @@ import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDes
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
-import { startGvisorForwarder } from './gvisor-forwarder.mjs';
+import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
@@ -468,29 +468,6 @@ async function ingestFromSandbox(sandbox, note) {
   if (written.path) ingestClaudeCode(written.path, { final: CLAUDE_CODE_FINAL_EVENTS.has(note.hook_event_name) && note.more !== true,
     session: { id: filedUnder, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
   return written;
-}
-
-/** A page of the engine's own facts, as viewer.py `/facts` serves them, checked
- * field by field: this is a sandbox's page crossing into the store, and only
- * what a fact is about is kept (engine.py names an address `name`, both kinds). */
-export function sandboxFactPage(value) {
-  const text = (item, max) => (typeof item === 'string' && item.length > 0 && item.length <= max ? item : null);
-  const count = (item) => (Number.isInteger(Number(item)) && Number(item) >= 0 ? Number(item) : null);
-  let after = count(value?.next_after);
-  const facts = [];
-  for (const item of (Array.isArray(value?.facts) ? value.facts : []).slice(0, 1000)) {
-    const id = count(item?.id);
-    if (id == null || !text(item.fact_id, 64) || !['network', 'dns'].includes(item.kind)) continue;
-    after = Math.max(after ?? 0, id);
-    facts.push({ id, fact_id: item.fact_id, kind: item.kind, call_id: text(item.call_id, 128),
-      ip: text(item.ip, 45), host: text(item.name, 253), port: count(item.port),
-      addresses: (Array.isArray(item.addresses) ? item.addresses : []).slice(0, 32).map((ip) => text(ip, 45)).filter(Boolean),
-      outcomes: item.outcomes && typeof item.outcomes === 'object'   // counts only, never text
-        ? Object.fromEntries(Object.entries(item.outcomes).slice(0, 8).map(([key, n]) => [text(key, 32), count(n)])
-          .filter(([key, n]) => key && n != null)) : null,
-      first_ns: text(item.first_ns, 32), last_ns: text(item.last_ns, 32) });
-  }
-  return { facts, after };
 }
 
 const server = createServer(async (req, res) => {
