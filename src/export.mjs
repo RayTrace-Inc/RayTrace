@@ -4,6 +4,7 @@ import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { formatTraceHtml } from './export-html.mjs';
+import { netFileChanges } from './report.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { createRedactor, redactionSettings } from '../proxy/redact.mjs';
@@ -221,18 +222,19 @@ export function formatTraceMarkdown(trace) {
 
   // The evidence the HTML export lists in its Files changed and Network
   // destinations sections: a Markdown export must not lose it.
-  const changedFiles = new Map();
+  const calls = trace.callVerifications ?? [];
+  const changedFiles = netFileChanges(calls, { includeUnsnapshotted: false });
   const tooBig = new Set();
-  for (const call of trace.callVerifications ?? []) {
-    for (const change of call.snapshot?.changes ?? []) changedFiles.set(change.path, change);
+  for (const call of calls) {
     for (const path of call.snapshot?.too_big ?? []) tooBig.add(path);
   }
   if (changedFiles.size || tooBig.size) {
     lines.push('## Files changed');
     lines.push('');
-    for (const file of changedFiles.values()) {
+    for (const [path, file] of changedFiles) {
       const delta = [file.added != null ? `+${file.added}` : '', file.removed != null ? `−${file.removed}` : ''].filter(Boolean).join(' ');
-      lines.push(`- ${inlineCode(file.path)} — ${CHANGE_WORDS[file.status] ?? 'changed'}${delta ? ` · ${delta}` : ''}`);
+      const detail = delta || (file.steps > 1 ? `changed in ${file.steps} steps` : '');
+      lines.push(`- ${inlineCode(path)} — ${CHANGE_WORDS[file.status] ?? 'changed'}${detail ? ` · ${detail}` : ''}`);
     }
     if (tooBig.size) lines.push(`- Too big to diff: ${[...tooBig].map(inlineCode).join(', ')}`);
     lines.push('');

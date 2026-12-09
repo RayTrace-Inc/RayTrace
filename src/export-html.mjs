@@ -12,6 +12,7 @@
  */
 
 import { claimWarnings } from './claim-warnings.mjs';
+import { netFileChanges } from './report.mjs';
 import { safeSlice } from './text-safe.mjs';
 
 const VERSION = '1.0.0';
@@ -142,16 +143,16 @@ function commandsSection(calls) {
 const CHANGE_WORDS = { A: 'added', D: 'deleted', M: 'modified', T: 'type changed', U: 'unmerged', X: 'unknown', '?': 'changed' };
 
 function filesSection(calls) {
-  const files = new Map();
+  const files = netFileChanges(calls, { includeUnsnapshotted: false });
   const tooBig = new Set();
   for (const c of calls) {
-    for (const change of c.snapshot?.changes ?? []) files.set(change.path, change);
     for (const path of c.snapshot?.too_big ?? []) tooBig.add(path);
   }
   if (!files.size && !tooBig.size) return '<p class="muted">No file changes were recorded.</p>';
-  const rows = [...files.values()].map((f) => {
+  const rows = [...files.entries()].map(([path, f]) => {
     const lines = [f.added != null ? `<span class="add">+${escapeHtml(String(f.added))}</span>` : '', f.removed != null ? `<span class="del">−${escapeHtml(String(f.removed))}</span>` : ''].filter(Boolean).join(' ');
-    return `<tr><td><code>${escapeHtml(f.path)}</code></td><td>${escapeHtml(CHANGE_WORDS[f.status] ?? 'changed')}</td><td>${lines || '<span class="muted">—</span>'}</td></tr>`;
+    const col = lines || (f.steps > 1 ? `<span class="muted">changed in ${escapeHtml(String(f.steps))} steps</span>` : '<span class="muted">—</span>');
+    return `<tr><td><code>${escapeHtml(path)}</code></td><td>${escapeHtml(CHANGE_WORDS[f.status] ?? 'changed')}</td><td>${col}</td></tr>`;
   });
   const big = tooBig.size ? `<p class="muted">Too big to diff: ${[...tooBig].map((p) => `<code>${escapeHtml(p)}</code>`).join(', ')}</p>` : '';
   return `${rows.length ? `<table><thead><tr><th>File</th><th>Change</th><th>Lines</th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${big}`;

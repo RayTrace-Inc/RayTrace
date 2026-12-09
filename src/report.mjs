@@ -98,7 +98,7 @@ function outcome(call) {
  * existing file's steps would count an edit and its undo twice, and a gap in
  * the snapshot chain (one snapshot's parent is not the previous one) means
  * changes in between were not seen. A snapshot listed twice counts once. */
-function netFileChanges(calls) {
+export function netFileChanges(calls, { includeUnsnapshotted = true } = {}) {
   const seen = new Map();
   const unsnapshotted = new Set();
   const applied = new Set();
@@ -125,7 +125,7 @@ function netFileChanges(calls) {
       found.last = change;
       seen.set(change.path, found);
     }
-    if (c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !seen.has(c.proposed)) unsnapshotted.add(c.proposed);
+    if (includeUnsnapshotted && c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !seen.has(c.proposed)) unsnapshotted.add(c.proposed);
   }
   const files = new Map();
   for (const [path, f] of seen) {
@@ -137,7 +137,7 @@ function netFileChanges(calls) {
     else if (chained && f.known && f.status === 'D' && f.removed >= f.added) { added = 0; removed = f.removed - f.added; }
     files.set(path, { status: f.status, added, removed, steps: f.steps });
   }
-  for (const path of unsnapshotted) if (!files.has(path)) files.set(path, { status: null });
+  if (includeUnsnapshotted) for (const path of unsnapshotted) if (!files.has(path)) files.set(path, { status: null });
   return files;
 }
 
