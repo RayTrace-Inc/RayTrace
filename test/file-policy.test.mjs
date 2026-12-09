@@ -639,10 +639,10 @@ test('sandbox and fork trace paths are not resolved through host symlinks; host 
     mkdirSync(join(dir, 'real'));
     symlinkSync(join(dir, 'real'), join(dir, 'link'));
     const guestPath = join(dir, 'link', 'secret');
-    const parsed = policy(`rules:\n  - pattern: "${join(dir, 'link')}/**"\n    action: deny\n`);
+    const parsed = policy(`rules:\n  - pattern: '${join(dir, 'link')}/**'\n    action: deny\n`);
     const violations = async (sessionId) => (await readTraces(guestPathDb(guestPath, sessionId), {
       includeHistory: true, filePolicy: parsed, workspaceRoot: '/workspace', homeDir: '/home/node',
-    }))[0].callVerifications[0].file_violations.filter((v) => v.canonical_path.endsWith('/secret'));
+    }))[0].callVerifications[0].file_violations.filter((v) => v.canonical_path.replaceAll('\\', '/').endsWith('/secret'));
     for (const sessionId of [SESSION, `rtf-${'b'.repeat(32)}`]) {
       const [violation] = await violations(sessionId);
       assert.equal(violation.canonical_path, guestPath, sessionId);

@@ -415,7 +415,7 @@ export function loadFilePolicy({ policyPath = null, projectRoot = process.cwd(),
 // Canonical paths and globs
 // ---------------------------------------------------------------------------
 
-const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
+export const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
 
 function expandHomeTokens(value, homeDir) {
   const home = homeDir || process.env.HOME || homedir();
@@ -475,7 +475,7 @@ function resolveDangling(pathValue) {
 }
 
 /** Whether `target` is `root` or below it, by path segment (lexically). */
-function insideLexical(root, target) {
+export function insideLexical(root, target) {
   if (!root || !target) return false;
   const base = toPosix(root).replace(/\/+$/, '');
   const value = toPosix(target);
@@ -512,6 +512,9 @@ export function canonicalizePath(candidatePath, {
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
   const virtual = (virtualRoots ?? []).some((root) => {
     if (!root) return false;
+    // '/' means every path is virtual; host-resolving it would tie it to the
+    // cwd drive on win32 and miss paths on other drives.
+    if (root === '/') return true;
     const canonicalRoot = isAbsoluteLike(root) ? resolve(root) : resolve(base, root);
     return insideLexical(canonicalRoot, absolute);
   });
