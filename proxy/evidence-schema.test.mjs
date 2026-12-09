@@ -66,9 +66,9 @@ function result(db, id, callId, extra = {}) {
     effect_status: 'confirmed', reason: 'Test fixture, not automatic classification', classified_at_ms: 101, ...extra });
 }
 
-test('36 tables, catalog seeds and repeat initialization preserve evidence', () => isolated((db, path) => {
+test('37 tables, catalog seeds and repeat initialization preserve evidence', () => isolated((db, path) => {
   fixtures(db); call(db, 'delete');
-  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 36); // 20 evidence + 8 auxiliary + search_events + FTS5 (virtual + 4 shadows)
+  assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 37); // 21 evidence (human_labels since v9) + 8 auxiliary + search_events + FTS5 (virtual + 4 shadows)
   for (const [table, count] of [['classification_impact_levels', 4], ['classification_categories', 34], ['classification_syscall_rules', 353], ['file_labels', 6], ['classification_results', 0]]) {
     assert.equal(db.prepare(`SELECT count(*) n FROM ${table}`).get().n, count);
   }

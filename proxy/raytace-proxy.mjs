@@ -467,6 +467,9 @@ const server = createServer(async (req, res) => {
     catch { res.writeHead(404); return res.end('Dashboard not built.'); }
   }
   const localApi = req.url?.startsWith('/raytace/');
+  // A human label on one trace: read here, written below (POST/DELETE).
+  const labelRoute = req.url?.match(/^\/raytace\/traces\/([A-Za-z0-9_-]{1,80})\/label$/);
+
   const corsHeaders = { ...(req.headers.origin && trustedOrigin(req.headers.origin) ? { 'access-control-allow-origin': req.headers.origin } : {}), vary: 'Origin', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS', 'access-control-allow-headers': 'authorization,content-type,x-raytace-experiment,if-none-match', 'access-control-allow-private-network': 'true' };
   const json = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', ...corsHeaders, 'cache-control': 'no-store' }); res.end(JSON.stringify(redact(omitToolChunkIds(value)))); };
   if (req.method === 'OPTIONS') { res.writeHead(204, corsHeaders); return res.end(); }
@@ -771,11 +774,28 @@ const server = createServer(async (req, res) => {
     ingestClaudeCode(path, { final: CLAUDE_CODE_FINAL_EVENTS.has(note.hook_event_name) && note.more !== true });
     return;
   }
-  if (localApi && (req.method !== 'POST' || !['/raytace/experiments', '/raytace/step-runs','/raytace/explanations', '/raytace/attribution', '/raytace/summaries', '/raytace/prompt-context/summary', '/raytace/forks', '/raytace/recap', '/raytace/star-prompt', '/raytace/signup-prompt'].includes(req.url))) return json(404, { error: 'Unknown local endpoint.' });
-  if (localApi && (req.headers['x-raytace-experiment'] !== '1' || !req.headers['content-type']?.includes('application/json'))) return json(403, { error: 'Use the experiment control in the dashboard.' });
+  // A label is read by the labeling view and written by it, so it passes the
+  // same dashboard control header as the other mutations (a DELETE carries no
+  // body, and the read is a plain GET).
+  const labelRead = Boolean(labelRoute) && req.method === 'GET';
+  const labelWrite = Boolean(labelRoute) && (req.method === 'POST' || req.method === 'DELETE');
+  if (localApi && !labelRead && !labelWrite && (req.method !== 'POST' || !['/raytace/experiments', '/raytace/step-runs','/raytace/explanations', '/raytace/attribution', '/raytace/summaries', '/raytace/prompt-context/summary', '/raytace/forks', '/raytace/recap', '/raytace/star-prompt', '/raytace/signup-prompt'].includes(req.url))) return json(404, { error: 'Unknown local endpoint.' });
+  if (localApi && !labelRead && (req.headers['x-raytace-experiment'] !== '1'
+    || (req.method === 'POST' && !req.headers['content-type']?.includes('application/json')))) return json(403, { error: 'Use the experiment control in the dashboard.' });
   const parts = []; let bytes = 0;
   for await (const part of req) { bytes += part.length; if (bytes > (localApi ? 600_000 : 20_000_000)) return json(413, { error: 'Request too large.' }); parts.push(part); }
   const requestBody = Buffer.concat(parts);
+  if (labelWrite) {
+    try {
+      if (req.method === 'DELETE') { db.clearHumanLabel(labelRoute[1]); return json(200, { trace_id: labelRoute[1], human_label: null }); }
+      const body = JSON.parse(requestBody?.toString('utf8') || '{}');
+      // `correct` is a judgement, so an explicit false must survive; only an
+      // absent (or null) field means "not judged yet".
+      const correct = body?.correct === true ? true : body?.correct === false ? false : null;
+      const label = db.recordHumanLabel(labelRoute[1], { correct, firstBadStep: body?.first_bad_step ?? null, reason: body?.reason ?? null });
+      return json(200, { trace_id: labelRoute[1], human_label: label });
+    } catch (error) { return json(400, { error: error.message }); }
+  }
   if (req.method === 'POST' && req.url === '/raytace/star-prompt') {
     try {
       const body = JSON.parse(requestBody);
@@ -817,6 +837,14 @@ const server = createServer(async (req, res) => {
       }
       return json(400, { error: 'Unknown signup prompt action.' });
     } catch (error) { return json(400, { error: error.message }); }
+  }
+  // A person's own judgement of a trace: did the agent get this right, and if
+  // not, which tool call was the first bad step. It is stored beside the
+  // evidence (human_labels) and lands in the dataset export as `human_labels`.
+  // The labeling view reads it here and writes it below (POST/DELETE).
+  if (req.method === 'GET' && labelRoute) {
+    try { return json(200, { trace_id: labelRoute[1], human_label: db.humanLabelForTrace(labelRoute[1]) }); }
+    catch (error) { return json(500, { error: error.message }); }
   }
   if (req.method === 'POST' && req.url === '/raytace/forks') {
     try { return json(202, await playground.create(JSON.parse(requestBody))); }

@@ -1130,6 +1130,47 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         .map((r) => ({ ...r, allowed: Boolean(r.allowed), timestamp: new Date(r.created_at_ms).toISOString() }));
     },
 
+
+    /** Records what a person decided about one trace (the export's
+     * `human_labels`). One row per trace: labelling it again replaces the
+     * previous answer. A `first_bad_step` that is not a call of this trace is
+     * refused rather than stored, so the export cannot point at a call that
+     * does not exist. */
+    recordHumanLabel(traceId, { correct = null, firstBadStep = null, reason = null, at = null } = {}) {
+      if (typeof traceId !== 'string' || !traceId) throw new Error('A human label needs a trace id.');
+      const badStep = firstBadStep ? String(firstBadStep) : null;
+      if (badStep && !q('SELECT 1 FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id WHERE e.turn_id = ? AND c.external_call_id = ? LIMIT 1').get(traceId, badStep)) {
+        throw new Error(`Call ${badStep} is not part of trace ${traceId}.`);
+      }
+      const ms = at ? Date.parse(at) : Date.now();
+      const atMs = Number.isFinite(ms) ? ms : Date.now();
+      q(`INSERT INTO human_labels (trace_id, correct, first_bad_step, reason, updated_at_ms) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(trace_id) DO UPDATE SET correct = excluded.correct, first_bad_step = excluded.first_bad_step,
+          reason = excluded.reason, updated_at_ms = excluded.updated_at_ms`)
+        .run(traceId, correct === null || correct === undefined ? null : (correct ? 1 : 0), badStep, reason ? String(reason) : null, atMs);
+      return this.humanLabelForTrace(traceId);
+    },
+
+    /** The label a person left on a trace, or null. */
+    humanLabelForTrace(traceId) {
+      if (!traceId) return null;
+      const row = q('SELECT trace_id, correct, first_bad_step, reason, updated_at_ms FROM human_labels WHERE trace_id = ?').get(traceId);
+      return row ? { traceId: row.trace_id, correct: row.correct === null ? null : Boolean(row.correct),
+        firstBadStep: row.first_bad_step ?? null, reason: row.reason ?? null, updatedAt: new Date(row.updated_at_ms).toISOString() } : null;
+    },
+
+    /** Removes a person's judgement of a trace. Safe when there is none. */
+    clearHumanLabel(traceId) {
+      if (!traceId) return 0;
+      return Number(q('DELETE FROM human_labels WHERE trace_id = ?').run(traceId)?.changes ?? 0);
+    },
+
+    /** Every labelled trace, newest first — what an export joins against. */
+    humanLabels() {
+      return q('SELECT trace_id, correct, first_bad_step, reason, updated_at_ms FROM human_labels ORDER BY updated_at_ms DESC')
+        .all().map((row) => ({ traceId: row.trace_id, correct: row.correct === null ? null : Boolean(row.correct),
+          firstBadStep: row.first_bad_step ?? null, reason: row.reason ?? null, updatedAt: new Date(row.updated_at_ms).toISOString() }));
+    },
     close() { db.close(); },
   };
 

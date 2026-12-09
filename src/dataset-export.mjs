@@ -76,10 +76,15 @@ function observedFiles(v) {
   return { written: [...new Set(written)], deleted: [...new Set(deleted)] };
 }
 
-/** Converts a single trace into dataset records (one per tool call). */
-export function buildDatasetRecords(trace) {
+/** Converts a single trace into dataset records (one per tool call).
+ * `humanLabel` is the person's own judgement of that trace (evidence-store
+ * `human_labels`), copied onto every record of it so a consumer never has to
+ * join back; without one the fields stay null, as the schema promises. */
+export function buildDatasetRecords(trace, humanLabel = null) {
   const { byCallId, intentByExchange } = extractToolArgsAndIntent(trace);
   const { perCall, traceLevel } = splitClaimFlags(trace);
+  const human = humanLabel ? { correct: humanLabel.correct ?? null, first_bad_step: humanLabel.firstBadStep ?? null,
+    reason: humanLabel.reason ?? null } : { correct: null, first_bad_step: null, reason: null };
   return (trace.callVerifications ?? []).map((v) => {
     const { executed, succeeded } = executionOutcome(v);
     const callFlags = perCall.get(v.call_id) ?? [], claimedWithoutHappening = callFlags.length > 0;
@@ -104,21 +109,25 @@ export function buildDatasetRecords(trace) {
       },
       labels: { executed, succeeded, risk_level: riskLevel, claimed_without_happening: claimedWithoutHappening, claim_flags: callFlags },
       trace_claims: { claimed_without_happening: traceLevel.length > 0, flags: traceLevel },
-      human_labels: { correct: null, first_bad_step: null, reason: null },
+      human_labels: { ...human },
     };
   });
 }
 
 export async function exportDatasetCommand({ traceId = null, since = null, provider = null, output = null } = {}, deps = {}) {
   const sinceMs = parseSinceMs(since), providerFilter = provider ? String(provider).trim().toLowerCase() : null, cleanTraceId = traceId ? String(traceId).trim() : null;
-  let traces = deps.traces;
+  let traces = deps.traces, labels = deps.humanLabels ?? null;
   if (!traces) {
     const dbPath = deps.dbPath ?? paths.database;
     if (!existsSync(dbPath)) throw new Error(`No evidence database found at ${dbPath}. Has raytrace been started?`);
     const store = openEvidenceStore(dbPath, { readOnly: true });
-    try { traces = await readTraces(store, { ...(cleanTraceId ? { turnId: cleanTraceId } : { includeHistory: true, limit: 0 }), evidence: true, includeActivity: true }); }
-    finally { store.close(); }
+    try {
+      traces = await readTraces(store, { ...(cleanTraceId ? { turnId: cleanTraceId } : { includeHistory: true, limit: 0 }), evidence: true, includeActivity: true });
+      // The person's own labels live in this store, not in the trace view.
+      labels = labels ?? (store.humanLabels ? store.humanLabels() : []);
+    } finally { store.close(); }
   }
+  const labelByTrace = new Map((labels ?? []).map((label) => [label.traceId, label]));
   const filtered = traces.filter((t) => (!cleanTraceId || t.id === cleanTraceId)
     && (sinceMs === null || (Number.isFinite(Date.parse(t.startedAt ?? '')) && Date.parse(t.startedAt) >= sinceMs))
     && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter));
@@ -126,7 +135,7 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
 
   const redaction = redactionSettings(deps.env ?? process.env);
   for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
-  const lines = filtered.flatMap((t) => buildDatasetRecords(redactValue(t, redaction.options).value)
+  const lines = filtered.flatMap((t) => buildDatasetRecords(redactValue(t, redaction.options).value, labelByTrace.get(t.id) ?? null)
     .map((rec) => JSON.stringify(redactValue(rec, redaction.options).value)));
   const content = lines.length ? `${lines.join('\n')}\n` : '';
   if (output) {

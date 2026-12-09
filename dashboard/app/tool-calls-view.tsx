@@ -20,6 +20,7 @@ import { useFileLevels } from './file-scan';
 import { LevelBadge } from './initial-scan-view';
 import { EMPTY_TREE, SnapshotDiff } from './snapshot-diff';
 import { createCallFocusState, selectCallFocus, syncCallFocusState } from './call-focus';
+import { HumanLabels } from './human-labels';
 
 
 const BACKEND_LABEL: Record<SummaryBackend, string> = { local: 'local', openrouter: 'OpenRouter', rules: 'rules' };
@@ -283,6 +284,10 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
       </div>
     </header>
     <dl className="rt-stats">{stats.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+
+    {/* A judgement is about the whole run, so it sits under the run's stats and
+        not on one row: the step that went bad is picked inside it. */}
+    <HumanLabels trace={trace} />
 
     {graph ? <TraceGraph trace={trace} blocks={blocks} summaries={summaries} onSelectStep={() => setGraph(false)} /> :
       <div className="rt-table-wrap"><table className="rt-table rt-calls">
