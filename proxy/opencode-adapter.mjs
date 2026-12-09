@@ -18,6 +18,16 @@ const isChatExchange = (row) => Boolean(row && (Array.isArray(row.response?.payl
 const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((part) => part?.type === 'text' || typeof part?.text === 'string').map((part) => part.text ?? '').join('') : '');
 
+/** A streamed call's arguments as JSON text. A stream cut short (max_tokens,
+ * an error event) leaves its input JSON unfinished: that text is kept as it
+ * arrived, as Chat Completions arguments are, rather than failing the whole
+ * exchange -- which would drop it at capture and break every read of a store
+ * that already holds one. */
+function toolArguments(call) {
+  if (!call.partial) return JSON.stringify(call.input ?? {});
+  try { return JSON.stringify(JSON.parse(call.partial)); } catch { return call.partial; }
+}
+
 /** A Messages exchange as a Responses one: content blocks become output items,
  * tool_use becomes function_call, and streamed frames are read the same way, so
  * a call made mid-stream is attributed like one in a whole response. */
@@ -50,8 +60,7 @@ function normalizeMessages(row) {
   if (text) output.push({ type: 'message', role: 'assistant', content: text });
   for (const id of callOrder) {
     const call = tools.get(id);
-    const input = call.partial ? JSON.parse(call.partial) : call.input;
-    output.push({ type: 'function_call', call_id: id, name: call.name, arguments: JSON.stringify(input ?? {}), status: 'completed' });
+    output.push({ type: 'function_call', call_id: id, name: call.name, arguments: toolArguments(call), status: 'completed' });
   }
   const metrics = (usage.input_tokens ?? usage.output_tokens) === undefined ? null
     : { input: usage.input_tokens ?? null, output: usage.output_tokens ?? null, cost: null };

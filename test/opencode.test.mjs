@@ -176,3 +176,45 @@ test('the real bridge -> real proxy -> mock upstream forwards the provider key a
   assert.equal(trace.callVerifications[0].category, 'test');
   assert.equal(trace.callVerifications[0].proposed, 'npm test');
 });
+
+// A streamed tool call cut off by max_tokens (or an error event) ends with
+// unfinished input JSON: it must neither drop the exchange nor break reads.
+const cutOffStream = () => [
+  { type: 'message_start', message: { id: 'msg_cut', model: 'claude-sonnet-4-5', usage: { input_tokens: 12 } } },
+  { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Writing the file.' } },
+  { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_cut', name: 'write', input: {} } },
+  { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"filePath": "/workspace/a.txt", "content": "hel' } },
+  { type: 'message_delta', delta: { stop_reason: 'max_tokens' }, usage: { output_tokens: 64 } },
+  { type: 'message_stop' },
+];
+const cutOffRow = (spanId) => ({ event_type: 'model.exchange', span_id: spanId, trace_id: spanId, session_id: 'opencode-cut', session_started_at: '2026-12-09T10:00:00.000Z',
+  provider: 'anthropic', route: '/v1/messages', method: 'POST', timestamp: '2026-12-09T10:00:01.000Z', completed_at: '2026-12-09T10:00:02.000Z',
+  request: { payload: { model: 'claude-sonnet-4-5', system: 'You are OpenCode.', messages: [{ role: 'user', content: 'Write a.txt' }] } },
+  response: { status: 200, payload: { events: cutOffStream() } } });
+
+test('a Messages stream cut off mid tool input keeps the call with its arguments as they arrived', () => {
+  const row = normalizeOpenCodeExchange(cutOffRow('cut-1'));
+  const call = row.response.payload.output.find((item) => item.type === 'function_call');
+  assert.equal(call.call_id, 'toolu_cut');
+  assert.equal(call.name, 'write');
+  assert.equal(call.arguments, '{"filePath": "/workspace/a.txt", "content": "hel');
+  assert.deepEqual(row.response.payload.output[0], { type: 'message', role: 'assistant', content: 'Writing the file.' });
+  // A complete stream is unchanged: its arguments are still normalized JSON.
+  const whole = cutOffRow('cut-2');
+  whole.response.payload.events[4] = { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"filePath": "/workspace/a.txt"}' } };
+  assert.equal(normalizeOpenCodeExchange(whole).response.payload.output[1].arguments, '{"filePath":"/workspace/a.txt"}');
+});
+
+test('a cut-off Messages stream is recorded, and a store holding one still reads', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-opencode-cut-'));
+  const store = openEvidenceStore(join(dir, 'evidence.db'));
+  try {
+    store.recordExchange(cutOffRow('cut-3'));
+    assert.deepEqual(store.db.prepare('SELECT id FROM agent_exchanges').all().map((r) => r.id), ['cut-3']);
+    const traces = await readTraces(store, { includeHistory: true, limit: 0, evidence: true });
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0].title, 'Write a.txt');
+    assert.deepEqual(traces[0].callVerifications.map((call) => call.call_id), ['toolu_cut']);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
