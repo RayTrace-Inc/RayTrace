@@ -6,26 +6,36 @@ The exporter applies configured redaction to the trace, including recorded raw e
 
 ## Example
 
-This abbreviated export was produced by the CLI from a synthetic recorded exchange; `events` and `evidence` are shortened for readability. It demonstrates the output structure, not a real agent session.
+This abbreviated CLI export comes from an actual Claude Code session transcript imported into a local RayTrace evidence store. Identifiers and session text are redacted, and the arrays of timeline events, evidence, claims and verifications are shortened to empty arrays for readability.
 
 ```json
 {
   "version": "1.0.0",
-  "exported_at": "2026-12-09T07:27:15.562Z",
+  "exported_at": "2026-12-09T13:04:29.592Z",
   "trace": {
-    "id": "bf42d4b4-9d79-4d1b-baaf-4497a4d252d7",
-    "provider": "openai",
-    "model": "example-model",
-    "status": "completed",
-    "title": "Summarize the project.",
-    "prompt": "Summarize the project.",
-    "answer": "A sample project.",
-    "started_at": "2026-12-09T09:00:00.000Z",
-    "ended_at": "2026-12-09T09:00:01.000Z",
+    "id": "[redacted]",
+    "provider": "claude-code",
+    "model": "claude-opus-4-8",
+    "status": "active",
+    "title": "[redacted]",
+    "prompt": "[redacted]",
+    "answer": "[redacted]",
+    "started_at": "2026-12-07T10:06:25.296Z",
+    "ended_at": "2026-12-07T10:06:29.377Z",
     "sandbox_id": null,
     "fork_id": null,
-    "requests": [{"id": "example-exchange", "model": "example-model", "started_at": "2026-12-09T09:00:00.000Z", "completed_at": "2026-12-09T09:00:01.000Z", "cost": null, "input_tokens": null, "output_tokens": null}],
-    "events": [{"kind": "model", "title": "Model answer", "detail": "A sample project.", "timestamp": "2026-12-09T09:00:01.000Z", "raw": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "A sample project."}]}}],
+    "requests": [
+      {
+        "id": "[redacted]",
+        "model": "claude-opus-4-8",
+        "started_at": "2026-12-07T10:06:25.296Z",
+        "completed_at": "2026-12-07T10:06:29.377Z",
+        "cost": 0.1515085,
+        "input_tokens": 44736,
+        "output_tokens": 291
+      }
+    ],
+    "events": [],
     "evidence": [],
     "claim_flags": [],
     "file_claims": [],
