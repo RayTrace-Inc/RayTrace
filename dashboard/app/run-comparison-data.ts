@@ -73,7 +73,9 @@ export function contextText(trace: ComparisonTrace, exchange: string) {
 // themselves contain an "Output:" line or a quoted exit code.
 const runnerHeader = /^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Wall time: [^\r\n]+\r?\n)?Process exited with code (-?\d+)(?:\r?\n(?:Original token count: \d+\r?\n)?(?:Final output|Output):\r?\n|$)/;
 function resultText(value:unknown):string {
-  const text=typeof value==='string'?value:stable(value);
+  // Anthropic tool_result text blocks: the text the agent read (trace-utils' blockText).
+  const blocks=Array.isArray(value)&&value.length>0&&value.every(part=>part?.type==='text'&&typeof part.text==='string');
+  const text=typeof value==='string'?value:blocks?value.map(part=>part.text).join('\n'):stable(value);
   return text.replace(runnerHeader,'');
 }
 function reportedExit(raw:Record<string,unknown>):number|null {
