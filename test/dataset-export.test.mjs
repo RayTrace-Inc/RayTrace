@@ -6,55 +6,33 @@ import { join } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { DATASET_SCHEMA_VERSION, buildDatasetRecords, exportDatasetCommand } from '../src/dataset-export.mjs';
 
-test('real SQLite evidence store -> readTraces -> exportDatasetCommand populates processes, file-tool succeeded, and redacts secrets', async (t) => {
+test('real SQLite store -> readTraces -> exportDatasetCommand populates processes, file succeeded, redacts secrets, and sets trace_claims on unrecorded edit answers', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-db-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = join(dir, 'evidence.db');
-  const secret = 'ghp_' + 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8';
-
-  const store = openEvidenceStore(dbPath);
-  const ts = Date.now();
+  const dbPath = join(dir, 'evidence.db'), sid = 'rtp-' + '12345678'.repeat(4), secret = 'ghp_' + 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8';
+  const store = openEvidenceStore(dbPath), ts = Date.now(), prompt = { role: 'user', type: 'message', content: 'run' };
+  const fc1 = { type: 'function_call', call_id: 'c_cmd', name: 'Bash', arguments: JSON.stringify({ command: `echo ${secret}` }) };
+  const fc2 = { type: 'function_call', call_id: 'c_file', name: 'Write', arguments: JSON.stringify({ file_path: 'a.txt' }) };
   store.recordExchange({
-    event_type: 'model.exchange',
-    span_id: 'ex_1',
-    trace_id: 'turn_real_1',
-    session_id: 'sess_1',
-    session_started_at: new Date(ts - 1000).toISOString(),
-    provider: 'anthropic',
-    route: '/v1/messages',
-    method: 'POST',
-    timestamp: new Date(ts).toISOString(),
-    completed_at: new Date(ts + 500).toISOString(),
-    metrics: { cost: null, input_tokens: 10, output_tokens: 20 },
-    request: { headers: {}, bytes: 50, sha256: 'r1', payload: { model: 'claude-sonnet-4', input: [{ role: 'user', type: 'message', content: 'run' }] } },
-    response: {
-      status: 200, headers: {}, bytes: 100, sha256: 's1',
-      payload: {
-        output: [
-          { type: 'function_call', call_id: 'c_cmd', name: 'Bash', arguments: JSON.stringify({ command: `echo ${secret}` }) },
-          { type: 'function_call', call_id: 'c_file', name: 'Write', arguments: JSON.stringify({ file_path: 'a.txt' }) },
-        ],
-      },
-    },
+    event_type: 'model.exchange', span_id: 'ex_1', trace_id: 'turn_real_1', session_id: sid, session_started_at: new Date(ts - 1000).toISOString(),
+    provider: 'anthropic', route: '/v1/messages', method: 'POST', timestamp: new Date(ts).toISOString(), completed_at: new Date(ts + 400).toISOString(),
+    metrics: { cost: null, input_tokens: 10, output_tokens: 20 }, request: { headers: {}, bytes: 50, sha256: 'r1', payload: { model: 'claude-sonnet-4', input: [prompt] } },
+    response: { status: 200, headers: {}, bytes: 100, sha256: 's1', payload: { output: [fc1, fc2] } },
   });
-  const started = store.recordProcessStart({
-    containerId: 'sess_1',
-    projectId: 'sess_1',
-    startedMs: ts,
-    raw: { event_id: 1, kind: 'exec_succeeded', pid: 101, process_start_ns: '1000', timestamp_ns: '1000', argv: ['bash', '-c', 'npm test'] },
-  });
-  store.recordProcessExit({
-    containerId: 'sess_1',
-    projectId: 'sess_1',
-    endedMs: ts + 100,
-    exit_code: 0,
-    raw: { event_id: 2, kind: 'process_exit', pid: 101, process_start_ns: '1000', timestamp_ns: '2000', exit_code: 0 },
-  });
+  const started = store.recordProcessStart({ containerId: sid, projectId: sid, startedMs: ts, raw: { event_id: 1, kind: 'exec_succeeded', pid: 101, process_start_ns: '1000', timestamp_ns: '1000', argv: ['bash', '-c', 'echo ok'] } });
+  store.recordProcessExit({ containerId: sid, projectId: sid, endedMs: ts + 100, exit_code: 0, raw: { event_id: 2, kind: 'process_exit', pid: 101, process_start_ns: '1000', timestamp_ns: '2000', exit_code: 0 } });
+  const sessRow = store.db.prepare('SELECT id FROM agent_sessions WHERE external_session_id = ?').get(sid);
+  store.recordSnapshot({ sessionId: sessRow.id, agentSessionId: sid, snapshot: { taken_on: 'tool', call_id: 'c_file', commit: 'c1', parent: 'c0', changed: true, taken_at: new Date(ts + 300).toISOString(), changes: [{ status: 'M', path: 'a.txt' }] } });
   const calls = store.db.prepare('SELECT id, external_call_id FROM agent_tool_calls WHERE exchange_id = ?').all('ex_1');
-  const cmdCall = calls.find((c) => c.external_call_id === 'c_cmd');
-  const fileCall = calls.find((c) => c.external_call_id === 'c_file');
-  store.attribute({ toolCallId: cmdCall.id, eventId: started.eventId, method: 'marker', confidence: 'exact', score: 1.0, windowStartMs: ts, windowEndMs: ts + 500 });
-  store.attribute({ toolCallId: fileCall.id, eventId: started.eventId, method: 'file_fact', confidence: 'exact', score: 1.0, windowStartMs: ts, windowEndMs: ts + 500 });
+  store.attribute({ toolCallId: calls.find((c) => c.external_call_id === 'c_cmd').id, eventId: started.eventId, method: 'marker', confidence: 'exact', score: 1, windowStartMs: ts, windowEndMs: ts + 400 });
+  store.attribute({ toolCallId: calls.find((c) => c.external_call_id === 'c_file').id, eventId: started.eventId, method: 'file_fact', confidence: 'exact', score: 1, windowStartMs: ts, windowEndMs: ts + 400 });
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex_2', trace_id: 'turn_real_1', session_id: sid, session_started_at: new Date(ts - 1000).toISOString(),
+    provider: 'anthropic', route: '/v1/messages', method: 'POST', timestamp: new Date(ts + 500).toISOString(), completed_at: new Date(ts + 900).toISOString(),
+    metrics: { cost: null, input_tokens: 15, output_tokens: 10 },
+    request: { headers: {}, bytes: 80, sha256: 'r2', payload: { model: 'claude-sonnet-4', input: [prompt, { type: 'function_call_output', call_id: 'c_cmd', output: 'ok' }, { type: 'function_call_output', call_id: 'c_file', output: 'ok' }] } },
+    response: { status: 200, headers: {}, bytes: 60, sha256: 's2', payload: { output: [{ type: 'message', role: 'assistant', content: 'Updated `unrecorded.js`. All unit tests passed.' }] } },
+  });
   store.close();
 
   const outPath = join(dir, 'out.jsonl');
@@ -63,31 +41,39 @@ test('real SQLite evidence store -> readTraces -> exportDatasetCommand populates
   assert.equal(records.length, 2);
   assert.equal(content.includes(secret), false);
   assert.equal(records[0].schema_version, DATASET_SCHEMA_VERSION);
-  assert.equal(records[0].observed.processes[0].command, 'bash -c npm test');
+  assert.equal(records[0].observed.processes[0].command, 'bash -c echo ok');
   assert.equal(records[0].labels.succeeded, true);
   assert.equal(records[1].labels.executed, true);
   assert.equal(records[1].labels.succeeded, true);
+  // Point 2: answer-level claim lands on trace_claims on every record, NOT falsely on ex_1 per-call labels
+  assert.equal(records[0].labels.claimed_without_happening, false);
+  assert.equal(records[1].labels.claimed_without_happening, false);
+  assert.equal(records[0].trace_claims.claimed_without_happening, true);
+  assert.equal(records[0].trace_claims.flags.some((f) => f.includes('unrecorded.js')), true);
 });
 
-test('buildDatasetRecords scopes arguments by (exchange_id, call_id), matches claims, and filters --since/--provider', async () => {
+test('buildDatasetRecords scopes arguments by (exchange_id, call_id), isolates call vs trace claims, and filters --since/--provider', async () => {
   const trace = {
     id: 'turn_1', startedAt: '2026-12-05T10:00:00.000Z', provider: 'anthropic', model: 'claude-sonnet-4',
-    claimFlags: [{ exchange_id: 'ex_1', summary: 'Claimed build succeeded' }],
+    claimFlags: [{ exchange_id: 'ex_1', call_id: 'shared', summary: 'Claimed build succeeded' }],
     events: [
       { exchange_id: 'ex_1', output_index: 0, title: 'Tool call: Bash', raw: JSON.stringify({ call_id: 'shared', arguments: '{"command":"npm test"}' }) },
       { exchange_id: 'ex_2', output_index: 0, title: 'Tool call: Bash', raw: JSON.stringify({ call_id: 'shared', arguments: '{"command":"npm run lint"}' }) },
+      { exchange_id: 'ex_3', title: 'Model answer', raw: '{}', fileClaims: [{ path: 'ghost.ts' }] },
     ],
     callVerifications: [
       { call_id: 'shared', exchange_id: 'ex_1', output_index: 0, name: 'Bash', kind: 'command', status: 'failed', exit_code: 1, argv: ['npm', 'test'], descendants: [{ argv: ['node', '--test'], status: 'failed' }] },
-      { call_id: 'shared', exchange_id: 'ex_2', name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
+      { call_id: 'other', exchange_id: 'ex_2', name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
     ],
   };
   const [first, second] = buildDatasetRecords(trace);
   assert.deepEqual(first.call.arguments, { command: 'npm test' });
   assert.equal(first.observed.processes.length, 2);
   assert.equal(first.labels.claimed_without_happening, true);
+  assert.equal(second.labels.claimed_without_happening, false);
   assert.equal(second.output_index, null);
-  assert.equal(second.labels.succeeded, null);
+  assert.equal(first.trace_claims.claimed_without_happening, true);
+  assert.equal(second.trace_claims.flags.some((f) => f.includes('ghost.ts')), true);
 
   const written = [];
   await exportDatasetCommand({ since: '2026-12-01', provider: 'Anthropic' }, { traces: [trace], env: {}, stdout: { write: (s) => written.push(s) } });
