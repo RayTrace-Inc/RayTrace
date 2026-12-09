@@ -48,7 +48,19 @@ const SECRETS = [
 const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED\])[^\s"'&]{8,}/gi;
 // The same names as a command-line flag with a space: `--token VALUE`. A
 // `$VAR` or `${VAR}` is a reference, not a secret, so it stays readable.
-const FLAG_SECRET = /(--?(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd)\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
+// `-p` and a flag that names the secret itself (`aws_secret_access_key`) count
+// too: `docker login -p <pw>` and `aws configure set aws_secret_access_key <key>`
+// put the value straight on the command line. A flag whose name merely starts
+// with one of these (`--password-stdin`, `--token-limit`) has no value to mask.
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd))\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
+// `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
+// spaced `-p <value>` only counts where it means a password.
+const STANDALONE_P = /(?<=^|[\s(])(-p\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
+const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bmysql(?:dump|admin)?\b|\bmariadb\b|\bsshpass\b/i;
+// `-pSECRET` glued to the flag: mysql, mariadb and sshpass only.
+const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED\]|\s)([^\s"'&]{8,})/gi;
+// `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+["']?)(?!\[REDACTED\]|\$)[^\s"'&]{8,}/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\s@/]+(?=@)/gi;
 
@@ -59,6 +71,13 @@ export function redactSecrets(text) {
   for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(FLAG_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  // Only where `-p` means a password, so `mkdir -p src/components` and
+  // `git add -p src/index.ts` stay readable.
+  if (PASSWORD_FLAG_CONTEXT.test(out)) {
+    out = out.replace(STANDALONE_P, (_, flag) => { count += 1; return `${flag}[REDACTED]`; });
+    out = out.replace(GLUED_PASSWORD, (_, flag) => { count += 1; return `${flag}[REDACTED]`; });
+  }
+  out = out.replace(AWS_CONFIG_SECRET, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   return { text: out, count };
 }

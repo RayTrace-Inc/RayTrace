@@ -81,3 +81,57 @@ test('formatReport redacts secrets before wrapping in <code> tags and ignores sh
   assert.doesNotMatch(withShortValue, /\[REDACTED\]/);
   assert.doesNotMatch(withShortValue, /hidden\./);
 });
+
+// A secret on the command line is not always behind a generic flag: `-p` is
+// docker's password flag, and `aws configure set` names the setting it writes.
+test('a password or key handed to a short or provider flag is masked too', () => {
+  const AWS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd';
+  for (const [command, expected] of [
+    [`docker login -p ${PASSWORD} -u me`, 'docker login -p [REDACTED] -u me'],
+    [`aws configure set aws_secret_access_key ${AWS}`, 'aws configure set aws_secret_access_key [REDACTED]'],
+  ]) {
+    const { text, count } = redactSecrets(command);
+    assert.equal(count, 1, command);
+    assert.equal(text, expected);
+  }
+  // A flag whose name only starts with a secret word has no value to hide, and
+  // an unset `-p` must not eat the next flag.
+  for (const command of ['curl --password-stdin https://x', 'curl -p -x https://x', 'npm run build --token-limit 4096']) {
+    assert.equal(redactSecrets(command).count, 0, command);
+  }
+});
+
+// `-p` is the parents/patch flag in most tools. Only the programs where it is
+// a password flag may lose the value after it (review on #443).
+test('a spaced -p is masked only where it is a password flag', () => {
+  const MYSQL = 'S3cretPass1';
+  for (const [command, expected] of [
+    [`mysql -u root -p ${MYSQL}`, `mysql -u root -p [REDACTED]`],
+    [`mysql -u root -p${MYSQL}`, `mysql -u root -p[REDACTED]`],
+    [`sshpass -p ${MYSQL} ssh host`, `sshpass -p [REDACTED] ssh host`],
+    [`podman login -p ${MYSQL} -u me`, `podman login -p [REDACTED] -u me`],
+  ]) {
+    assert.equal(redactSecrets(command).text, expected, command);
+  }
+  // Same shape, different program: the value is a path or a port, not a secret.
+  for (const command of ['mkdir -p src/components', 'mkdir -p node_modules/foo', 'git add -p src/index.ts', 'pg_dump -p 5432 db']) {
+    assert.equal(redactSecrets(command).text, command, command);
+    assert.equal(redactSecrets(command).count, 0, command);
+  }
+});
+
+// A generic secret word without a dash is part of a sentence, not a flag.
+test('a dashless secret word keeps the word after it readable', () => {
+  for (const command of ['grep -r secret controllers', 'echo token rotation', 'rg password src/config']) {
+    assert.equal(redactSecrets(command).text, command, command);
+    assert.equal(redactSecrets(command).count, 0, command);
+  }
+});
+
+// `aws configure set` names the setting it writes, with no dash to key on.
+test('aws configure set masks a session token as well as a secret access key', () => {
+  const VALUE = 'AbCdEf1234567890XyZw';
+  for (const setting of ['aws_secret_access_key', 'aws_session_token']) {
+    assert.equal(redactSecrets(`aws configure set ${setting} ${VALUE}`).text, `aws configure set ${setting} [REDACTED]`);
+  }
+});
