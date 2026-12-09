@@ -6,13 +6,8 @@ const time = (value, fallback) => {
   const ms = Date.parse(value);
   return String(BigInt(Number.isFinite(ms) && ms >= 0 ? ms : fallback) * 1000000n);
 };
-// intValue is a 64-bit long, so OTLP/JSON carries it as a string; the GenAI
-// conventions type token counts as 32-bit ints, which JSON numbers can hold.
-const LONG_ATTRS = /^(?:process\.pid|process\.exit\.code|raytrace\.file\.additions|raytrace\.file\.deletions)$/;
 const attrs = (values) => Object.entries(values).filter(([, value]) => value != null && (typeof value !== 'number' || Number.isFinite(value))).map(([key, value]) => ({
-  key, value: typeof value === 'boolean' ? { boolValue: value } : typeof value === 'number'
-    ? (Number.isInteger(value) ? (LONG_ATTRS.test(key) ? { intValue: String(value) } : { intValue: value }) : { doubleValue: value })
-    : { stringValue: String(value) },
+  key, value: typeof value === 'boolean' ? { boolValue: value } : typeof value === 'number' ? (Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value }) : { stringValue: String(value) },
 }));
 const parseRaw = (raw) => { try { const value = typeof raw === 'string' ? JSON.parse(raw) : raw; return value && typeof value === 'object' ? value : {}; } catch { return {}; } };
 
@@ -21,12 +16,13 @@ export function formatTraceOtlp(trace) {
   const rootId = id(`root:${trace.id}`, 16);
   const fallback = Number.isFinite(Date.parse(trace.startedAt)) ? Math.max(0, Date.parse(trace.startedAt)) : 0;
   // kind: 1 internal, 2 server, 3 client (opentelemetry/proto/trace/v1).
-  const span = (spanId, parentSpanId, name, start, end, attributes, events = [], { kind = 1, error = false } = {}) => {
+  // status.code: 0 unset, 1 ok, 2 error. Leave unset unless outcome is known.
+  const span = (spanId, parentSpanId, name, start, end, attributes, events = [], { kind = 1, error = false, ok = false } = {}) => {
     const startTimeUnixNano = time(start, fallback);
     const endTime = time(end || start, fallback);
     return { traceId, spanId, ...(parentSpanId ? { parentSpanId } : {}), name, kind,
       startTimeUnixNano, endTimeUnixNano: BigInt(endTime) < BigInt(startTimeUnixNano) ? startTimeUnixNano : endTime,
-      attributes: attrs(attributes), status: { code: error ? 2 : 1 }, ...(events.length ? { events } : {}) };
+      attributes: attrs(attributes), status: { code: error ? 2 : ok ? 1 : 0 }, ...(events.length ? { events } : {}) };
   };
   const spans = [span(rootId, null, 'raytrace session', trace.startedAt, trace.endedAt, {
     'raytrace.trace.id': trace.id, 'raytrace.status': trace.status, 'raytrace.provider': trace.provider, 'raytrace.model': trace.model,
@@ -37,7 +33,8 @@ export function formatTraceOtlp(trace) {
     requestIds.set(request.id, spanId);
     spans.push(span(spanId, rootId, `chat ${request.model || 'unknown'}`, request.startedAt, request.completedAt, {
       'gen_ai.operation.name': 'chat', 'gen_ai.provider.name': trace.provider, 'gen_ai.system': trace.provider,
-      'gen_ai.request.model': request.model, 'gen_ai.response.model': request.model,
+      'gen_ai.request.model': request.model,
+      ...(request.response_model ? { 'gen_ai.response.model': request.response_model } : {}),
       'gen_ai.usage.input_tokens': request.input_tokens, 'gen_ai.usage.output_tokens': request.output_tokens,
       'raytrace.cost.usd': request.cost, 'raytrace.trace.id': trace.id,
     }, [], { kind: 3 }));
@@ -94,11 +91,12 @@ export function formatTraceOtlp(trace) {
           kind: 3, error: fact.effect === 'deny' || fact.effect === 'blocked',
         }));
     }
+    const toolError = verification?.status === 'failed' || verification?.exit_code > 0;
     spans.push(span(toolSpanId, requestIds.get(event.exchange_id) || rootId,
       `execute_tool ${raw.name || event.title.slice(11).trim()}`, verification?.started_at || event.time, verification?.ended_at || verification?.started_at || event.time,
       { 'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': raw.name || event.title.slice(11).trim(), 'gen_ai.tool.call.id': callId,
         'raytrace.verified': verification?.verified, 'raytrace.runtime.status': verification?.status }, evidence,
-      { kind: 3, error: verification?.status === 'failed' || verification?.exit_code > 0 }));
+      { kind: 3, error: toolError, ok: !toolError && verification?.verified === true }));
     spans.push(...children);
   }
   return JSON.stringify({ resourceSpans: [{ resource: { attributes: attrs({ 'service.name': 'raytrace' }) }, scopeSpans: [{ scope: { name: 'raytrace.export' }, spans }] }] }, null, 2);

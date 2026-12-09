@@ -23,17 +23,18 @@ RAYTRACE_OTLP_ENDPOINT=http://localhost:4318 raytrace export <trace-id> --format
 ```
 
 Spans carry the kinds a viewer nests on (`SERVER` for the session, `CLIENT` for
-the model and tool calls it made) and a status, so a failed turn, a call that
-exited non-zero or a call the sandbox never observed shows as an error rather
-than as a healthy span. A connection the sandbox recorded for a call is a
+the model and tool calls it made) and a status (`0` unset by default, `1` OK only
+when a tool call has `verified: true`, and `2` error on a failed turn, a call
+that exited non-zero, or a denied connection), so unverified calls stay unset
+rather than falsely marked OK. A connection the sandbox recorded for a call is a
 `connect host:port` span under that call (`server.address`, `server.port`,
 `network.peer.address`), and is an error when the egress policy refused it.
 Model spans follow the OpenTelemetry GenAI conventions:
 `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`,
-`gen_ai.response.model`, `gen_ai.usage.input_tokens`,
-`gen_ai.usage.output_tokens`, plus `raytrace.cost.usd` and `raytrace.trace.id`.
-Token counts are 32-bit ints, as the conventions type them; only the 64-bit
-longs (process ids, exit codes, line counts) travel as decimal strings.
+`gen_ai.response.model` (only when captured from the response),
+`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, plus
+`raytrace.cost.usd` and `raytrace.trace.id`. All integer attributes use
+decimal strings for `intValue`, per OTLP/JSON (`AnyValue.int_value` is int64).
 
 The POST carries the export as `application/json` and nothing else: no API
 token, no sandbox token, no cookie. `stdout` stays the export itself, so a

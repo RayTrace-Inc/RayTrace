@@ -27,9 +27,8 @@ test('exports linked OTLP spans with semantic attributes and observed process ev
   assert.equal(request.parentSpanId, root.spanId);
   assert.equal(tool.parentSpanId, request.spanId);
   assert.ok(spans.every((s) => s.traceId === root.traceId && /^[a-f0-9]{16}$/.test(s.spanId)));
-  // intValue is a JSON number: the conventions type token counts as 32-bit ints,
-  // and only 64-bit longs travel as strings.
-  assert.deepEqual(request.attributes.find((a) => a.key === 'gen_ai.usage.input_tokens').value, { intValue: 12 });
+  // OTLP/JSON encodes all AnyValue.int_value integers (int64) as decimal strings.
+  assert.deepEqual(request.attributes.find((a) => a.key === 'gen_ai.usage.input_tokens').value, { intValue: '12' });
   assert.equal(request.startTimeUnixNano, '1767225600000000000');
   assert.deepEqual(tool.events.map((e) => e.name), ['runtime.process', 'runtime.file.observed', 'runtime.file.change', 'runtime.network']);
   assert.deepEqual(tool.events[2].attributes.find((a) => a.key === 'file.path').value, { stringValue: 'src/a.js' });
@@ -115,32 +114,34 @@ test('OTLP export recognizes tool_call_id on tool call events', () => {
   assert.equal(toolSpan.events?.[0]?.name, 'runtime.process');
 });
 
-test('marks span kinds and reports a failed turn, failed call and errored session', () => {
+test('marks span kinds and leaves status unset unless verified or errored', () => {
   const spans = JSON.parse(formatTraceOtlp({ ...sample, status: 'failed',
     callVerifications: [{ ...sample.callVerifications[0], status: 'failed', exit_code: 2 }] })).resourceSpans[0].scopeSpans[0].spans;
   const [root, request, tool] = spans;
   // 2 = SERVER for the session, 3 = CLIENT for the calls it made, so viewers nest them.
   assert.deepEqual([root.kind, request.kind, tool.kind], [2, 3, 3]);
-  // A model call that completed is not an error even when the turn failed; the
-  // tool call that exited non-zero is.
-  assert.deepEqual([root.status.code, request.status.code, tool.status.code], [2, 1, 2]);
-  // The observation is a fact, not a guess: only the failed call is an error.
-  const ok = JSON.parse(formatTraceOtlp(sample)).resourceSpans[0].scopeSpans[0].spans;
-  assert.deepEqual(ok.slice(0, 3).map((s) => s.status.code), [1, 1, 1]);
+  // Failed turn and failed tool call get error (2); model call with unknown outcome stays unset (0).
+  assert.deepEqual([root.status.code, request.status.code, tool.status.code], [2, 0, 2]);
+  // Verified tool call gets OK (1); unverified tool call stays unset (0).
+  const verifiedSpans = JSON.parse(formatTraceOtlp(sample)).resourceSpans[0].scopeSpans[0].spans;
+  assert.deepEqual(verifiedSpans.slice(0, 3).map((s) => s.status.code), [0, 0, 1]);
+  const unverified = JSON.parse(formatTraceOtlp({ ...sample, callVerifications: [] })).resourceSpans[0].scopeSpans[0].spans;
+  assert.equal(unverified[2].status.code, 0);
 });
 
-test('carries the GenAI conventions and cost on model spans, typed as the spec says', () => {
+test('carries the GenAI conventions and cost on model spans, without faking response.model', () => {
   const [request] = JSON.parse(formatTraceOtlp(sample)).resourceSpans[0].scopeSpans[0].spans.slice(1);
   const attribute = (key) => request.attributes.find((a) => a.key === key)?.value;
   assert.deepEqual(attribute('gen_ai.operation.name'), { stringValue: 'chat' });
   assert.deepEqual(attribute('gen_ai.system'), { stringValue: 'anthropic' });
   assert.deepEqual(attribute('gen_ai.request.model'), { stringValue: 'test-model' });
-  assert.deepEqual(attribute('gen_ai.response.model'), { stringValue: 'test-model' });
-  // Token counts are 32-bit ints: JSON numbers, not the strings OTLP uses for longs.
-  assert.deepEqual(attribute('gen_ai.usage.input_tokens'), { intValue: 12 });
-  assert.deepEqual(attribute('gen_ai.usage.output_tokens'), { intValue: 4 });
+  assert.equal(attribute('gen_ai.response.model'), undefined);
+  assert.deepEqual(attribute('gen_ai.usage.input_tokens'), { intValue: '12' });
+  assert.deepEqual(attribute('gen_ai.usage.output_tokens'), { intValue: '4' });
   assert.deepEqual(attribute('raytrace.cost.usd'), { doubleValue: 0.025 });
   assert.deepEqual(request.attributes.find((a) => a.key === 'raytrace.trace.id')?.value, { stringValue: 'turn-1' });
+  const withRespModel = JSON.parse(formatTraceOtlp({ ...sample, requests: [{ ...sample.requests[0], response_model: 'test-model-actual' }] })).resourceSpans[0].scopeSpans[0].spans[1];
+  assert.deepEqual(withRespModel.attributes.find((a) => a.key === 'gen_ai.response.model')?.value, { stringValue: 'test-model-actual' });
 });
 
 test('writes OTLP to a file and to stdout through the CLI, with no endpoint set', () => {
@@ -236,8 +237,8 @@ test('exports an observed connection as a child span of the call that opened it'
   assert.ok(connections.every((s) => s.parentSpanId === tool.spanId && s.kind === 3));
   const attribute = (span, key) => span.attributes.find((a) => a.key === key)?.value;
   assert.deepEqual(attribute(connections[0], 'server.address'), { stringValue: 'api.example.com' });
-  assert.deepEqual(attribute(connections[0], 'server.port'), { intValue: 443 });
+  assert.deepEqual(attribute(connections[0], 'server.port'), { intValue: '443' });
   assert.deepEqual(attribute(connections[0], 'network.peer.address'), { stringValue: '93.184.216.34' });
-  // A refused connection is an error; an allowed one is not.
-  assert.deepEqual(connections.map((s) => s.status.code), [1, 2]);
+  // A refused connection is an error (2); an allowed one stays unset (0).
+  assert.deepEqual(connections.map((s) => s.status.code), [0, 2]);
 });
