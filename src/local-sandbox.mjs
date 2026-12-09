@@ -378,6 +378,21 @@ export function sandboxName(flags, root) {
   return name;
 }
 
+/** Best-effort cleanup when a newly created container fails initialization. */
+function rollbackNewSandbox(id) {
+  try {
+    projects(['stop', id], { check: false });
+    projects(['delete', id, '--confirm', id, '--forget-evidence']);
+    const boxes = registry();
+    if (id in boxes) {
+      delete boxes[id];
+      save(boxes);
+    }
+  } catch {
+    // Keep the registry entry when VM cleanup fails so `destroy` can still find it.
+  }
+}
+
 export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null, agent = null }) {
   await ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
@@ -386,15 +401,20 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
-  // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
-  // Before the sandbox starts: that is when the host can make denied project
-  // files immutable. `allFiles` includes files the pack left out, so a
-  // glob-denied file still reaches the hook and the lock.
-  await applyFilePolicy(id, root, allFiles);
-  projects(['start', id]);
-  projects(['enable-claude', id], { input: readFileSync(HOOK) });
-  projects(['set-token', id], { input: token });
+  try {
+    // Recorded before post-create steps so destroy can find it if cleanup fails.
+    save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
+    // Before the sandbox starts: that is when the host can make denied project
+    // files immutable. `allFiles` includes files the pack left out, so a
+    // glob-denied file still reaches the hook and the lock.
+    await applyFilePolicy(id, root, allFiles);
+    projects(['start', id]);
+    projects(['enable-claude', id], { input: readFileSync(HOOK) });
+    projects(['set-token', id], { input: token });
+  } catch (err) {
+    rollbackNewSandbox(id);
+    throw err;
+  }
   await ensureBridge();
   if (connect?.repo) {
     const out = projects(['exec', id], { input: JSON.stringify({ argv: ['/bin/sh', '-c', connectScript({ repo: connect.repo, sandboxId: id, ref: connect.ref, commit: connect.commit })], mode: 'capture' }) }).stdout;
@@ -445,23 +465,28 @@ export async function branch(parentRef, {
   }).stdout;
   const info = JSON.parse(resRaw.trim().split('\n').at(-1) || '{}');
   const now = new Date().toISOString();
-  save({
-    ...registry(),
-    [childId]: {
-      name: childName,
-      root: inheritWorkspace ? (parent.root ?? null) : null,
-      token,
-      created: now,
-      parent_sandbox_id: parentId,
-      parent_sandbox_name: parent.name,
-      parent_turn_id: parentTurnId || null,
-      branched_at: now,
-      has_env: Boolean(info.has_env),
-    },
-  });
-  projects(['start', childId]);
-  projects(['enable-claude', childId], { input: readFileSync(HOOK) });
-  projects(['set-token', childId], { input: token });
+  try {
+    save({
+      ...registry(),
+      [childId]: {
+        name: childName,
+        root: inheritWorkspace ? (parent.root ?? null) : null,
+        token,
+        created: now,
+        parent_sandbox_id: parentId,
+        parent_sandbox_name: parent.name,
+        parent_turn_id: parentTurnId || null,
+        branched_at: now,
+        has_env: Boolean(info.has_env),
+      },
+    });
+    projects(['start', childId]);
+    projects(['enable-claude', childId], { input: readFileSync(HOOK) });
+    projects(['set-token', childId], { input: token });
+  } catch (err) {
+    rollbackNewSandbox(childId);
+    throw err;
+  }
   await ensureBridge();
   const details = [inheritWorkspace ? 'workspace cloned' : 'empty workspace'];
   if (info.has_env) details.push('/opt/env cloned');

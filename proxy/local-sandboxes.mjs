@@ -164,13 +164,29 @@ export function localSandboxes({ dataDir }) {
       branched_at: created,
       has_env: Boolean(info.has_env),
     };
-    const latest = await registry();
-    latest[childId] = record;
-    await mkdir(dirname(registryFile), { recursive: true });
-    await writeFile(registryFile, `${JSON.stringify(latest, null, 2)}\n`, { mode: 0o600 });
-    await projects(['start', childId]);
-    await projects(['enable-claude', childId], { input: await readFile(HOOK) });
-    await projects(['set-token', childId], { input: token });
+    try {
+      const latest = await registry();
+      latest[childId] = record;
+      await mkdir(dirname(registryFile), { recursive: true });
+      await writeFile(registryFile, `${JSON.stringify(latest, null, 2)}\n`, { mode: 0o600 });
+      await projects(['start', childId]);
+      await projects(['enable-claude', childId], { input: await readFile(HOOK) });
+      await projects(['set-token', childId], { input: token });
+    } catch (err) {
+      await projects(['stop', childId]).catch(() => {});
+      try {
+        await projects(['delete', childId, '--confirm', childId, '--forget-evidence']);
+        const latest = await registry();
+        if (childId in latest) {
+          delete latest[childId];
+          await writeFile(registryFile, `${JSON.stringify(latest, null, 2)}\n`, { mode: 0o600 });
+        }
+      } catch {
+        // Keep registry entry when VM delete fails so destroy can still clean up later.
+      }
+      cached = null;
+      throw err;
+    }
     cached = null;
     const { token: _omit, ...publicRecord } = record;
     return { id: childId, ...publicRecord, status: 'running', container_id: info.container_id ?? null, size_bytes: null };
