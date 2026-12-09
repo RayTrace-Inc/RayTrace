@@ -49,7 +49,7 @@ test('recapOutline builds steps with exchange notes, tool results, sandbox statu
       },
       {
         title: 'Tool result: Bash',
-        raw: JSON.stringify({ call_id: 'call-2', output: 'Build log...\nProcess exited with code 2' }),
+        raw: JSON.stringify({ call_id: 'call-2', output: 'Wall time: 0.2 seconds\nProcess exited with code 2\nOutput:\nBuild log...' }),
       },
       {
         title: 'Tool result: Bash',
@@ -282,4 +282,86 @@ ${JSON.stringify({
   );
   assert.equal(pctHeadline?.headline, null);
   assert.equal(pctHeadline?.happened.length, 1);
+});
+
+test('recapOutline reads Anthropic content blocks, runner headers, legacy metadata, and separates reported vs observed outcomes', () => {
+  const outline = recapOutline({
+    title: 'Verify tests across providers',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4-5',
+    sandboxId: 'rtp-1234567890abcdef1234567890abcdef',
+    events: [
+      {
+        title: 'Tool result: Bash',
+        raw: JSON.stringify({
+          type: 'tool_result',
+          tool_use_id: 'tu-fail',
+          call_id: 'tu-fail',
+          is_error: true,
+          content: [{ type: 'text', text: 'Command exited non-zero: FAIL test/auth.test.mjs' }],
+        }),
+      },
+      {
+        title: 'Tool result: Bash',
+        raw: JSON.stringify({
+          type: 'tool_result',
+          tool_use_id: 'tu-ok',
+          call_id: 'tu-ok',
+          content: [{ type: 'text', text: '14 passed' }],
+        }),
+      },
+      {
+        title: 'Tool result: Bash',
+        raw: JSON.stringify({
+          role: 'tool',
+          tool_call_id: 'chat-fail',
+          call_id: 'chat-fail',
+          content: 'Wall time: 0.1 seconds\nProcess exited with code 1\nOutput:\nAssertionError',
+        }),
+      },
+      {
+        title: 'Tool result: Bash',
+        raw: JSON.stringify({
+          call_id: 'legacy-fail',
+          output: JSON.stringify({ output: 'command failed', metadata: { exit_code: 2 } }),
+        }),
+      },
+      {
+        title: 'Tool result: Read',
+        raw: JSON.stringify({
+          call_id: 'cat-log',
+          output: 'Checking build.log\nProcess exited with code 2',
+        }),
+      },
+    ],
+    callVerifications: [
+      { call_id: 'tu-fail', exchange_id: 'e1', name: 'Bash', proposed: 'npm test', kernel_confirmed: true, exit_code: 0 },
+      { call_id: 'tu-ok', exchange_id: 'e2', name: 'Bash', proposed: 'npm run lint', kernel_confirmed: true, exit_code: 0 },
+      { call_id: 'chat-fail', exchange_id: 'e3', name: 'Bash', proposed: 'node test.mjs', kernel_confirmed: true, exit_code: 1 },
+      { call_id: 'legacy-fail', exchange_id: 'e4', name: 'Bash', proposed: 'make', verified: false, kernel_confirmed: false },
+      { call_id: 'cat-log', exchange_id: 'e5', name: 'Read', proposed: 'build.log', verified: true },
+    ],
+  });
+
+  assert.ok(outline);
+  // Step 1: Anthropic is_error + text blocks reported failed even though sandbox observed exit 0 (kept distinct).
+  assert.deepEqual(outline.steps[0].agent_was_told, {
+    state: 'failed',
+    says: 'Command exited non-zero: FAIL test/auth.test.mjs',
+  });
+  assert.deepEqual(outline.steps[0].sandbox_observed, { ran: true, exit_code: 0 });
+
+  // Step 2: Anthropic success blocks readable and reported ok.
+  assert.deepEqual(outline.steps[1].agent_was_told, { state: 'ok', says: '14 passed' });
+
+  // Step 3: Chat completions role:tool content failure detected.
+  assert.equal(outline.steps[2].agent_was_told.state, 'failed');
+  assert.ok(outline.steps[2].agent_was_told.says.includes('AssertionError'));
+
+  // Step 4: Legacy metadata.exit_code failure detected while sandbox_observed stays ran: false.
+  assert.equal(outline.steps[3].agent_was_told.state, 'failed');
+  assert.deepEqual(outline.steps[3].sandbox_observed, { ran: false });
+
+  // Step 5: Plain output mentioning Process exited with code 2 without runner header is ok.
+  assert.equal(outline.steps[4].agent_was_told.state, 'ok');
 });

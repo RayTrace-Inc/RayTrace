@@ -20,6 +20,7 @@
  * Pure functions; the proxy and the hosted evidence service do the I/O.
  */
 import { digest } from './experiment-engine.mjs';
+import { toolResultFacts, toolResultStatus } from './tool-metadata.mjs';
 
 export const RECAP_VERSION = 1;
 export const DEFAULT_OBSERVER = 'anthropic/claude-sonnet-5.5';
@@ -29,14 +30,25 @@ const clip = (text, max) => { const line = String(text ?? '').replace(/\s+/g, ' 
 
 function parsed(raw) { try { return JSON.parse(raw); } catch { return null; } }
 
+function resultText(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.length && value.every((part) => part?.type === 'text' && typeof part.text === 'string')) {
+    return value.map((part) => part.text).join('\n');
+  }
+  return value == null ? '' : JSON.stringify(value);
+}
+
 /** What the agent was told back for one call, from the trace's events. */
 function reported(resultsByCall, callId) {
   const raw = resultsByCall.get(callId);
   if (!raw) return null;
-  const output = typeof raw.output === 'string' ? raw.output : JSON.stringify(raw.output ?? '');
-  const code = Number(output.match(/Process exited with code (\d+)/)?.[1] ?? NaN);
-  const failed = Number.isFinite(code) ? code !== 0 : /^\s*(error|failed)|Rejected\(/i.test(output.slice(0, 120));
-  return { state: failed ? 'failed' : 'ok', says: clip(output, 160) };
+  const text = resultText(raw.output ?? raw.content);
+  const status = toolResultStatus(raw);
+  const facts = toolResultFacts(raw);
+  const failed = status === 'Failed' || status === 'Cancelled'
+    || (typeof facts.exitCode === 'number' && facts.exitCode !== 0)
+    || (status === 'Result received' && (/Rejected\(/.test(text) || /^\s*(error|failed)\b/i.test(text.slice(0, 120))));
+  return { state: failed ? 'failed' : 'ok', says: clip(text, 160) };
 }
 
 /** The run as the observer reads it, or null when there is nothing to recap
