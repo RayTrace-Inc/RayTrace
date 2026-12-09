@@ -6,10 +6,11 @@ import {CaptureHealthStatus} from './capture-health';
 
 // Prompts: what was asked and what came back. Everything about how the agent
 // got there lives in Tool calls and Sandbox, one click away.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import { type Trace } from './types';
-import { ActivityGraph, dayKey } from './activity-graph';
+import { ActivityGraph } from './activity-graph';
+import { filterPrompts, promptsEmptyMessage } from './prompts-state';
 import { money } from './request-metrics';
 import { sumMetric, runPlace } from './trace-utils';
 import { RunRecap } from './run-recap';
@@ -32,9 +33,11 @@ export function PromptsView({ traces, loaded = true, box = '', onBox, selectedId
   canOpen?: (view: 'calls' | 'sandbox' | 'context') => boolean;
 }) {
   const [day, setDay] = useState<string | null>(null);
+  // Each sandbox has its own prompt timeline; carrying a day filter across sandboxes hides prompts on other dates.
+  useEffect(() => { setDay(null); }, [box]);
   const mine = box ? traces.filter((trace) => trace.sandboxId === box) : traces;
-  const shown = mine.filter((trace) => !day || dayKey(trace.startedAt) === day)
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const shown = filterPrompts(traces, { box, day });
+  const emptyKind = promptsEmptyMessage({ box, day, hasBoxTraces: mine.length > 0 });
 
   return <section className="rt-view">
     <header className="rt-view-head"><div><span className="eyebrow">PROMPTS</span><h1>What you asked</h1></div></header>
@@ -57,11 +60,13 @@ export function PromptsView({ traces, loaded = true, box = '', onBox, selectedId
     {loaded && !shown.length && (
       <>
         <p className="rt-empty">
-          {box
-            ? 'No prompts from this sandbox yet. Ask Claude Code something in it and it will appear here.'
-            : 'No prompts captured yet. Send a request through the proxy and it will appear here.'}
+          {emptyKind === 'day'
+            ? 'No prompts recorded on that day.'
+            : emptyKind === 'sandbox'
+              ? 'No prompts from this sandbox yet. Ask Claude Code something in it and it will appear here.'
+              : 'No prompts captured yet. Send a request through the proxy and it will appear here.'}
         </p>
-        {box && (
+        {box && emptyKind !== 'day' && (
           <p className="rt-muted">
             Using Codex in a local sandbox? Its prompts do not appear here yet.
             Commands, file changes and network connections are still recorded.
