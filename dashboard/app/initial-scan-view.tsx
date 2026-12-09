@@ -15,7 +15,7 @@ import { api } from './api';
 import { type FileAlert, type FileScore, type FileUpdate, type Scan, LEVEL_ACTIONS, LEVEL_WORDS, forgetFileLevels, loadAlerts, loadNotify, loadScan, markSeen, saveFiles, saveNotify } from './file-scan';
 import { SandboxActivity } from './sandbox-activity';
 import { scanTabs } from './scan-tabs';
-import { INITIAL_SCAN_PAGE, applySavedScanFiles, isActiveScanBox, resetScanViewFilters } from './initial-scan-state';
+import { INITIAL_SCAN_PAGE, applyReloadedScanFiles, applySavedScanFiles, isCurrentScanRequest, resetScanViewFilters } from './initial-scan-state';
 import { type Trace } from './types';
 
 type Box = { id: string; name: string; status: string; created: number | string };
@@ -124,18 +124,24 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
   const [email, setEmail] = useState<boolean | null>(null);
   const activeBox = useRef(box);
   activeBox.current = box;
+  const boxEpoch = useRef(0);
+  const saveSeq = useRef(0);
+  const pathSaveSeq = useRef(new Map<string, number>());
   useEffect(() => { let closed = false; void loadNotify().then((on) => { if (!closed) setEmail(on); }); return () => { closed = true; }; }, []);
 
   useEffect(() => {
+    boxEpoch.current += 1;
+    saveSeq.current = 0;
+    pathSaveSeq.current.clear();
     const fresh = resetScanViewFilters();
     setScan(null); setError(null); setProblem(null);
     setTab(fresh.tab); setLevel(fresh.level); setOnly(fresh.only); setSearch(fresh.search);
     setShown(fresh.shown); setClosedLevels(fresh.closedLevels);
-    if (!box) return;
+    if (!box) return () => { boxEpoch.current += 1; };
     let closed = false;
     loadScan(box).then((found) => { if (!closed) { setScan(found); setTab('files'); } },
       (failed: Error) => { if (!closed) { setError(failed.message); setTab(scanTabs({ scan: null, error: failed.message }).first ?? 'files'); } });
-    return () => { closed = true; };
+    return () => { closed = true; boxEpoch.current += 1; };
   }, [box]);
   const tabs = scanTabs({ scan, error });
 
@@ -153,18 +159,25 @@ export function InitialScanView({ box, traces, onSelect, onOpenCall, onAlertsSee
   // Shown at once, then confirmed by what the control plane kept; a refusal puts the scan back as it is there.
   const change = useCallback(async (update: FileUpdate, optimistic: Partial<FileScore>) => {
     const targetBox = box;
+    const targetEpoch = boxEpoch.current;
+    const reqSeq = saveSeq.current + 1;
+    saveSeq.current = reqSeq;
+    pathSaveSeq.current.set(update.path, reqSeq);
     setProblem(null);
     setScan((prev) => prev && { ...prev, files: prev.files.map((file) => (file.path === update.path ? { ...file, ...optimistic } : file)) });
     try {
       const saved = await saveFiles(targetBox, [update]);
       forgetFileLevels(targetBox);
-      if (!isActiveScanBox(activeBox.current, targetBox)) return;
-      setScan((prev) => applySavedScanFiles(prev, saved));
+      if (!isCurrentScanRequest(activeBox.current, targetBox, boxEpoch.current, targetEpoch)) return;
+      setScan((prev) => applySavedScanFiles(prev, saved, { reqSeq, latestSeq: saveSeq.current, pathSeq: pathSaveSeq.current }));
     } catch (failed) {
-      if (!isActiveScanBox(activeBox.current, targetBox)) return;
-      setProblem(failed instanceof Error ? failed.message : 'That change could not be saved.');
+      if (!isCurrentScanRequest(activeBox.current, targetBox, boxEpoch.current, targetEpoch)) return;
+      if (pathSaveSeq.current.get(update.path) === reqSeq) {
+        setProblem(failed instanceof Error ? failed.message : 'That change could not be saved.');
+      }
       loadScan(targetBox).then((found) => {
-        if (isActiveScanBox(activeBox.current, targetBox)) setScan(found);
+        if (!isCurrentScanRequest(activeBox.current, targetBox, boxEpoch.current, targetEpoch)) return;
+        setScan((prev) => applyReloadedScanFiles(prev, found, { reqSeq, latestSeq: saveSeq.current, pathSeq: pathSaveSeq.current }));
       }, () => undefined);
     }
   }, [box]);
