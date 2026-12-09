@@ -201,3 +201,21 @@ test('exportDatasetCommand applies sandbox project file policy outside project c
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('buildDatasetRecords extracts arguments when tool events use tool_use_id or tool_call_id', () => {
+  const records = buildDatasetRecords({
+    id: 'trace-ids',
+    startedAt: '2026-12-09T00:00:00Z',
+    provider: 'anthropic',
+    model: 'claude-test',
+    events: [
+      { title: 'Tool call: Bash', exchange_id: 'ex1', raw: JSON.stringify({ tool_use_id: 'toolu_1', input: { command: 'ls' } }) },
+      { title: 'Tool call: bash', exchange_id: 'ex1', raw: JSON.stringify({ tool_call_id: 'call_2', arguments: '{"command":"pwd"}' }) },
+    ],
+    callVerifications: [
+      { exchange_id: 'ex1', call_id: 'toolu_1', name: 'Bash', kind: 'command', category: 'search', status: 'completed', exit_code: 0 },
+      { exchange_id: 'ex1', call_id: 'call_2', name: 'bash', kind: 'command', category: 'search', status: 'completed', exit_code: 0 },
+    ],
+  });
+  assert.deepEqual(records.map((r) => r.call.arguments), [{ command: 'ls' }, { command: 'pwd' }]);
+});

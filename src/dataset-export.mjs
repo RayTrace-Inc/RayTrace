@@ -38,7 +38,7 @@ function extractToolArgsAndIntent(trace) {
       if (parts.length && ev.exchange_id && !intentByExchange.has(ev.exchange_id)) intentByExchange.set(ev.exchange_id, parts.join('\n'));
     }
     if (ev.title?.startsWith('Tool call:')) {
-      const callId = raw.call_id ?? raw.id;
+      const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
       const args = raw.arguments !== undefined ? (parseJsonSafe(raw.arguments) ?? raw.arguments) : (raw.input ?? null);
       if (callId && ev.exchange_id) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
     }
