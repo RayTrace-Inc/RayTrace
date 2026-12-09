@@ -140,3 +140,17 @@ test('rulesOnlySummary and rulesSummaryRequest build deterministic zero-model su
   assert.ok(req.key);
   assert.equal(req.summary.model, 'rules');
 });
+
+test('compactExchange and rulesOnlySummary support Anthropic tool_use responses and ownResults with .content', () => {
+  const anthEntry = {
+    payload: { model: 'claude-sonnet-4-5', messages: [] },
+    response: { id: 'msg_1', type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'npm test' } }] },
+  };
+  const decisionOnly = rulesOnlySummary(anthEntry, 'ex_anth_decision', []);
+  assert.match(decisionOnly.text, /^Bash:/);
+
+  const withContentResult = rulesOnlySummary(anthEntry, 'ex_anth_result', [
+    { from: 'Bash', content: [{ type: 'text', text: 'Error: missing config.mjs' }] },
+  ]);
+  assert.match(withContentResult.text, /Hit an issue in Bash: Error: missing config\.mjs/);
+});

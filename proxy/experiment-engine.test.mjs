@@ -145,3 +145,37 @@ test('evidenceFor and makeVariant extract Anthropic /v1/messages assistant tool_
   assert.equal(variant.messages[2].content[0].tool_use_id, 'toolu_anth_1');
   assert.equal(payload.messages[2].content[0].content, '{"name":"raytrace"}');
 });
+
+test('outcome extracts tool calls and text from completed Anthropic messages and Chat Completions responses and rejects incomplete stop/finish reasons', () => {
+  const anthText = outcome({ id: 'msg_1', type: 'message', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'All tests passed.' }] });
+  assert.equal(anthText.text, 'All tests passed.');
+  assert.equal(anthText.key, 'answer');
+
+  const anthCall = outcome({ id: 'msg_2', type: 'message', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'npm test' } }] });
+  assert.equal(anthCall.calls.length, 1);
+  assert.match(anthCall.label, /^Bash:/);
+
+  const chatText = outcome({ choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Chat summary done.' } }] });
+  assert.equal(chatText.text, 'Chat summary done.');
+
+  const chatCall = outcome({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'Read', arguments: '{"path":"README.md"}' } }] } }] });
+  assert.equal(chatCall.calls.length, 1);
+  assert.match(chatCall.label, /^Read:/);
+
+  assert.throws(
+    () => outcome({ id: 'msg_cut', type: 'message', role: 'assistant', stop_reason: 'max_tokens', content: [{ type: 'text', text: 'Partial' }] }),
+    /incomplete or unrecognized/,
+  );
+  assert.throws(
+    () => outcome({ id: 'msg_refusal', type: 'message', role: 'assistant', stop_reason: 'refusal', content: [{ type: 'text', text: 'Blocked' }] }),
+    /incomplete or unrecognized/,
+  );
+  assert.throws(
+    () => outcome({ choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: 'Truncated' } }] }),
+    /incomplete or unrecognized/,
+  );
+  assert.throws(
+    () => outcome({ choices: [{ index: 0, finish_reason: 'content_filter', message: { role: 'assistant', content: 'Filtered' } }] }),
+    /incomplete or unrecognized/,
+  );
+});

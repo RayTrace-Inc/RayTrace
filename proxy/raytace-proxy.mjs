@@ -287,15 +287,30 @@ async function askObserver(payload) {
 async function savedOrLive(exchangeId) {
   return liveExchanges.get(exchangeId) || db.findExchange(exchangeId);
 }
+function responseOwnCalls(response) {
+  if (Array.isArray(response?.output)) {
+    return response.output.filter((item) => item?.call_id).map((item) => ({ callId: item.call_id, name: item.name }));
+  }
+  if (Array.isArray(response?.content)) {
+    return response.content
+      .filter((item) => (item?.type === 'tool_use' || item?.type === 'server_tool_use') && item?.id)
+      .map((item) => ({ callId: item.id, name: item.name }));
+  }
+  const chatCalls = response?.choices?.[0]?.message?.tool_calls;
+  if (Array.isArray(chatCalls)) {
+    return chatCalls.filter((tc) => tc?.id).map((tc) => ({ callId: tc.id, name: tc?.function?.name || tc?.name || 'tool' }));
+  }
+  return [];
+}
 /** The summary request for one step as it stands now, or null. Its key
  * changes with the summary version and with the step's own results, which
  * are recorded once a later request carries them back. */
 async function currentSummaryRequest(exchangeId) {
   const entry = await savedOrLive(exchangeId);
   if (!entry) return null;
-  const ownCalls = (entry.response?.output ?? []).filter((item) => item?.call_id);
-  const contexts = db.toolCallContexts(ownCalls.map((item) => item.call_id));
-  const ownResults = ownCalls.map((item) => ({ from: item.name, output: resultText(contexts.get(item.call_id)?.result) }));
+  const ownCalls = responseOwnCalls(entry.response);
+  const contexts = db.toolCallContexts(ownCalls.map((item) => item.callId));
+  const ownResults = ownCalls.map((item) => ({ from: item.name, output: resultText(contexts.get(item.callId)?.result) }));
   if (localSummary) return { backend: 'local', ...localSummaryRequest(entry, exchangeId, localSummary.model, ownResults) };
   if (rulesOnlySummaries) return { backend: 'rules', ...rulesSummaryRequest(entry, exchangeId, ownResults) };
   return { backend: 'openrouter', ...summaryRequest(entry, exchangeId, summaryModel, ownResults) };

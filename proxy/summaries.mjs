@@ -67,11 +67,11 @@ export function compactExchange(entry, exchangeId, ownResults = []) {
   let decision = null;
   try { decision = entry.response ? outcome(entry.response) : null; } catch { decision = null; }
   const resultBudget = Math.max(200, MAX_INPUT_CHARS - 300);
-  const own = ownResults.filter((item) => item?.output);
+  const own = ownResults.map((item) => ({ from: item?.from || 'tool', text: resultText(item) })).filter((item) => item.text);
   if (own.length) {
     const share = Math.max(120, Math.floor(resultBudget / own.length));
     return { decision: decision ? { label: decision.label } : null,
-      result: own.map((item) => ({ from: item.from || 'tool', excerpt: excerpt(item.output, share) })) };
+      result: own.map((item) => ({ from: item.from, excerpt: excerpt(item.text, share) })) };
   }
   const results = evidenceFor(entry.payload, exchangeId).filter((item) => item.kind === 'tool result');
   const latest = results.at(-1);

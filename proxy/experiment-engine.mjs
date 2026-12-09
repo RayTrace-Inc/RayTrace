@@ -155,10 +155,30 @@ function canonical(value) {
   if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
   return value;
 }
+const ANTHROPIC_COMPLETE = new Set(['end_turn', 'tool_use', 'stop_sequence']);
+const CHAT_COMPLETE = new Set(['stop', 'tool_calls', 'function_call']);
+
 export function outcome(payload) {
-  if (!Array.isArray(payload?.output) || payload.status !== 'completed') throw new Error('Response is incomplete or unrecognized; excluded from decision counts.');
-  const calls = payload.output.filter((item) => callTypes.has(item.type)).map((item) => ({ name: item.name, arguments: item.arguments ?? item.input ?? '' }));
-  const text = payload.output.filter((item) => item.type === 'message').map(textOf).join('\n');
+  let calls = [];
+  let text = '';
+  if (Array.isArray(payload?.output) && payload.status === 'completed') {
+    calls = payload.output.filter((item) => callTypes.has(item.type)).map((item) => ({ name: item.name, arguments: item.arguments ?? item.input ?? '' }));
+    text = payload.output.filter((item) => item.type === 'message').map(textOf).join('\n');
+  } else if (Array.isArray(payload?.content) && (payload.type === 'message' || payload.role === 'assistant') && ANTHROPIC_COMPLETE.has(payload.stop_reason)) {
+    calls = payload.content
+      .filter((item) => callTypes.has(item?.type) || item?.type === 'server_tool_use')
+      .map((item) => ({ name: item.name, arguments: item.input ?? item.arguments ?? '' }));
+    text = payload.content.filter((item) => item?.type === 'text').map(textOf).join('\n');
+  } else if (Array.isArray(payload?.choices) && payload.choices[0]?.message && CHAT_COMPLETE.has(payload.choices[0].finish_reason)) {
+    const msg = payload.choices[0].message;
+    calls = (Array.isArray(msg.tool_calls) ? msg.tool_calls : []).map((tc) => ({
+      name: tc?.function?.name || tc?.name || 'tool',
+      arguments: tc?.function?.arguments ?? tc?.arguments ?? '',
+    }));
+    text = typeof msg.content === 'string' ? msg.content : textOf(msg);
+  } else {
+    throw new Error('Response is incomplete or unrecognized; excluded from decision counts.');
+  }
   if (!calls.length && !text) throw new Error('No observable decision in response; excluded from decision counts.');
   const first = calls[0];
   return { calls, text, key: first ? digest({ name: first.name, arguments: canonical(first.arguments) }) : 'answer',
