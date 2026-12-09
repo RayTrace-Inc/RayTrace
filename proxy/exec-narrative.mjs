@@ -324,12 +324,19 @@ function describeSearch(words) {
 
 function describeFind(words) {
   const args = words.slice(1);
-  const root = args.find((arg) => !arg.startsWith('-'));
+  // `find` lists the places to look first, then an expression: without one
+  // (`find -name "*.ts"`) it looks in the current folder, and the pattern is
+  // not a folder to look under.
+  const roots = [];
+  for (const arg of args) { if (arg.startsWith('-') || arg === '(' || arg === '!') break; roots.push(arg); }
+  const root = roots.at(-1);
   const nameAt = args.findIndex((arg) => arg === '-name' || arg === '-iname');
   const under = root ? ` under ${shortPath(root)}` : '';
+  // `-delete` removes what matched, so the step is not only a look.
+  const verb = args.includes('-delete') ? 'deleted' : 'looked for';
   return nameAt >= 0 && args[nameAt + 1]
-    ? `looked for files named ${clip(args[nameAt + 1], 40)}${under}`
-    : `looked for files${under}`;
+    ? `${verb} files named ${clip(args[nameAt + 1], 40)}${under}`
+    : `${verb} files${under}`;
 }
 
 const GIT_PLAIN = {

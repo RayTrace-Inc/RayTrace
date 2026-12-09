@@ -283,3 +283,12 @@ test('a program that never started is its own failed line under the command that
   const same = fold([exec(1, 500, 1, ['/bin/sh', '-c', './gone']), failed(2, 501, 500, ['./gone']), exit(3, 501, 127), exit(4, 500, 127)]).commands;
   assert.equal(same.filter((entry) => entry.exec_failed).length, 1);
 });
+
+test('find names the place it looked under, not the pattern, and says when it deleted', () => {
+  const run = (...argv) => describeAll(fold([exec(1, 265, 156, argv), exit(2, 265, 0)]).commands)[0].description;
+  // `find -name "*.ts"` searches the current folder; the pattern is not a root.
+  assert.equal(run('/bin/bash', '-c', 'find -name "*.ts"'), 'looked for files named *.ts');
+  assert.equal(run('/bin/bash', '-c', 'find src -name "*.test.ts"'), 'looked for files named *.test.ts under src');
+  // `-delete` is a change to the project, not a look.
+  assert.equal(run('/bin/bash', '-c', 'find . -name "*.log" -delete'), 'deleted files named *.log under .');
+});
