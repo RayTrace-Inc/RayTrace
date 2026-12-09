@@ -242,3 +242,15 @@ test('exports an observed connection as a child span of the call that opened it'
   // A refused connection is an error (2); an allowed one stays unset (0).
   assert.deepEqual(connections.map((s) => s.status.code), [0, 2]);
 });
+
+test('RT-BUG-039: assigns distinct spanIds when one call has multiple network facts for the same subject', () => {
+  const trace = { ...sample, callVerifications: [{ ...sample.callVerifications[0], activity: [
+    { kind: 'network', subject: 'api.example.com:443', host: 'api.example.com', port: 443, ip: '93.184.216.34', effect: 'connect', timestamp: '2026-01-01T00:00:02Z' },
+    { kind: 'network', subject: 'api.example.com:443', host: 'api.example.com', port: 443, ip: '93.184.216.34', effect: 'deny', timestamp: '2026-01-01T00:00:03Z' },
+  ] }] };
+  const spans = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
+  const connections = spans.filter((s) => s.name.startsWith('connect '));
+  assert.equal(connections.length, 2);
+  assert.notEqual(connections[0].spanId, connections[1].spanId);
+  assert.equal(new Set(spans.map((s) => s.spanId)).size, spans.length);
+});
