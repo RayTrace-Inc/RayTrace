@@ -53,13 +53,17 @@ export const DEFAULT_RULES = [
   { type: 'github_token', pattern: /\bgh[pousr]_[A-Za-z0-9]{36,255}\b/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
+  { type: 'openrouter_key', pattern: /\bsk-or-[A-Za-z0-9_-]{16,}/g },
   // Real keys always mix in digits; requiring one keeps kebab-case slugs
   // that happen to start with `sk-` readable. The digit check runs via `test`
   // rather than a `(?=[A-Za-z_-]*\d)` lookahead so repeated `sk-` runs stay O(N).
   { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)[A-Za-z0-9_-]{20,}/g, test: (match) => /\d/.test(match) },
   { type: 'google_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+  { type: 'gitlab_token', pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
+  { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
+  { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
-  { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{24,}\b/g },
+  { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{16,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
   { type: 'slack_webhook', pattern: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
