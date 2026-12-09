@@ -175,7 +175,8 @@ def stage_archive(sid):
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
-          'gemini': ('Gemini CLI', 'gemini --yolo')}
+          'gemini': ('Gemini CLI', 'gemini --yolo'),
+          'aider': ('Aider', 'aider --model openai/gpt-4o --edit-format diff-func --yes-always')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 
 def install_claude_hooks(container, hook):
@@ -1265,6 +1266,7 @@ def shell(sid, agent=None, env_file=None):
     shell's exit code. Exiting never stops or removes the sandbox."""
     line = f'export GEMINI_CLI_TRUST_WORKSPACE=true; if [ -f /home/node/.raytace/sandbox-token ]; then export GOOGLE_GEMINI_BASE_URL="{bridge()}/raytace/gemini/$(cat /home/node/.raytace/sandbox-token)"; fi; '
     line += 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
+    line += 'if [ -f /home/node/.raytace/sandbox-token ]; then export AIDER_OPENAI_API_BASE="' + bridge() + '/raytace/openai/$(cat /home/node/.raytace/sandbox-token)/v1"; fi; '
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

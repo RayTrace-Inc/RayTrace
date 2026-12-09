@@ -4,11 +4,16 @@ FROM node:22-bookworm-slim
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION=0.73.0
+ARG AIDER_VERSION
 RUN test -n "$CLAUDE_CODE_VERSION" && test -n "$CODEX_VERSION" \
-    || { echo "CLAUDE_CODE_VERSION and CODEX_VERSION are required" >&2; exit 1; }
+    && test -n "$AIDER_VERSION" \
+    || { echo "CLAUDE_CODE_VERSION, CODEX_VERSION, and AIDER_VERSION are required" >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv python3-pip curl ripgrep \
     && rm -rf /var/lib/apt/lists/*
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@google/gemini-cli@${GEMINI_CLI_VERSION}"
+RUN python3 -m venv /opt/aider \
+    && /opt/aider/bin/pip install --no-cache-dir "aider-chat==${AIDER_VERSION}" \
+    && ln -s /opt/aider/bin/aider /usr/local/bin/aider
 RUN mkdir -p /workspace /opt/env/bin /opt/env/npm /opt/env/pnpm /opt/env/cargo /opt/env/rustup /opt/env/go /opt/env/playwright /opt/env/cache/uv /opt/env/cache/pip \
     && python3 -m venv /opt/env/venv \
     && chown -R node:node /workspace /opt/env

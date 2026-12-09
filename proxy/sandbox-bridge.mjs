@@ -21,6 +21,7 @@ import { Readable } from 'node:stream';
 const MAX_BODY = 4_500_000;
 const GEMINI_ROUTE = /^\/raytace\/gemini\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
 const GEMINI_PATH = /^\/v1(?:beta)?\/models\/[^/]+:(?:stream)?(?:generateContent|countTokens)$|^\/v1beta\/models(?:\/[^/]+)?$/;
+const OPENAI_ROUTE = /^\/raytace\/openai\/([A-Za-z0-9_-]{40,100})(\/v1(?:\/.*)?)$/;
 
 export function startSandboxBridge({
   dataDir,
@@ -60,6 +61,25 @@ export function startSandboxBridge({
       const hasBody = !['GET', 'HEAD'].includes(req.method || '');
       try {
         const up = await fetch(`${base.replace(/\/$/, '')}${gem[2]}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
+        const down = Object.fromEntries(up.headers);
+        delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
+        res.writeHead(up.status, down);
+        if (up.body) for await (const chunk of up.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
+        return res.end();
+      } catch (error) { return json(502, { error: error.message }); }
+    }
+    const openai = OPENAI_ROUTE.exec(pathname);
+    if (openai) {
+      const entry = await sandboxEntryFor(openai[1]);
+      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
+      if (!base) return json(503, { error: 'Proxy URL unavailable.' });
+      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k) && !k.toLowerCase().startsWith('x-raytace-')));
+      headers['x-raytace-session-id'] = entry.id;
+      headers['x-raytace-session-started-at'] = entry.sandbox?.created || new Date().toISOString();
+      const hasBody = !['GET', 'HEAD'].includes(req.method || '');
+      try {
+        const up = await fetch(`${base.replace(/\/$/, '')}${openai[2]}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
         const down = Object.fromEntries(up.headers);
         delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
         res.writeHead(up.status, down);

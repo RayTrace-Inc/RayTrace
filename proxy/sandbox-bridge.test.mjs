@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
 import { ensureToken, readToken } from './local-token.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 
@@ -101,6 +102,40 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
     assert.deepEqual(await errRes.json(), { error: 'disk full' });
   } finally {
     await new Promise((resolve) => bridge.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sandbox bridge forwards authenticated OpenAI compatible requests with their sandbox session', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-aider-'));
+  const token = 'b'.repeat(48);
+  const session = 'rtp-0123456789abcdef0123456789abcdef';
+  writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ [session]: { token, created: '2026-12-01T00:00:00.000Z' } }));
+  let forwarded;
+  const upstream = await new Promise((resolve) => {
+    const server = createServer(async (req, res) => {
+      forwarded = { url: req.url, headers: req.headers, body: await new Promise((done) => { const chunks=[]; req.on('data',(chunk)=>chunks.push(chunk)); req.on('end',()=>done(Buffer.concat(chunks).toString())); }) };
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}');
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+  const bridge = startSandboxBridge({ dataDir: dir, port: 0, ingest: async () => ({ status: 200, body: {} }), proxyUrl: `http://127.0.0.1:${upstream.address().port}` });
+  await new Promise((resolve) => bridge.once('listening', resolve));
+  try {
+    const response = await fetch(`http://127.0.0.1:${bridge.address().port}/raytace/openai/${token}/v1/chat/completions?stream=true`, {
+      method: 'POST', headers: { authorization: 'Bearer api-key', 'content-type': 'application/json', 'x-raytace-session-id': 'forged' }, body: '{"model":"openai/gpt-4o"}',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+    assert.equal(forwarded.url, '/v1/chat/completions?stream=true');
+    assert.equal(forwarded.headers.authorization, 'Bearer api-key');
+    assert.equal(forwarded.headers['x-raytace-session-id'], session);
+    assert.equal(forwarded.headers['x-raytace-session-started-at'], '2026-12-01T00:00:00.000Z');
+    assert.equal(forwarded.body, '{"model":"openai/gpt-4o"}');
+    const denied = await fetch(`http://127.0.0.1:${bridge.address().port}/raytace/openai/${'c'.repeat(48)}/v1/chat/completions`, { method: 'POST', body: '{}' });
+    assert.equal(denied.status, 403);
+  } finally {
+    await Promise.all([new Promise((resolve) => bridge.close(resolve)), new Promise((resolve) => upstream.close(resolve))]);
     rmSync(dir, { recursive: true, force: true });
   }
 });

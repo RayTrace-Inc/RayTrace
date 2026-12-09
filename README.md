@@ -175,9 +175,10 @@ cloud, `raytrace upload logs --sandbox my-box` sends them to
 
 ### Inside the sandbox
 
-Claude Code and Codex are preinstalled. `--claude` starts Claude Code with
-`--dangerously-skip-permissions`, and `--codex` starts Codex with
-`--dangerously-bypass-approvals-and-sandbox`. The sandbox's own settings, which
+Claude Code, Codex, Gemini CLI and Aider are preinstalled. `--claude` starts Claude Code with
+`--dangerously-skip-permissions`,`--codex` starts Codex with
+`--dangerously-bypass-approvals-and-sandbox`, and `--aider` starts Aider with
+an OpenAI compatible model endpoint through the RayTrace proxy. The sandbox's own settings, which
 the agent can't change, make this the default too, so typing `claude` or
 `codex` yourself works the same way. The sandbox is what keeps the agent
 contained, and every command is recorded.
