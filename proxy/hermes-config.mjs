@@ -26,30 +26,29 @@ export const HIDDEN_FROM_HERMES = [
   'XAI_API_KEY',
 ];
 
-// Auxiliary tasks in hermes-agent default to `provider: auto`, which tries
-// OpenRouter and Nous Portal before `main`. Pin all known tasks to `main`.
+// Auxiliary tasks in hermes-agent 0.19.0 default to `provider: auto`, which tries
+// OpenRouter and Nous Portal before `main`. Pin all tasks defined in
+// hermes_cli/config.py (DEFAULT_CONFIG["auxiliary"]) plus tools/vision_tools.py (`video`) to `main`.
 export const HERMES_AUXILIARY_TASKS = [
   'vision',
+  'web_extract',
+  'video',
   'compression',
+  'skills_hub',
   'approval',
-  'review',
   'mcp',
   'title_generation',
   'memory_query_rewrite',
   'tts_audio_tags',
-  'voice_chat',
   'triage_specifier',
   'kanban_decomposer',
   'profile_describer',
   'goal_judge',
-  'group_router',
   'curator',
   'monitor',
   'background_review',
   'moa_reference',
   'moa_aggregator',
-  'web_extract',
-  'session_search',
 ];
 
 // Top-level flags that consume a following argument token, so we do not mistake

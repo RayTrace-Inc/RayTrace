@@ -793,7 +793,7 @@ class HermesSandboxTests(unittest.TestCase):
         cfg = mechanics.hermes_config('http://172.30.60.1:8799', 'tok123').decode()
         self.assertIn('provider: custom', cfg)
         self.assertIn('base_url: "http://172.30.60.1:8799/raytace/hermes/tok123/v1"', cfg)
-        for task in ('vision', 'compression', 'title_generation', 'session_search', 'web_extract', 'background_review'):
+        for task in ('vision', 'compression', 'title_generation', 'skills_hub', 'video', 'web_extract', 'background_review'):
             self.assertIn(f'  {task}:\n    provider: "main"', cfg)
 
         written = {}
@@ -816,6 +816,7 @@ class HermesSandboxTests(unittest.TestCase):
         self.assertIn('hermes chat --provider custom --base-url "$HERMES_URL"', cmd)
         self.assertIn('-u OPENROUTER_API_KEY', cmd)
         self.assertIn('-u NOUS_API_KEY', cmd)
+        self.assertNotIn('OPENAI_API_KEY', cmd)
 
 
 if __name__ == '__main__':

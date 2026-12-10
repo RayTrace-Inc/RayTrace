@@ -244,11 +244,11 @@ def _read_sandbox_token(container):
 # HERMES_HOME at launch): pins main and every auxiliary task to the sandbox
 # bridge so env-profile keys or ~/.hermes config/auth cannot bypass recording.
 HERMES_AUXILIARY_TASKS = (
-    'vision', 'compression', 'approval', 'review', 'mcp', 'title_generation',
-    'memory_query_rewrite', 'tts_audio_tags', 'voice_chat', 'triage_specifier',
-    'kanban_decomposer', 'profile_describer', 'goal_judge', 'group_router',
-    'curator', 'monitor', 'background_review', 'moa_reference', 'moa_aggregator',
-    'web_extract', 'session_search',
+    'vision', 'web_extract', 'video', 'compression', 'skills_hub', 'approval',
+    'mcp', 'title_generation', 'memory_query_rewrite', 'tts_audio_tags',
+    'triage_specifier', 'kanban_decomposer', 'profile_describer', 'goal_judge',
+    'curator', 'monitor', 'background_review', 'moa_reference',
+    'moa_aggregator',
 )
 
 def hermes_config(bridge_url, token=''):
@@ -1362,7 +1362,7 @@ def shell(sid, agent=None, env_file=None):
             f'if [ -f /home/node/.raytace/sandbox-token ]; then '
             f'HERMES_TOK="$(cat /home/node/.raytace/sandbox-token)"; '
             f'HERMES_URL="{bridge()}/raytace/hermes/${{HERMES_TOK}}/v1"; '
-            f'export OPENAI_BASE_URL="$HERMES_URL" OPENAI_API_KEY="${{OPENAI_API_KEY:-$HERMES_TOK}}"; '
+            f'export OPENAI_BASE_URL="$HERMES_URL"; '
             f'if [ -f /etc/hermes/config.yaml ]; then '
             f'mkdir -p -m 700 /home/node/.raytace-hermes && cp /etc/hermes/config.yaml /home/node/.raytace-hermes/config.yaml && chmod 600 /home/node/.raytace-hermes/config.yaml && export HERMES_HOME=/home/node/.raytace-hermes; fi; '
             f'fi; '
