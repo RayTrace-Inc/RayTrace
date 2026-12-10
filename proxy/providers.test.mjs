@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerConfig, routeRequest, openrouterModels, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
+import { providerConfig, routeRequest, sanitizeRoute, openrouterModels, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
 import { codexArgs, codexEnv, HIDDEN_FROM_CODEX, TOKEN_ENV } from './codex-config.mjs';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -197,4 +197,19 @@ test('raytrace codex launches Codex without the OpenRouter key in its environmen
   assert.equal(env[TOKEN_ENV], 'local-token');
   assert.equal(Object.hasOwn(env, 'OPENROUTER_API_KEY'), false);
   assert.equal(Object.hasOwn(env, 'RAYTRACE_API_KEY'), false);
+});
+
+test('sanitizeRoute strips credential query parameters case-insensitively while keeping non-secret flags', () => {
+  assert.equal(
+    sanitizeRoute('/v1beta/models/gemini:generateContent?KEY=secret123&alt=sse'),
+    '/v1beta/models/gemini:generateContent?alt=sse',
+  );
+  assert.equal(
+    sanitizeRoute('/v1/messages?beta=true&api_key=sk-123&access_token=tok456&X-Amz-Signature=deadbeef&secret=abc'),
+    '/v1/messages?beta=true',
+  );
+  assert.equal(
+    sanitizeRoute('http://[::1/v1/messages?KEY=secret123&beta=true&api_key=sk-123'),
+    'http://[::1/v1/messages?beta=true',
+  );
 });

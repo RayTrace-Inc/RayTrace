@@ -391,6 +391,8 @@ test('redaction stays linear on adversarial ReDoS inputs and still masks trailin
     `${'a_'.repeat(20_000)}x auth-key=>${secret}`,
     `${'sk-'.repeat(20_000)} ${FAKE.openai}`,
     `${'token='.repeat(10_000)} client_secret:="${secret}"`,
+    `https://${'a:'.repeat(40_000)} API_KEY=${secret}`,
+    `${'a://'.repeat(40_000)} API_KEY=${secret}`,
   ];
   const t0 = performance.now();
   for (const payload of payloads) {
@@ -427,5 +429,59 @@ test('canonical redactor masks OpenRouter, GitLab, npm, and Hugging Face tokens'
     assert.equal(text, `output: ${marker(type)}`);
     assert.equal(count, 1);
     assert.deepEqual(counts, { [type]: 1 });
+  }
+});
+
+test('google API keys ending in hyphen are masked without over-matching longer tokens', () => {
+  const trailingHyphen = fake('AIza', `${mixed(34, 5)}-`);
+  const res = redact(`key ${trailingHyphen} done`);
+  assert.equal(res.text, `key ${marker('google_api_key')} done`);
+  assert.deepEqual(res.counts, { google_api_key: 1 });
+  const quoted = redact(`"${trailingHyphen}"`);
+  assert.equal(quoted.text, `"${marker('google_api_key')}"`);
+  const tooLong = `${trailingHyphen}X`;
+  assert.equal(redact(`id ${tooLong}`).count, 0);
+});
+
+test('secrets starting with x, *, ., or - are masked while repeated-character placeholders survive', () => {
+  for (const prefix of ['x', 'X', '*', '.', '-']) {
+    const secret = `${prefix}${mixed(24, 17)}`;
+    assert.equal(looksLikeSecretValue(secret), true, prefix);
+    assert.equal(redact(`API_KEY=${secret}`).text, `API_KEY=${marker('secret')}`, prefix);
+    assert.equal(redactValue({ api_key: secret }).value.api_key, marker('secret'), prefix);
+    assert.deepEqual(envSecretValues(`CUSTOM=${secret}`), [secret], prefix);
+  }
+  for (const placeholder of ['xxxxxxxxxxxxxxxxxxxx', '********************', '....................', '--------------------']) {
+    assert.equal(looksLikeSecretValue(placeholder), false, placeholder);
+    assert.equal(redact(`API_KEY=${placeholder}`).text, `API_KEY=${placeholder}`, placeholder);
+  }
+});
+
+test('URL credentials are masked in canonical redaction while keeping references and ssh users readable', () => {
+  const pw = mixed(16, 13);
+  const tok = `x${mixed(24, 11)}`;
+  assert.equal(
+    redact(`connect postgres://app:${pw}@db.internal:5432/prod`).text,
+    `connect postgres://app:${marker('url_credentials')}@db.internal:5432/prod`,
+  );
+  assert.equal(
+    redact(`redis://:${pw}@cache.internal/0`).text,
+    `redis://:${marker('url_credentials')}@cache.internal/0`,
+  );
+  assert.equal(
+    redact(`git clone https://${tok}@git.internal/org/repo.git`).text,
+    `git clone https://${marker('url_credentials')}@git.internal/org/repo.git`,
+  );
+  // Idempotent on re-redaction.
+  const once = redact(`postgres://app:${pw}@db.internal/prod`);
+  assert.equal(redact(once.text).count, 0);
+
+  // Ordinary SSH usernames and placeholder/reference credentials survive.
+  for (const safe of [
+    'git clone ssh://git@github.com/org/repo.git',
+    'postgres://app:$DB_PASSWORD@localhost/prod',
+    'postgres://app:****@localhost/prod',
+  ]) {
+    assert.equal(redact(safe).text, safe, safe);
   }
 });

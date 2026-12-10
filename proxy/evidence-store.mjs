@@ -352,7 +352,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return result.value;
     };
     const side = (part) => (part ? { ...part, payload: take(part.payload ?? null), headers: take(part.headers ?? null) } : part);
-    const redacted = { ...row, ...(row.route !== undefined ? { route: sanitizeRoute(row.route) } : {}), request: side(row.request), response: side(row.response) };
+    const redacted = { ...row, ...(row.route !== undefined ? { route: take(sanitizeRoute(row.route)) } : {}), request: side(row.request), response: side(row.response) };
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { row: redacted, redactions: count ? { count, counts } : null };
   }
@@ -924,10 +924,15 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     // ---- auxiliary features
 
     recordProxyError(row) {
+      const route = row.route != null ? redactor.redact(sanitizeRoute(row.route)).text : null;
+      const error = row.error != null ? redactor.redact(String(row.error)).text : null;
+      const cause = row.cause !== undefined ? redactor.redactValue(row.cause).value : undefined;
+      const causeJson = asJson(cause);
+      const occurredAtMs = toMs(row.timestamp);
       const inserted = q('INSERT INTO proxy_errors (trace_id, occurred_at_ms, provider, route, error, cause_json) VALUES (?,?,?,?,?,?)')
-        .run(row.trace_id ?? null, toMs(row.timestamp), row.provider ?? null, row.route ?? null, row.error ?? null, asJson(row.cause));
-      indexGuarded(() => indexProxyErrorRow({ rowid: Number(inserted.lastInsertRowid), occurred_at_ms: toMs(row.timestamp),
-        provider: row.provider ?? null, route: row.route ?? null, error: row.error ?? null, cause_json: asJson(row.cause) }));
+        .run(row.trace_id ?? null, occurredAtMs, row.provider ?? null, route, error, causeJson);
+      indexGuarded(() => indexProxyErrorRow({ rowid: Number(inserted.lastInsertRowid), occurred_at_ms: occurredAtMs,
+        provider: row.provider ?? null, route, error, cause_json: causeJson }));
     },
     saveExperiment(job) {
       q(`INSERT OR REPLACE INTO lab_experiments (id, exchange_id, created_at_ms, status, kind, model, body_json) VALUES (?,?,?,?,?,?,?)`)

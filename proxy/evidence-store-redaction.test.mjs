@@ -102,3 +102,37 @@ test('recorded commands are masked, ids and numbers untouched', () => withStore(
   assert.equal(payload.container_id, CONTAINER);
   assert.equal(payload.pid, 42);
 }));
+
+test('exchange routes and proxy errors redact credentials before storage and search indexing', () => withStore({}, (store) => {
+  const googleKey = `${'AIza'}SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6-`;
+  const dbPass = 's3cr3tP4ssW0rd99';
+  store.recordExchange({
+    ...exchange('e_route', [{ role: 'user', type: 'message', content: 'hi' }], []),
+    route: `/v1beta/models/gemini:generateContent?KEY=${googleKey}&alt=sse&tag=${googleKey}`,
+  });
+  const storedRoute = store.db.prepare('SELECT route FROM agent_exchanges WHERE id = ?').get('e_route').route;
+  assert.equal(storedRoute.includes(googleKey), false);
+  assert.equal(storedRoute, '/v1beta/models/gemini:generateContent?alt=sse&tag=[REDACTED:google_api_key]');
+
+  store.recordProxyError({
+    trace_id: 'err_1',
+    timestamp: new Date(1_790_000_010_000).toISOString(),
+    provider: 'gemini',
+    route: `/v1beta/models/gemini:generateContent?KEY=${googleKey}&api_key=${GITHUB}&alt=sse`,
+    error: `upstream failed for postgres://app:${dbPass}@db.internal/prod with ${googleKey}`,
+    cause: { message: `Authorization: Bearer ${GITHUB}`, detail: `token=x9K3mP7vQ2rT8wZ5yB4n` },
+  });
+  const errRow = store.db.prepare('SELECT route, error, cause_json FROM proxy_errors WHERE trace_id = ?').get('err_1');
+  const combined = `${errRow.route}\n${errRow.error}\n${errRow.cause_json}`;
+  for (const leaked of [googleKey, GITHUB, dbPass, 'x9K3mP7vQ2rT8wZ5yB4n']) {
+    assert.equal(combined.includes(leaked), false, `proxy_errors leaked ${leaked}`);
+  }
+  assert.equal(errRow.route, '/v1beta/models/gemini:generateContent?alt=sse');
+  assert.match(errRow.error, /postgres:\/\/app:\[REDACTED:url_credentials\]@db\.internal\/prod/);
+  assert.match(errRow.error, /\[REDACTED:google_api_key\]/);
+  const indexed = store.db.prepare('SELECT error_text, result_text FROM search_events WHERE kind = ?').all('proxy_error')
+    .map((r) => `${r.error_text ?? ''}\n${r.result_text ?? ''}`).join('\n');
+  for (const leaked of [googleKey, GITHUB, dbPass, 'x9K3mP7vQ2rT8wZ5yB4n']) {
+    assert.equal(indexed.includes(leaked), false, `search_events leaked ${leaked}`);
+  }
+}));
