@@ -212,6 +212,76 @@ function redactAssignments(text, bump) {
   return outCursor > 0 ? out + text.slice(outCursor) : text;
 }
 
+/**
+ * A password behind a short flag of a program that means it: `-p` for
+ * `docker`/`podman`/`nerdctl`/`buildah login`, `mysql`, `mariadb` and
+ * `sshpass`; `-P` for `sqlcmd`. `-p` is the parents/patch flag everywhere else
+ * (`mkdir -p`, `git add -p`), so the program name is checked earlier on the
+ * same line and no other program loses a value. Scanned linearly.
+ */
+function redactProgramPasswordFlags(text, bump) {
+  const n = text.length;
+  const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+  const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
+  const FLAGS = [
+    { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah)$/, context: /^login$/ },
+    { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|sshpass)$/, gluedOnly: true },
+    { flag: '-P', programs: /^sqlcmd$/ },
+  ];
+  const values = [];
+  for (let i = 0; i < n; i += 1) {
+    if (text.charCodeAt(i) !== 45) continue; // '-'
+    if (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1))) continue;
+    // `-p` means a password in several unrelated programs, so every rule that
+    // matches this flag gets a turn rather than the first one winning.
+    const rules = FLAGS.filter((r) => text.startsWith(r.flag, i) && !text.startsWith(`${r.flag}-`, i));
+    if (!rules.length) continue;
+    const rule = rules[0];
+    let valueStart = i + rule.flag.length;
+    if (valueStart < n && text.charCodeAt(valueStart) === 61) valueStart += 1; // '='
+    const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart));
+    // mysql and sshpass take the password glued (`-pSECRET`); the spaced form
+    // is a different flag there, so only the glued one counts.
+    if (rule.gluedOnly && !glued) continue;
+    if (!glued) {
+      while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
+    }
+    if (valueStart >= n) continue;
+    if (CODE_QUOTE(text.charCodeAt(valueStart))) valueStart += 1;
+    let valueEnd = valueStart;
+    while (valueEnd < n) {
+      const c = text.charCodeAt(valueEnd);
+      if (CODE_SPACE(c) || CODE_QUOTE(c)) break;
+      valueEnd += 1;
+    }
+    if (valueEnd - valueStart < 6) continue;
+    const value = text.slice(valueStart, valueEnd);
+    if (value[0] === '$' || value.startsWith('[REDACTED')) continue;
+    const lineStart = text.lastIndexOf('\n', i) + 1;
+    const words = text.slice(lineStart, i).trim().split(/\s+/);
+    // `sqlcmd -U sa`: the user name follows its flag, so it is not the program.
+    for (let k = 0; k < words.length; k += 1) {
+      if (/^-(?:u|U)$/.test(words[k])) words[k + 1] = '';
+    }
+    const named = words.findIndex((w) => rules.some((r) => (!r.gluedOnly || glued) && r.programs.test(w.split('/').pop())));
+    if (named < 0) continue;
+    const ruleAt = rules.find((r) => (!r.gluedOnly || glued) && r.context && r.programs.test(words[named].split('/').pop()));
+    if (ruleAt && !words.slice(named + 1).some((w) => ruleAt.context.test(w))) continue;
+    if (rules.every((r) => r.gluedOnly && !glued)) continue;
+    values.push([valueStart, valueEnd]);
+    i = valueEnd;
+  }
+  if (!values.length) return text;
+  let out = '';
+  let outCursor = 0;
+  for (const [start, end] of values) {
+    bump('secret');
+    out += text.slice(outCursor, start) + marker('secret');
+    outCursor = end;
+  }
+  return out + text.slice(outCursor);
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
@@ -388,6 +458,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       envPattern.lastIndex = 0;
       text = text.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
     }
+    text = redactProgramPasswordFlags(text, bump);
     if (assignments) text = redactAssignments(text, bump);
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
