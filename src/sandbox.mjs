@@ -96,11 +96,11 @@ const SECRET_NAMES = new Set([
 ]);
 const SECRET_EXTENSIONS = /\.(pem|key|p12|pfx)$/i;
 
-export function packable(path) {
+export function packable(path, { caseInsensitive = process.platform === 'win32' || process.platform === 'darwin' } = {}) {
   const parts = path.split('/');
   const name = parts.at(-1);
   const lower = name.toLowerCase();
-  return !parts.some((part) => EXCLUDED.has(part) || part === '..') && !path.startsWith('/')
+  return !parts.some((part) => EXCLUDED.has(caseInsensitive ? part.toLowerCase() : part) || part === '..') && !path.startsWith('/')
     && !lower.startsWith('.env') && !lower.startsWith('.secret')
     && !SECRET_EXTENSIONS.test(name) && !SECRET_NAMES.has(lower);
 }
