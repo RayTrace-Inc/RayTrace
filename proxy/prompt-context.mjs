@@ -183,6 +183,35 @@ function maskQuotes(text) {
   return text.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (quoted) => (/[\s<>|;&{}()$`]/.test(quoted.slice(1, -1)) ? 'Q' : quoted.slice(1, -1)));
 }
 
+const SEARCH_VALUE_FLAGS = new Set(['-A', '-B', '-C', '-m', '-g', '-t', '-T', '-j',
+  '--glob', '--iglob', '--include', '--exclude', '--exclude-dir', '--exclude-from',
+  '--type', '--type-not', '--max-count', '--after-context', '--before-context',
+  '--context', '--encoding']);
+const PATTERN_FLAGS = new Set(['-e', '-f', '--regexp', '--file', '--expression']);
+
+/** Positional file targets for commands with value-taking flags (`sed -n`, `grep`, `rg`). */
+function commandTargets(args, { valueFlags = SEARCH_VALUE_FLAGS, hasPatternDefault = false } = {}) {
+  let hasPattern = hasPatternDefault;
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    const eq = arg.indexOf('=');
+    const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+    if (PATTERN_FLAGS.has(flag)) {
+      hasPattern = true;
+      if (eq < 0) i += 1;
+      continue;
+    }
+    if (valueFlags.has(flag)) {
+      if (eq < 0) i += 1;
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    positional.push(arg);
+  }
+  return (hasPattern ? positional : positional.slice(1)).filter(pathLike);
+}
+
 /** Files a command reads, writes or lists, with the program that did it. */
 export function fileOperations(command) {
   const ops = [];
@@ -199,20 +228,10 @@ export function fileOperations(command) {
     const paths = args.filter(pathLike);
     if (['cat', 'head', 'tail', 'nl', 'less', 'bat'].includes(program)) paths.forEach((path) => ops.push({ path, op: 'read' }));
     else if (program === 'sed' && args.includes('-n')) {
-      let hasExpr = false;
-      const positional = [];
-      for (let i = 0; i < args.length; i += 1) {
-        const arg = args[i];
-        if (arg === '-e' || arg === '-f' || arg === '--expression' || arg === '--file') { hasExpr = true; i += 1; continue; }
-        if (arg.startsWith('-')) continue;
-        positional.push(arg);
-      }
-      (hasExpr ? positional : positional.slice(1)).filter(pathLike).forEach((path) => ops.push({ path, op: 'read' }));
-    }
-    else if (['grep', 'rg'].includes(program)) {
-      const listing = args.some((arg) => ['-l', '--files', '--files-with-matches'].includes(arg));
-      const targets = args.includes('--files') ? paths : paths.slice(1);
-      targets.forEach((path) => ops.push({ path, op: listing ? 'listed' : 'read' }));
+      commandTargets(args, { valueFlags: new Set() }).forEach((path) => ops.push({ path, op: 'read' }));
+    } else if (['grep', 'rg'].includes(program)) {
+      const listing = args.some((arg) => arg === '-l' || arg === '--files' || arg === '--files-with-matches' || /^-[^-]*l/.test(arg));
+      commandTargets(args, { hasPatternDefault: args.includes('--files') }).forEach((path) => ops.push({ path, op: listing ? 'listed' : 'read' }));
     } else if (['ls', 'find', 'tree'].includes(program)) ops.push({ path: paths[0] ?? '.', op: 'listed' });
     else if (program === 'tee') paths.forEach((path) => ops.push({ path, op: 'wrote' }));
   }
@@ -274,7 +293,8 @@ export function promptContext(entry, promptText, finalAnswer = '') {
     } else if (item?.role === 'user' && index < promptIndex && !isOnlyToolResults(item)) {
       earlierPrompts.push({ index, text: text.slice(0, MAX_EXCERPT_CHARS), chars: text.length });
     } else if (item?.role === 'assistant' && (item.type === 'message' || !item.type)) {
-      if (text) answers.push({ index, when: when(index), text: text.slice(0, MAX_EXCERPT_CHARS), chars: text.length });
+      const prose = (textOf(item) || '').trim();
+      if (prose) answers.push({ index, when: when(index), text: prose.slice(0, MAX_EXCERPT_CHARS), chars: prose.length });
     } else if (callTypes.has(item?.type)) {
       const native = nativeFileOperation(item.name, item.arguments ?? item.input ?? '');
       calls.set(item.call_id, { index, name: item.name, native,
@@ -311,6 +331,7 @@ export function promptContext(entry, promptText, finalAnswer = '') {
   ].join('\n');
 
   const files = new Map();
+  const fileOutputChars = new Map();
   const recordResult = (index, callId, rawOutput) => {
     const call = calls.get(callId);
     if (!call) return;
@@ -323,6 +344,7 @@ export function promptContext(entry, promptText, finalAnswer = '') {
       const key = `${op}:${path}`;
       const seen = files.get(key);
       const chars = op === 'wrote' ? 0 : body.length;
+      if (op !== 'wrote') fileOutputChars.set(`${index}\0${callId}`, Math.max(fileOutputChars.get(`${index}\0${callId}`) ?? 0, body.length));
       const lines = op === 'wrote' || !body ? 0 : body.split('\n').length;
       const words = op === 'read' ? distinctiveWords(body, prompt) : new Set();
       const later = laterText(index);
@@ -358,6 +380,7 @@ export function promptContext(entry, promptText, finalAnswer = '') {
     earlierPrompts,
     answers,
     files: [...files.values()].sort((a, b) => b.chars - a.chars || a.path.localeCompare(b.path)),
+    file_chars: [...fileOutputChars.values()].reduce((sum, n) => sum + n, 0),
     internals,
     totals: { items: input.length, chars: totalChars },
   };

@@ -24,7 +24,7 @@ type Summary = { prompts: string[]; answers: string; model?: string };
 type PromptContext = {
   earlierPrompts: { index: number; text: string }[];
   answers: { index: number; when: string; text: string }[];
-  files: FileEntry[]; internals: Internal[];
+  files: FileEntry[]; file_chars?: number; internals: Internal[];
   totals: { items: number; chars: number };
   model: string; context_window: number | null;
   summary: Summary | null; summary_needed: boolean; summary_model: string;
@@ -109,7 +109,7 @@ function FileRow({ file, traceId, onTest, onRerun }: { file: FileEntry; traceId:
 function ContextWindow({ data }: { data: PromptContext }) {
   const used = est(data.totals.chars);
   const internal = (kind: string) => data.internals.filter((item) => item.kind === kind).reduce((sum, item) => sum + item.chars, 0);
-  const files = data.files.filter((file) => file.op !== 'wrote').reduce((sum, file) => sum + file.chars, 0);
+  const files = data.file_chars ?? data.files.filter((file) => file.op !== 'wrote').reduce((sum, file) => sum + file.chars, 0);
   const named = internal('System prompt') + internal('Tools') + files;
   const parts = [
     { label: 'System prompt', chars: internal('System prompt'), tone: 1 },
@@ -209,7 +209,7 @@ export function ContextView({ trace, stepKey, onStep, onRerunWithout }: {
 
       <section className="rt-box">
         <h2><span>C</span> Internals</h2>
-        <ul className="rt-internals">{data.internals.map((item) => <li key={item.kind}>
+        <ul className="rt-internals">{data.internals.map((item) => <li key={`${item.kind}:${item.context_index}`}>
           <details><summary><strong>{item.kind}</strong><span>~{k(est(item.chars))} tokens</span></summary>
             {item.kind === 'Environment' && env ? <dl>{Object.entries(env).map(([name, value]) => <div key={name}><dt>{name.replace(/_/g, ' ')}</dt><dd>{value}</dd></div>)}</dl>
               : item.names ? <p className="rt-muted">{item.names.join(', ')}</p> : null}

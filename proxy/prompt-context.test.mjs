@@ -472,3 +472,78 @@ test('contextItemText formats top-level tool_use object input as JSON rather tha
   };
   assert.equal(contextItemText(entry, 1), '{"command":"npm test"}');
 });
+
+test('fileOperations ignores grep and rg value flags and handles -e/--regexp/--files globs', () => {
+  assert.deepEqual(fileOperations("rg -g '*.ts' handleError src/"), [
+    { path: 'src/', op: 'read' },
+  ]);
+  assert.deepEqual(fileOperations('rg -t ts handleError src/'), [
+    { path: 'src/', op: 'read' },
+  ]);
+  assert.deepEqual(fileOperations('grep -e foo -e bar src/a.ts'), [
+    { path: 'src/a.ts', op: 'read' },
+  ]);
+  assert.deepEqual(fileOperations("rg --regexp=foo --glob='*.mjs' src/a.mjs src/b.mjs"), [
+    { path: 'src/a.mjs', op: 'read' },
+    { path: 'src/b.mjs', op: 'read' },
+  ]);
+  assert.deepEqual(fileOperations("rg --files -g '*.ts' src"), [
+    { path: 'src', op: 'listed' },
+  ]);
+  assert.deepEqual(fileOperations('grep -rl needle src/'), [
+    { path: 'src/', op: 'listed' },
+  ]);
+});
+
+test('promptContext keeps tool_use/tool_calls JSON out of answers and deduplicates shared output in file_chars', () => {
+  const big = 'const x = 1;\n'.repeat(20);
+  const entry = {
+    payload: {
+      model: 'claude-haiku-3-5',
+      messages: [
+        { role: 'user', content: 'First prompt' },
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'tu_1', name: 'Bash', input: { command: 'cat a.ts && cat b.ts' } }],
+        },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: big }] },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Checked both files.' },
+            { type: 'tool_use', id: 'tu_2', name: 'Bash', input: { command: 'cat c.ts' } },
+          ],
+        },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_2', content: 'c' }] },
+        { role: 'user', content: 'Second prompt' },
+      ],
+    },
+  };
+  const ctx = promptContext(entry, 'Second prompt', '');
+  assert.deepEqual(
+    ctx.answers.map((a) => ({ index: a.index, when: a.when, text: a.text })),
+    [{ index: 3, when: 'before', text: 'Checked both files.' }],
+  );
+  assert.equal(contextSummaryRequest(ctx, 'gpt-4.1-mini').payload.input.includes('cat a.ts'), false);
+  const expectedShared = big.trimEnd().length;
+  assert.equal(ctx.files.find((f) => f.path === 'a.ts').chars, expectedShared);
+  assert.equal(ctx.files.find((f) => f.path === 'b.ts').chars, expectedShared);
+  assert.equal(ctx.file_chars, expectedShared + 1);
+
+  const chatEntry = {
+    payload: {
+      model: 'gpt-4o-mini',
+      messages: [
+        { role: 'user', content: 'Run tool' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'bash', arguments: '{"command":"cat README.md"}' } }],
+        },
+        { role: 'tool', tool_call_id: 'tc_1', content: 'hello' },
+        { role: 'user', content: 'Next' },
+      ],
+    },
+  };
+  assert.deepEqual(promptContext(chatEntry, 'Next', '').answers, []);
+});
