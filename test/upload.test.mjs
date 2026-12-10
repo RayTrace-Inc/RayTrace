@@ -63,15 +63,15 @@ test('packable excludes secrets, keys, and credentials while allowing source cod
     assert.equal(packable(file), false, `Should exclude secret file: ${file}`);
   }
   assert.equal(packable('src/index.ts'), true);
-  for (const path of ['.SSH/config', '.AWS/config', '.Claude/settings.json', 'NODE_MODULES/pkg/index.js']) {
-    assert.equal(packable(path, { caseInsensitive: true }), false, `Should exclude case variants of protected directories: ${path}`);
+  for (const path of ['.SSH/config', '.AWS/config', '.Claude/settings.json', 'NODE_MODULES/pkg/index.js', '.DS_Store', 'sub/.ds_store']) {
+    assert.equal(packable(path), false, `Should exclude case variants of protected paths: ${path}`);
   }
-  assert.equal(packable('Dist/app.js', { caseInsensitive: false }), true);
+  assert.equal(packable('Dist/app.js'), false);
   assert.equal(packable('package.json'), true);
   assert.equal(packable('components/Button.tsx'), true);
 });
 
-test('Windows project listing excludes case variants of credential directories', { skip: process.platform !== 'win32' }, async (t) => {
+test('project listing excludes case variants of credential directories', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-pack-case-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const init = spawnSync('git', ['init', '-q', dir]);

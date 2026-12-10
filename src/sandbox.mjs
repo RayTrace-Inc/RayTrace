@@ -87,6 +87,7 @@ const ID = /^rtp-[a-f0-9]{32}$/;
 // sandbox), and files that usually hold credentials.
 const EXCLUDED = new Set(['.git', '.raytace', '.raytrace', '.ssh', '.aws', '.azure', '.config', '.claude', 'node_modules', '.venv',
   '__pycache__', '.next', '.vinext', 'dist', 'coverage', '.wrangler', '.DS_Store']);
+const EXCLUDED_LOWER = new Set([...EXCLUDED].map((name) => name.toLowerCase()));
 // Lowercase only: packable() compares the lowercased file name.
 const SECRET_NAMES = new Set([
   '.npmrc', '.netrc', '.pypirc', '.htpasswd', '.dockercfg', '.git-credentials', 'credentials', 'credentials.json', 'credentials.ini',
@@ -96,11 +97,11 @@ const SECRET_NAMES = new Set([
 ]);
 const SECRET_EXTENSIONS = /\.(pem|key|p12|pfx)$/i;
 
-export function packable(path, { caseInsensitive = process.platform === 'win32' } = {}) {
+export function packable(path) {
   const parts = path.split('/');
   const name = parts.at(-1);
   const lower = name.toLowerCase();
-  return !parts.some((part) => EXCLUDED.has(caseInsensitive ? part.toLowerCase() : part) || part === '..') && !path.startsWith('/')
+  return !parts.some((part) => EXCLUDED_LOWER.has(part.toLowerCase()) || part === '..') && !path.startsWith('/')
     && !lower.startsWith('.env') && !lower.startsWith('.secret')
     && !SECRET_EXTENSIONS.test(name) && !SECRET_NAMES.has(lower);
 }
