@@ -54,8 +54,11 @@ function save(boxes) {
   writeFileSync(REGISTRY, `${JSON.stringify(boxes, null, 2)}\n`, { mode: 0o600 });
 }
 const byName = (boxes, name) => Object.keys(boxes).find((id) => boxes[id].name === name);
+export function resolveLocalSandboxId(ref, boxes = registry()) {
+  return ref && Object.hasOwn(boxes, ref) ? ref : byName(boxes, ref);
+}
 /** Whether a sandbox id or name is one of this machine's local sandboxes. */
-export const isLocal = (ref) => Boolean(ref && (registry()[ref] || byName(registry(), ref)));
+export const isLocal = (ref) => Boolean(ref && resolveLocalSandboxId(ref));
 
 let lima = null;
 /** The limactl to run: the user's own Lima, or the one RayTrace downloaded. */
@@ -362,7 +365,7 @@ async function applyFilePolicy(id, root, files) {
 function pickId(ref) {
   const boxes = registry();
   if (ref) {
-    const id = boxes[ref] ? ref : byName(boxes, ref);
+    const id = resolveLocalSandboxId(ref, boxes);
     if (!id) throw new Error(missingLocalSandboxMessage(ref));
     return id;
   }

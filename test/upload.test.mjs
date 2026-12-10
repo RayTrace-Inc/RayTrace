@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { keepOnlySandbox, pickSandbox, sandboxStats, snapshotEvidences } from '../src/upload.mjs';
+import { resolveLocalSandboxId } from '../src/local-sandbox.mjs';
 import { packable } from '../src/sandbox.mjs';
 
 const exchange = (id, session) => ({
@@ -23,6 +24,12 @@ test('pickSandbox resolves by id, by name, and the only sandbox', () => {
   assert.equal(pickSandbox('alpha', boxes).id, 'rtp-1');
   assert.equal(pickSandbox('rtp-1', boxes).name, 'alpha');
   assert.throws(() => pickSandbox('nope', boxes), /No local sandbox named nope/);
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    assert.equal(resolveLocalSandboxId(name, boxes), undefined);
+    assert.throws(() => pickSandbox(name, boxes), /No local sandbox named/);
+    assert.equal(resolveLocalSandboxId(name, { 'rtp-2': { name } }), 'rtp-2');
+    assert.equal(pickSandbox(name, { 'rtp-2': { name } }).id, 'rtp-2');
+  }
   assert.throws(() => pickSandbox(null, {}), /No local sandboxes yet/);
   assert.throws(() => pickSandbox(null, { a: { name: 'a' }, b: { name: 'b' } }), /More than one local sandbox/);
 });
