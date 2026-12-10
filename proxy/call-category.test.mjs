@@ -255,12 +255,37 @@ test('kubectl exec runs a command in a pod, which is not a change to it', () => 
   assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
 });
 
-test('asking a program about itself is not a step', () => {
+test('an infrastructure CLI asked about itself is not a step', () => {
   // `terraform --version` came back `run`: nothing was found, but the part had
-  // already been counted as work. It is `unsure` now, and `cd`/`echo` still run.
+  // already been counted as work.
   assert.equal(categoryOf('terraform --version'), 'unsure');
-  assert.equal(categoryOf('cat --help'), 'unsure');
-  for (const command of ['cd /app', 'echo hi', 'pwd', 'sleep 1']) {
-    assert.equal(categoryOf(command), 'run', `${command} should still be run`);
+  assert.equal(categoryOf('kubectl --help'), 'unsure');
+});
+
+test('every other program is left exactly as it was', () => {
+  // Uncounting this for every program changed shellParts globally and took
+  // `python --version`, `node --version` and `git --version` from `run` to
+  // `unsure`, which is a decision about categories and dataset exports for
+  // commands this change is not about. None of these may move.
+  for (const command of ['python --version', 'git --version', 'node --version', 'docker --version',
+    'cat --help', 'cd /app', 'echo hi', 'pwd', 'sleep 1']) {
+    assert.equal(categoryOf(command), 'run', `${command} moved`);
+  }
+});
+
+test('the aws verbs that write are writes', () => {
+  // `put-object`, `put-bucket-policy` and `put-parameter` were the most common
+  // aws writes and all came back `run`.
+  for (const command of [
+    'aws s3api put-object --bucket b --key k --body f',
+    'aws s3api put-bucket-policy --bucket b',
+    'aws ssm put-parameter --name n --value v',
+    'aws ec2 enable-vgw-route-propagation',
+    'aws sqs send-message --queue q',
+    'aws s3api copy-object --bucket b',
+  ]) assert.equal(categoryOf(command), 'write', command);
+  // Reading still reads.
+  for (const command of ['aws s3api get-object --bucket b', 'aws s3api list-objects --bucket b', 'aws s3 ls']) {
+    assert.equal(categoryOf(command), 'read', command);
   }
 });

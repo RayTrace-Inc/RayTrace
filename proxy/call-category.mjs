@@ -138,15 +138,26 @@ const INFRA_FLAG_VALUE = new Set([
 /** Subcommands that only look: the tool's own verb, a plan, a diff, a list. */
 const INFRA_READ = /^(?:plan|get|describe|logs|show|status|list|ls|output|version|fmt|validate|diff|what-if|inspect|ps|info|explain|top|tail|check|view|history|config\s+view|state\s+list|state\s+show|whoami|env\s+ls|env\s+list)$/i;
 /** Subcommands that change something, on this machine or in the world. */
-const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|pull|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback|annotate|label|patch|edit|exec|run|start|stop|restart|rm|mv|cp|set|prune|kill|invoke|terminate|reboot|reset|detach|attach|modify|register|deregister|associate|disassociate|revoke|authorize)$/i;
+const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|pull|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback|annotate|label|patch|edit|exec|run|start|stop|restart|rm|mv|cp|set|prune|kill|invoke|terminate|reboot|reset|detach|attach|modify|register|deregister|associate|disassociate|revoke|authorize|put|add|remove|copy|tag|untag|enable|disable|send|restore)$/i;
 
 /**
- * Whether a part is a program asked about itself: `terraform --version`,
- * `npm --version`, `cat --help`. Those print something and change nothing, so
- * the part is not work a reader would call a step.
+ * Whether a part is an infrastructure program asked about itself:
+ * `terraform --version`, `kubectl --help`. Those print something and change
+ * nothing, so the part is not work a reader would call a step.
+ *
+ * Deliberately narrow. Uncounting this everywhere changed `shellParts` for
+ * every program, not just the ones this file places: `python --version`, `node
+ * --version` and `git --version` went from `run` to `unsure`, and agents run
+ * those constantly. That may be the better answer, but it is a decision about
+ * categories and dataset exports for commands this change is not about, so it
+ * is left where it was — only the CLIs whose whole placement is new here are
+ * covered.
  */
 function isSelfQuery(part) {
   const words = shellWords(withoutRedirects(part));
+  const [program] = words;
+  const bare = program?.replace(/^[({!]+|[)}]+$/g, '').split('/').pop();
+  if (!(INFRA.has(bare) || CLOUD.has(bare) || DEPLOY.has(bare))) return false;
   const rest = words.slice(1).filter((word) => !/^\w+=/.test(word));
   return rest.length === 1 && /^--?(?:version|help|v|h)$/i.test(rest[0]);
 }
