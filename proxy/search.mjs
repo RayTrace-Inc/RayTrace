@@ -297,6 +297,7 @@ function scopedWhere(parsed, range, { exclude = null } = {}) {
 
 const GROUP_EXPR = {
   tool: 'se.tool_name', model: 'se.model', category: 'se.category', outcome: 'se.outcome',
+  status: 'se.outcome', agent: 'se.agent', sig: 'se.failure_signature',
   reported: 'se.outcome_reported', observed: 'se.outcome_observed', kind: 'se.kind',
   provider: 'se.provider', exit: 'CAST(se.exit_code AS TEXT)', exit_code: 'CAST(se.exit_code AS TEXT)',
   http: 'CAST(se.http_status AS TEXT)', signature: 'se.failure_signature',
@@ -314,7 +315,7 @@ function runStats(db, parsed, range) {
     const sql = expr
       ? `SELECT ${expr} AS k, ${agg} AS v, COUNT(*) AS n ${from} WHERE ${where} GROUP BY k ORDER BY ${pipe.agg === 'avg_duration' ? 'v DESC' : 'n DESC'} LIMIT 50`
       : `SELECT NULL AS k, ${agg} AS v, COUNT(*) AS n ${from} WHERE ${where}`;
-    return { mode: 'stats', agg: pipe.agg, by: pipe.by, rows: db.prepare(sql).all(...params).map((r) => ({ key: r.k ?? (pipe.by ? '(none)' : '(all)'), value: r.v ?? 0, count: r.n })) };
+    return { mode: 'stats', agg: pipe.agg, by: pipe.by, rows: db.prepare(sql).all(...params).map((r) => ({ key: r.k ?? (pipe.by ? '(none)' : '(all)'), value: pipe.agg === 'avg_duration' ? (r.v ?? null) : (r.v ?? 0), count: r.n })) };
   }
   // timechart
   const bucket = `(se.ts_ms / ${pipe.spanMs}) * ${pipe.spanMs}`;

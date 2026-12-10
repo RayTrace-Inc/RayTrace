@@ -64,4 +64,8 @@ test('SearchView withFilter strips field aliases and bare failed tokens while ke
   const t1 = Date.UTC(2026, 11, 10, 9, 0);
   const t2 = Date.UTC(2026, 11, 10, 15, 0);
   assert.notEqual(bucketLabel(t1, 3_600_000), bucketLabel(t2, 3_600_000));
+
+  const searchViewSource = readFileSync(new URL('../dashboard/app/search-view.tsx', import.meta.url), 'utf8');
+  assert.match(searchViewSource, /result\.spanMs\s*\?\?/);
+  assert.match(searchViewSource, /result\.agg === 'avg_duration' && row\.value == null/);
 });

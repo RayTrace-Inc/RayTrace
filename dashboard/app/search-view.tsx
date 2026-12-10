@@ -43,7 +43,7 @@ type SearchResult = {
   histogramBucketMs?: number;
   facets?: Record<string, Facet[]>;
   rows?: Record<string, string | number | null>[]; agg?: string; by?: string | null; series?: string[];
-  seriesKeys?: string[];
+  seriesKeys?: string[]; spanMs?: number;
 };
 
 const QUICK = [
@@ -282,18 +282,24 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
     {result?.mode === 'stats' && <div className="rt-search-stats">
       <div className="rt-list-head"><span>{result.agg === 'avg_duration' ? 'AVG DURATION (MS)' : 'COUNT'}{result.by ? ` BY ${result.by.toUpperCase()}` : ''}</span></div>
       <table><tbody>
-        {(result.rows ?? []).map((row, index) => <tr key={index}>
-          <td>{String(row.key ?? '(none)')}</td>
-          <td className="rt-stat-bar" aria-label={String(row.value ?? row.count ?? '')}><span style={{ width: `${Math.max(2, 100 * Number(row.value ?? row.count ?? 0) / Math.max(...(result.rows ?? []).map((r) => Number(r.value ?? r.count ?? 0)), 1))}%` }} /></td>
-          <td>{String(row.value ?? row.count ?? '')}</td>
-        </tr>)}
+        {(result.rows ?? []).map((row, index) => {
+          const missing = result.agg === 'avg_duration' && row.value == null;
+          const display = missing ? '—' : String(row.value ?? row.count ?? '');
+          const maxVal = Math.max(...(result.rows ?? []).map((r) => Number(r.value ?? (result.agg === 'avg_duration' ? 0 : r.count) ?? 0)), 1);
+          const pct = missing ? 0 : Math.max(2, 100 * Number(row.value ?? row.count ?? 0) / maxVal);
+          return <tr key={index}>
+            <td>{String(row.key ?? '(none)')}</td>
+            <td className="rt-stat-bar" aria-label={display}><span style={{ width: `${pct}%` }} /></td>
+            <td>{display}</td>
+          </tr>;
+        })}
       </tbody></table>
       {!(result.rows ?? []).length && <p className="rt-empty">No events match.</p>}
     </div>}
 
     {result?.mode === 'timechart' && (() => {
       const chartRows = (result.rows ?? []) as Record<string, number>[];
-      const chartBucketMs = chartRows.length >= 2 ? Number(chartRows[1].t) - Number(chartRows[0].t) : bucketMs;
+      const chartBucketMs = result.spanMs ?? (chartRows.length >= 2 ? Number(chartRows[1].t) - Number(chartRows[0].t) : bucketMs);
       return <div className="rt-search-chart">
         <StackedBars rows={chartRows} bucketMs={chartBucketMs} height={240}
           series={(result.series ?? []).map((name, index) => ({ key: result.seriesKeys?.[index] ?? name, label: name, color: SERIES_COLORS[index % SERIES_COLORS.length] }))} />

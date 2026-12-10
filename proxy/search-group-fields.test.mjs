@@ -20,3 +20,29 @@ test('unsupported grouping fields return a query error instead of invalid SQL', 
   assert.deepEqual(runSearch(db, { q: '| stats count' }).rows, [{ key: '(all)', value: 0, count: 0 }]);
   assert.deepEqual(runSearch(db, { q: '| timechart count by model' }).rows, []);
 });
+
+test('stats and timechart support agent/status/sig grouping and keep null avg(duration) when unmeasured', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(readFileSync(new URL('./schema/search.sql', import.meta.url), 'utf8'));
+  const stmt = db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, agent, tool_name, outcome, outcome_reported, outcome_observed, failure_signature, duration_ms, indexed_at_ms)
+    VALUES (?, 'call', ?, ?, ?, ?, 'unknown', 'unknown', ?, ?, ?)`);
+  stmt.run('e1', 1_700_000_000_000, 'claude', 'Bash', 'failed', 'sig_a', 200, 1);
+  stmt.run('e2', 1_700_003_600_000, 'opencode', 'read', 'ok', null, null, 1);
+
+  assert.deepEqual(
+    runSearch(db, { q: '| stats count by agent' }).rows.map((r) => [r.key, r.value]).sort(),
+    [['claude', 1], ['opencode', 1]],
+  );
+  assert.deepEqual(
+    runSearch(db, { q: '| stats count by status' }).rows.map((r) => [r.key, r.value]).sort(),
+    [['failed', 1], ['ok', 1]],
+  );
+  assert.equal(runSearch(db, { q: '| stats count by sig' }).error, undefined);
+  assert.equal(runSearch(db, { q: '| timechart count by agent span=1h' }).series.length, 2);
+
+  const avg = runSearch(db, { q: '| stats avg(duration) by tool' }).rows;
+  assert.equal(avg.find((r) => r.key === 'Bash').value, 200);
+  assert.equal(avg.find((r) => r.key === 'read').value, null);
+});

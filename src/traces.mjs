@@ -241,7 +241,10 @@ export function searchCommand(query = '', {
   if (result.mode === 'stats') {
     if (!result.rows.length) { console.log('No matching events.'); return result; }
     console.log(`Stats (${result.agg}${result.by ? ` by ${result.by}` : ''}):`);
-    for (const row of result.rows) console.log(`  ${String(row.key).padEnd(28)}  ${row.value}${result.agg !== 'count' ? ` (${row.count} events)` : ''}`);
+    for (const row of result.rows) {
+      const value = row.value == null ? 'n/a' : row.value;
+      console.log(`  ${String(row.key).padEnd(28)}  ${value}${result.agg !== 'count' ? ` (${row.count} events)` : ''}`);
+    }
     return result;
   }
   if (result.mode === 'timechart') {
