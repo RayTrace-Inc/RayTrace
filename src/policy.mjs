@@ -1,6 +1,6 @@
 // `raytrace policy`: initialize, validate, and test `.raytrace/files.yaml` policies.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   evaluateFileAccess,
   FilePolicyError,
@@ -44,9 +44,12 @@ rules:
     reason: "Flag any access to production configuration"
 `;
 
-function displayPath(file, root) {
+// Show repo-relative paths with forward slashes on every platform, so CLI
+// output reads the same on Windows as elsewhere. Only the OS separator is
+// rewritten, which is a no-op on POSIX and never alters a path's meaning.
+export function displayPath(file, root) {
   const rel = relative(root, file);
-  return rel && !rel.startsWith('..') ? rel : file;
+  return rel && !rel.startsWith('..') ? rel.split(sep).join('/') : file;
 }
 
 export function initPolicy({ projectRoot = process.cwd(), targetPath = null, force = false } = {}) {
