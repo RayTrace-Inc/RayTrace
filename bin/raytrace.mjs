@@ -340,6 +340,14 @@ if (command === 'sandbox') {
   const action = actions[sub];
   if (!sub) { console.error(SANDBOX_HELP); process.exit(2); }
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'sandbox')); process.exit(2); }
+  // Each subcommand takes at most this many operands after its name. Without the check,
+  // `sandbox destroy a b --yes` destroyed `a` and silently ignored `b`.
+  const maxOperands = { create: 0, list: 0, 'env-profile': 2, model: 2 }[sub] ?? 1;
+  const extraOperands = parsed.positionals.slice(1 + maxOperands);
+  if (extraOperands.length) {
+    console.error(`raytrace sandbox ${sub}: unexpected argument: ${extraOperands.join(' ')}\n\n${SANDBOX_HELP}`);
+    process.exit(2);
+  }
   // On win32, drain instead of process.exit (see guard below); elsewhere
   // keep the explicit exit every other branch in this file uses.
   try { await action(); if (process.platform !== 'win32') process.exit(0); }

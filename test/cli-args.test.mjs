@@ -55,6 +55,35 @@ for (const args of [['status'], ['auth', 'status'], ['key'], ['key', 'openrouter
   });
 }
 
+for (const args of [
+  ['sandbox', 'destroy', 'rtp-a', 'rtp-b', '--yes'], ['sandbox', 'stop', 'rtp-a', 'rtp-b'],
+  ['sandbox', 'start', 'rtp-a', 'extra'], ['sandbox', 'shell', 'rtp-a', 'extra'],
+  ['sandbox', 'keep-alive', 'rtp-a', 'extra'], ['sandbox', 'files', 'rtp-a', 'extra'],
+  ['sandbox', 'repos', 'rtp-a', 'extra'], ['sandbox', 'usage', 'rtp-a', 'extra'],
+  ['sandbox', 'list', 'extra'], ['sandbox', 'create', 'extra'],
+  ['sandbox', 'env-profile', 'rtp-a', 'profile', 'extra'], ['sandbox', 'model', 'rtp-a', 'model', 'extra'],
+]) {
+  test(`sandbox rejects extra operands: ${args.join(' ')}`, t => {
+    const result = run(t, args);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.equal(result.stdout, '');
+    // Each case has exactly one operand too many: the last one that isn't a flag.
+    const extra = args.filter(arg => !arg.startsWith('--')).at(-1);
+    assert.ok(result.stderr.startsWith(`raytrace sandbox ${args[1]}: unexpected argument: ${extra}\n`), result.stderr);
+    assert.match(result.stderr, /Usage: raytrace sandbox <command>/);
+  });
+}
+
+for (const args of [
+  ['sandbox', 'destroy', 'rtp-a', '--yes'], ['sandbox', 'env-profile', 'rtp-a', 'profile'],
+  ['sandbox', 'model', 'rtp-a', 'model'],
+]) {
+  test(`sandbox accepts its operands: ${args.join(' ')}`, t => {
+    const result = run(t, args);
+    assert.doesNotMatch(result.stderr, /unexpected argument|Usage:/);
+  });
+}
+
 for (const args of [['share', '--list'], ['share', 'list'], ['share', '--revoke', 'abc123'], ['share', 'revoke', 'abc123']]) {
   test(`valid share mode reaches the sign-in check: ${args.join(' ')}`, t => {
     const result = run(t, args);
