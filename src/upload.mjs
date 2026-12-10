@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { createGzip } from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 import { accessToken, login } from './auth.mjs';
+import { call } from './api.mjs';
 import { readConfig } from './config.mjs';
 import { ask, interactive } from './prompt.mjs';
 import { registry, resolveLocalSandboxId } from './local-sandbox.mjs';
@@ -200,11 +201,10 @@ async function api() {
 }
 
 async function callJson(method, path) {
-  const { url, key } = await api();
-  const response = await fetch(new URL(path, url), { method, headers: { authorization: `Bearer ${key}` } });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
+  // Sign in with the upload-specific message first, then use the shared client so
+  // network failures and broken responses are reported like every other cloud command.
+  await api();
+  return call(method, path, { autoLogin: false });
 }
 
 export async function uploadStatus() {
