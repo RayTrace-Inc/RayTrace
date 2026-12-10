@@ -813,7 +813,7 @@ class HermesSandboxTests(unittest.TestCase):
         cmd = calls[0][-1]
         self.assertIn('HERMES_HOME=/home/node/.raytace-hermes', cmd)
         self.assertIn('cp /etc/hermes/config.yaml /home/node/.raytace-hermes/config.yaml', cmd)
-        self.assertIn('hermes chat --provider custom --base-url "$HERMES_URL"', cmd)
+        self.assertIn('hermes chat --provider custom;', cmd)
         self.assertIn('-u OPENROUTER_API_KEY', cmd)
         self.assertIn('-u NOUS_API_KEY', cmd)
         self.assertNotIn('OPENAI_API_KEY', cmd)

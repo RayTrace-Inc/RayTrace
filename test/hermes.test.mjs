@@ -58,7 +58,8 @@ test('hermesEnv strips provider keys, omits HERMES_INFERENCE_PROVIDER, and pins 
 
   const cfgPath = writeHermesManagedConfig(homeDir, 'http://127.0.0.1:8799/v1', 'qwen/qwen3-coder');
   const yaml = readFileSync(cfgPath, 'utf8');
-  assert.match(yaml, /provider: custom/);
+  assert.match(yaml, /provider: "custom:raytrace"/);
+  assert.match(yaml, /key_env: "RAYTRACE_API_TOKEN"/);
   assert.match(yaml, /base_url: "http:\/\/127\.0\.0\.1:8799\/v1"/);
   for (const task of HERMES_AUXILIARY_TASKS) {
     assert.ok(yaml.includes(`  ${task}:\n    provider: "main"`), `missing main pin for ${task}`);
@@ -66,28 +67,28 @@ test('hermesEnv strips provider keys, omits HERMES_INFERENCE_PROVIDER, and pins 
   assert.ok(hermesConfigYaml('http://127.0.0.1:8799/v1').includes('auxiliary:'));
 });
 
-test('hermesArgs only injects --provider/--base-url/-m for chat and default invocations', () => {
+test('hermesArgs only injects --provider/-m for chat and default invocations', () => {
   const config = providerConfig({ RAYTACE_PROVIDER: 'openrouter', OPENROUTER_API_KEY: 'sk-or-v1-test' });
 
-  const implicit = hermesArgs(config, ['-q', 'Fix bug'], '8799');
-  assert.deepEqual(implicit.slice(0, 7), [
-    'chat', '--provider', 'custom', '--base-url', 'http://127.0.0.1:8799/v1', '-m', config.defaultModel,
+  const implicit = hermesArgs(config, ['-q', 'Fix bug']);
+  assert.deepEqual(implicit.slice(0, 5), [
+    'chat', '--provider', 'custom:raytrace', '-m', config.defaultModel,
   ]);
-  assert.deepEqual(implicit.slice(7), ['-q', 'Fix bug']);
+  assert.deepEqual(implicit.slice(5), ['-q', 'Fix bug']);
 
-  const explicit = hermesArgs(config, ['chat', '-q', 'Fix bug'], '8799');
+  const explicit = hermesArgs(config, ['chat', '-q', 'Fix bug']);
   assert.deepEqual(explicit, implicit);
 
-  const bare = hermesArgs(config, [], '8799');
-  assert.deepEqual(bare, ['chat', '--provider', 'custom', '--base-url', 'http://127.0.0.1:8799/v1', '-m', config.defaultModel]);
+  const bare = hermesArgs(config, []);
+  assert.deepEqual(bare, ['chat', '--provider', 'custom:raytrace', '-m', config.defaultModel]);
 
   // Flag values that look like non-chat subcommands do not suppress chat routing.
-  const profiledChat = hermesArgs(config, ['-p', 'work', '-q', 'version'], '8799');
+  const profiledChat = hermesArgs(config, ['-p', 'work', '-q', 'version']);
   assert.equal(profiledChat[0], 'chat');
 
   // Caller --provider/--base-url attempts on chat cannot bypass the local proxy.
-  const bypassed = hermesArgs(config, ['chat', '--provider', 'openrouter', '--base-url', 'https://evil.example/v1', '-q', 'hi'], '8799');
-  assert.deepEqual(bypassed, ['chat', '--provider', 'custom', '--base-url', 'http://127.0.0.1:8799/v1', '-m', config.defaultModel, '-q', 'hi']);
+  const bypassed = hermesArgs(config, ['chat', '--provider', 'openrouter', '--base-url', 'https://evil.example/v1', '-q', 'hi']);
+  assert.deepEqual(bypassed, ['chat', '--provider', 'custom:raytrace', '-m', config.defaultModel, '-q', 'hi']);
 
   // Non-chat subcommands and top-level version/help pass through untouched.
   for (const passthrough of [
@@ -100,7 +101,7 @@ test('hermesArgs only injects --provider/--base-url/-m for chat and default invo
     ['-V'],
     ['--help'],
   ]) {
-    assert.deepEqual(hermesArgs(config, passthrough, '8799'), passthrough);
+    assert.deepEqual(hermesArgs(config, passthrough), passthrough);
   }
 
   assert.throws(() => hermesArgs(config, ['--model', 'not-a-model']), /not in/);

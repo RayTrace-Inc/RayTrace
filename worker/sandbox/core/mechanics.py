@@ -1373,7 +1373,7 @@ def shell(sid, agent=None, env_file=None):
             command = (
                 'if [ -n "$HERMES_URL" ]; then '
                 'env -u OPENROUTER_API_KEY -u RAYTRACE_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u NOUS_API_KEY '
-                'hermes chat --provider custom --base-url "$HERMES_URL"; '
+                'hermes chat --provider custom; '
                 'else hermes chat; fi'
             )
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

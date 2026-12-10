@@ -62,11 +62,18 @@ const VALUE_FLAGS = new Set([
 
 /** Renders a Hermes `config.yaml` routing main and every auxiliary task through `baseUrl`. */
 export function hermesConfigYaml(baseUrl, model = '') {
+  const quotedUrl = JSON.stringify(baseUrl);
   const lines = [
     '# Managed by RayTrace so main and auxiliary model calls route through the local proxy.',
+    'providers:',
+    '  raytrace:',
+    '    name: "RayTrace Proxy"',
+    `    base_url: ${quotedUrl}`,
+    '    api_mode: chat_completions',
+    `    key_env: ${JSON.stringify(TOKEN_ENV)}`,
     'model:',
-    '  provider: custom',
-    `  base_url: ${JSON.stringify(baseUrl)}`,
+    '  provider: "custom:raytrace"',
+    `  base_url: ${quotedUrl}`,
     '  api_mode: chat_completions',
     ...(model ? [`  default: ${JSON.stringify(model)}`] : []),
     'auxiliary:',
@@ -124,8 +131,8 @@ export function hermesEnv(env, token, port = '8797', homeDir = null) {
   return out;
 }
 
-/** Builds CLI arguments for `hermes`: injects proxy flags only for `chat` (or default). */
-export function hermesArgs(config, args = [], port = '8797') {
+/** Builds CLI arguments for `hermes`: injects `--provider custom` and `-m` only for `chat` (or default). */
+export function hermesArgs(config, args = []) {
   if (config.mode !== 'openrouter') return args;
   const { isChat, rest } = resolveHermesInvocation(args);
   if (!isChat) return args;
@@ -151,8 +158,7 @@ export function hermesArgs(config, args = [], port = '8797') {
   }
   return [
     'chat',
-    '--provider', 'custom',
-    '--base-url', `http://127.0.0.1:${port}/v1`,
+    '--provider', 'custom:raytrace',
     ...(hasModel ? [] : ['-m', config.defaultModel]),
     ...forwarded,
   ];
