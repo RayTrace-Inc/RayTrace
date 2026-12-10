@@ -101,35 +101,27 @@ export function transcriptsToFinalize({ transcripts = [], recordedSpanIdsFor = (
 }
 
 /**
- * The sandbox containers whose agent is gone, and so whose transcripts cannot
- * grow (#381).
+ * The projects whose agent is gone, and so whose transcripts cannot grow (#381).
  *
  * A stopped container is the evidence that a sandbox agent is gone; a running
- * one is not, even across a proxy restart.
+ * one is not, even across a proxy restart. `projects` is `[{ projectId,
+ * running, containers }]` as the store groups them.
  *
- * The key is the **container id**, which is what the sandbox bridge files both
- * the transcript directory and the session under: `sandboxEntryFor` reads the
- * key of `sandboxes.json` (`rtp-<32 hex>`, created in `src/local-sandbox.mjs`)
- * and passes it as `sandbox`, so `appendSandboxTranscript` writes
- * `claude-code/<rtp-…>/<session>.jsonl` and `ingestClaudeCode` files the session
- * under the same `rtp-…`. Keying by `runtime_sandboxes.project_id` instead asks
- * for a session nobody recorded against — the project is a separate value (a
- * project name, or null), so the lookup found nothing.
+ * Two things this has to get right, both of which the first version did not:
  *
- * A container is stopped only when every one of its rows has ended: a restart
- * inserts a new row with the same id, so one ended row beside a running one is a
- * sandbox that came back and may be writing right now.
+ * - **A project is stopped only when none of its containers is running.** A
+ *   restart inserts a new container row for the same project, so an ended row
+ *   beside a running one is a sandbox that came back — finalizing it would
+ *   truncate the call the restarted container is writing.
+ * - **The key is the project, not the container.** Transcript copies live in a
+ *   directory named for the container (`rtp-…`), but the exchanges inside belong
+ *   to a session keyed by the project. Recovery has to join the two, or it looks
+ *   up a session that never recorded anything and finds nothing.
  */
-export function stoppedSandboxContainers({ containers = [] } = {}) {
-  const byId = new Map();
-  for (const row of containers ?? []) {
-    if (!row?.id) continue;
-    const seen = byId.get(row.id) ?? { ended: true, rows: 0 };
-    seen.rows += 1;
-    if (row.endedAtMs == null) seen.ended = false;
-    byId.set(row.id, seen);
-  }
-  return new Set([...byId].filter(([, state]) => state.rows > 0 && state.ended).map(([id]) => id));
+export function stoppedSandboxProjects({ projects = [] } = {}) {
+  return new Set((projects ?? [])
+    .filter((row) => row?.projectId && Number(row.running ?? 0) === 0 && Number(row.containers ?? 0) > 0)
+    .map((row) => row.projectId));
 }
 
 /**
@@ -143,6 +135,6 @@ export function stoppedSandboxContainers({ containers = [] } = {}) {
  * and this file has no such signal to offer.
  */
 export function sandboxCopiesToFinalize({ copies = [], stopped = new Set(), ...rest } = {}) {
-  const eligible = (copies ?? []).filter((copy) => copy?.container && stopped.has(copy.container));
+  const eligible = (copies ?? []).filter((copy) => copy?.projectId && stopped.has(copy.projectId));
   return transcriptsToFinalize({ transcripts: eligible, ...rest });
 }

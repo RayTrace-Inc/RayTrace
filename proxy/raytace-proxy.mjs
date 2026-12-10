@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
-import { sandboxCopiesToFinalize, stoppedSandboxContainers } from './claude-code-recovery.mjs';
+import { sandboxCopiesToFinalize, stoppedSandboxProjects } from './claude-code-recovery.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
 import { isGeminiRequest, providerConfig, routeRequest, sanitizeRoute, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
@@ -1190,11 +1190,10 @@ try {
  */
 async function recoverStrandedSandboxTurns() {
   if (!existsSync(sandboxTranscripts)) return;
-  // A container is stopped only when every one of its rows has ended; a restart
-  // inserts a new row beside the old one, and that sandbox may still be
-  // mid-call. Keyed by the container id, which is what both the transcript
-  // directory and the session are keyed by.
-  const stopped = stoppedSandboxContainers({ containers: db.sandboxStates() });
+  // A project counts as stopped only when none of its containers is running: a
+  // restart gives the sandbox a new 64-hex container id under the same `rtp-`
+  // project, so an ended row beside a live one is a sandbox that came back.
+  const stopped = stoppedSandboxProjects({ projects: db.sandboxProjects() });
   if (!stopped.size) return;
   // Only sessions the store has an unfinished turn for. Asking first keeps this
   // off the event loop: the projects directory can hold thousands of
@@ -1202,15 +1201,22 @@ async function recoverStrandedSandboxTurns() {
   // first version did.
   const wantedSessions = new Set(db.sessionsWithUnfinishedTurns().map((row) => row.sessionId));
   if (!wantedSessions.size) return;
+  // The transcript directory is named for the `rtp-` project, not the 64-hex
+  // container: the bridge files copies under the `sandboxes.json` key, which is
+  // the project id (`appendSandboxTranscript(filedUnder)`), while
+  // `runtime_sandboxes.id` is the container id (`ensureSandbox` stores it that
+  // way, and the forwarder only accepts a 64-hex container beside an `rtp-`
+  // project). Reading `join(sandboxTranscripts, box.id)` asked for a 64-hex
+  // directory that never exists.
   const copies = [];
-  for (const container of stopped) {
-    const dir = join(sandboxTranscripts, container);
+  for (const projectId of stopped) {
+    const dir = join(sandboxTranscripts, projectId);
     if (!existsSync(dir)) continue;
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (!item.isFile() || !item.name.endsWith('.jsonl')) continue;
       const sessionId = item.name.slice(0, -'.jsonl'.length);
       if (!wantedSessions.has(sessionId)) continue;
-      copies.push({ path: join(dir, item.name), sessionId, container });
+      copies.push({ path: join(dir, item.name), sessionId, projectId });
     }
   }
   if (!copies.length) return;
