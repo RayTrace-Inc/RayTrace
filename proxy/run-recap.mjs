@@ -61,7 +61,7 @@ export function recapOutline(trace) {
   // What the agent wrote in the response that proposed a call: its own account of why.
   const notesByExchange = new Map();
   for (const event of events) {
-    if (event.title?.startsWith('Tool result:')) { const raw = parsed(event.raw); if (raw?.call_id) resultsByCall.set(raw.call_id, raw); }
+    if (event.title?.startsWith('Tool result:')) { const raw = parsed(event.raw); const callId = raw?.call_id ?? raw?.tool_use_id ?? raw?.tool_call_id; if (callId) resultsByCall.set(callId, raw); }
     else if (event.title === 'Model answer' && event.exchange_id && event.detail) {
       notesByExchange.set(event.exchange_id, [...(notesByExchange.get(event.exchange_id) ?? []), event.detail]);
     }
@@ -74,7 +74,7 @@ export function recapOutline(trace) {
     // Only a sandbox can contradict the agent: outside one, nothing independent watched.
     const observed = !trace.sandboxId ? undefined
       : call.kernel_confirmed || call.verified ? { ran: true, ...(call.exit_code != null ? { exit_code: call.exit_code } : {}) }
-        : call.name === 'Bash' || /exec|shell/i.test(call.name) ? { ran: false } : undefined;
+        : /^bash$/i.test(call.name ?? '') || /exec|shell/i.test(call.name ?? '') ? { ran: false } : undefined;
     return {
       step: index + 1, tool: call.name, asked: clip(call.proposed ?? call.name, 220),
       ...(note ? { agent_said_before: clip(note, 260) } : {}),

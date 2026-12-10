@@ -365,3 +365,48 @@ test('recapOutline reads Anthropic content blocks, runner headers, legacy metada
   // Step 5: Plain output mentioning Process exited with code 2 without runner header is ok.
   assert.equal(outline.steps[4].agent_was_told.state, 'ok');
 });
+
+test('recapOutline marks unexecuted OpenCode lowercase bash as sandbox_observed.ran=false and reads tool_call_id/tool_use_id results', () => {
+  const outline = recapOutline({
+    title: 'Run tests in sandbox',
+    provider: 'openai',
+    model: 'anthropic/claude-sonnet-4-5',
+    sandboxId: 'rtp-1234567890abcdef1234567890abcdef',
+    answer: 'Tests ran.',
+    callVerifications: [
+      {
+        call_id: 'call_oc_bash',
+        exchange_id: 'ex-1',
+        name: 'bash',
+        kind: 'command',
+        proposed: 'pytest -q',
+        kernel_confirmed: false,
+        verified: false,
+      },
+      {
+        call_id: 'tu_anth_1',
+        exchange_id: 'ex-1',
+        name: 'Bash',
+        kind: 'command',
+        proposed: 'npm test',
+        kernel_confirmed: false,
+        verified: false,
+      },
+    ],
+    events: [
+      {
+        title: 'Tool result: bash',
+        raw: JSON.stringify({ role: 'tool', tool_call_id: 'call_oc_bash', content: 'Exit code 1\n1 failed' }),
+      },
+      {
+        title: 'Tool result: Bash',
+        raw: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu_anth_1', is_error: true, content: 'Exit code 2' }),
+      },
+    ],
+  });
+
+  assert.ok(outline);
+  assert.deepEqual(outline.steps[0].sandbox_observed, { ran: false });
+  assert.equal(outline.steps[0].agent_was_told.state, 'ok');
+  assert.equal(outline.steps[1].agent_was_told.state, 'failed');
+});
