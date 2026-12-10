@@ -45,7 +45,7 @@ const TOOLS = {
   grep: 'search', glob: 'search', list: 'search', webfetch: 'web', websearch: 'web', task: 'delegate',
 };
 /** Tools whose argument is a shell command line. */
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const EDITOR_TOOLS = /^(str_replace_editor|str_replace_based_edit_tool|text_editor)$/;
 
 /** The call's arguments as an object; captures can carry them JSON-encoded twice. */

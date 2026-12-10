@@ -289,3 +289,16 @@ test('the aws verbs that write are writes', () => {
     assert.equal(categoryOf(command), 'read', command);
   }
 });
+
+test('Hermes terminal tool is classified as a shell command with command preserved for Jev', () => {
+  assert.deepEqual(callCategory('terminal', { command: 'rm -rf build' }), {
+    category: 'delete',
+    source: 'rule',
+    command: null,
+  });
+  assert.deepEqual(callCategory('terminal', { command: 'my-custom-script --flag' }), {
+    category: null,
+    source: null,
+    command: 'my-custom-script --flag',
+  });
+});

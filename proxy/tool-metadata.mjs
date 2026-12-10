@@ -110,10 +110,11 @@ export function omitToolChunkIds(value) {
 // --- native tools ------------------------------------------------------------------
 
 // Tools that work on files inside the agent: no program starts, so a sandbox
-// has no process to see for them. Claude Code's, Codex's apply_patch, and OpenCode's native file tools.
+// has no process to see for them. Claude Code's, Codex's apply_patch, OpenCode's, and Hermes's native file tools.
 const FILE_TOOLS = { Read: 'read', NotebookRead: 'read', Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote',
   apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed',
-  read: 'read', write: 'wrote', edit: 'wrote', patch: 'wrote', glob: 'listed', list: 'listed', grep: 'listed' };
+  read: 'read', write: 'wrote', edit: 'wrote', patch: 'wrote', glob: 'listed', list: 'listed', grep: 'listed',
+  read_file: 'read', write_file: 'wrote', edit_file: 'wrote', search_files: 'listed', grep_files: 'listed', list_files: 'listed', list_dir: 'listed' };
 // Others that run inside the agent too; so does every MCP tool (mcp__server__tool).
 const AGENT_TOOLS = new Set(['TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode',
   'update_plan', 'view_image', 'web_search',
@@ -137,11 +138,14 @@ export function nativeFileOperation(name, argsRaw) {
   const args = toolArgs(argsRaw) ?? {};
   const path = [args.file_path, args.filePath, args.absolute_path, args.dir_path, args.notebook_path, args.path].find((value) => typeof value === 'string' && value);
   const lower = name.toLowerCase();
+  const isGrep = lower === 'grep' || lower === 'grep_files' || lower === 'search_files';
+  const isGlob = lower === 'glob' || lower === 'list_files' || lower === 'list_dir';
+  const isRead = lower === 'read' || lower === 'read_file';
   // A search that prints matching lines puts file contents in context.
-  const op = lower === 'grep' && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
-  const pattern = typeof args.pattern === 'string' ? args.pattern : null;
+  const op = isGrep && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
+  const pattern = typeof args.pattern === 'string' ? args.pattern : typeof args.query === 'string' ? args.query : null;
   if (!path && !pattern) return null;
-  const range = lower === 'read' && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
+  const range = isRead && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
   return { op, path: path ?? '.',
-    text: lower === 'grep' ? `"${pattern ?? ''}" in ${path ?? '.'}` : lower === 'glob' ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
+    text: isGrep ? `"${pattern ?? ''}" in ${path ?? '.'}` : isGlob ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
 }

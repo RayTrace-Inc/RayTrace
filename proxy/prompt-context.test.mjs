@@ -547,3 +547,36 @@ test('promptContext keeps tool_use/tool_calls JSON out of answers and deduplicat
   };
   assert.deepEqual(promptContext(chatEntry, 'Next', '').answers, []);
 });
+
+test('promptContext attributes Hermes native read_file/write_file/search_files tool calls to files', () => {
+  const hermesEntry = {
+    payload: {
+      model: 'hermes-3',
+      messages: [
+        { role: 'user', content: 'Inspect src/app.ts' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id: 'h1', type: 'function', function: { name: 'read_file', arguments: '{"path":"src/app.ts"}' } },
+            { id: 'h2', type: 'function', function: { name: 'write_file', arguments: '{"path":"src/out.ts","content":"x"}' } },
+            { id: 'h3', type: 'function', function: { name: 'search_files', arguments: '{"query":"TODO","path":"src"}' } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'h1', content: 'const app = 1;' },
+        { role: 'tool', tool_call_id: 'h2', content: 'ok' },
+        { role: 'tool', tool_call_id: 'h3', content: 'src/app.ts:1' },
+      ],
+    },
+  };
+  const ctx = promptContext(hermesEntry);
+  assert.deepEqual(
+    ctx.files.map((f) => ({ op: f.op, path: f.path })),
+    [
+      { op: 'read', path: 'src/app.ts' },
+      { op: 'listed', path: 'src' },
+      { op: 'wrote', path: 'src/out.ts' },
+    ],
+  );
+  assert.ok(ctx.file_chars > 0);
+});
