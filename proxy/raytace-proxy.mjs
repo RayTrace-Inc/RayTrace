@@ -8,11 +8,12 @@ import { ensureToken } from './local-token.mjs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
-import { realpathSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { transcriptsToFinalize } from './claude-code-recovery.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
 import { isGeminiRequest, providerConfig, routeRequest, sanitizeRoute, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
@@ -1166,10 +1167,54 @@ try {
   }
   while (jobs.size > 30) jobs.delete(jobs.keys().next().value);
 } catch (error) { console.error(`Experiment history could not be read: ${error.message}`); }
+/**
+ * Finalizes transcripts whose agent is gone (#381).
+ *
+ * `exchangesFromTranscript` holds a transcript's last call group back until a
+ * later call or a final hook proves it complete, which is right while the agent
+ * is alive. An agent killed mid-turn never sends that hook, so its last call —
+ * and, when it was the turn's only call, the prompt itself — was never
+ * recorded. At startup the proxy is itself proof the agent cannot write again,
+ * so a transcript whose last group was held back is re-read as final.
+ *
+ * Only transcripts of sessions the store already has are touched: a transcript
+ * RayTrace never recorded is not this proxy's to file. Re-reading is safe
+ * because ingest is write-once per `span_id`, so an intact transcript records
+ * nothing twice.
+ */
+async function recoverStrandedTurnCopies() {
+  const dirs = [{ dir: claudeProjects, sandbox: false }, { dir: sandboxTranscripts, sandbox: true }]
+    .filter((entry) => existsSync(entry.dir));
+  // Claude Code keeps one directory per project under `projects/`, so the
+  // transcripts are one level down, not at the top.
+  const transcripts = [];
+  const walk = (dir, depth = 0) => {
+    for (const item of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, item.name);
+      if (item.isDirectory() && depth < 3) { walk(path, depth + 1); continue; }
+      if (!item.name.endsWith('.jsonl')) continue;
+      transcripts.push({ path, sessionId: item.name.slice(0, -'.jsonl'.length) });
+    }
+  };
+  for (const entry of dirs) walk(entry.dir);
+  if (!transcripts.length) return;
+  const wanted = transcriptsToFinalize({
+    transcripts,
+    // The store counts exchanges, which is what the transcript's calls became.
+    recordedCallsFor: (sessionId) => db.exchangeCountForAgentSession(sessionId),
+    parse: (path) => parseTranscript(readFileSync(path, 'utf8')),
+  });
+  for (const path of wanted) {
+    ingestClaudeCode(path, { final: true });
+  }
+  if (wanted.length) console.log(`Recovered ${wanted.length} transcript(s) left open by an agent that stopped without finishing.`);
+}
+
 server.listen(port, '127.0.0.1', () => {
   const stats = db.stats();
   console.log(`RayTrace proxy listening on http://127.0.0.1:${server.address().port}`);
   playground.recover().catch((error) => console.error(`Playground forks could not be checked: ${error.message}`));
+  recoverStrandedTurnCopies().catch((error) => console.error(`Transcripts left open could not be recovered: ${error.message}`));
   console.log(`Store: ${dbFile} (journal=${db.journal}, ${stats.sessions} sessions, ${stats.turns} turns, ${stats.exchanges} exchanges, ${stats.processes} sandbox processes)`);
 });
 // gVisor sandbox evidence (worker/sandbox/): discovers the local sandboxes from the
