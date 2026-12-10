@@ -4,14 +4,16 @@ export function closestCommand(input, commands) {
   const completion = commands.filter((command) => command.startsWith(input) && command.length - input.length <= 2)
     .sort((a, b) => a.length - b.length)[0];
   if (completion) return completion;
-  let closest;
-  let bestDistance = 3;
-  for (const command of commands) {
-    if (Math.abs(command.length - input.length) > 2) continue;
-    const distance = editDistance(input, command);
-    if (distance < bestDistance) { closest = command; bestDistance = distance; }
-  }
-  return closest;
+  // Two commands can be equally close (`stare` is one edit from both `share`
+  // and `start`), and the loop kept whichever came first, so the suggestion a
+  // typo produced depended on the order of the command list. Sort the
+  // candidates first, so the same input always suggests the same command.
+  const nearest = commands
+    .filter((command) => Math.abs(command.length - input.length) <= 2)
+    .map((command) => ({ command, distance: editDistance(input, command) }))
+    .filter((entry) => entry.distance < 3)
+    .sort((a, b) => a.distance - b.distance || a.command.localeCompare(b.command));
+  return nearest[0]?.command;
 }
 
 function editDistance(input, command) {
