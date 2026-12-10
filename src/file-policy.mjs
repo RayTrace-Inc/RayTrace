@@ -312,8 +312,9 @@ function normalizeRule(raw, index) {
     throw new FilePolicyError(`Rule #${index + 1} (${pattern}) needs an "action".`);
   }
   const reason = raw.reason == null || raw.reason === '' ? null : String(raw.reason);
+  const trimmed = pattern.trim();
   return {
-    pattern: pattern.trim(),
+    pattern: trimmed.endsWith('/') ? `${trimmed}**` : trimmed,
     action: normalizeAction(raw.action, `rule #${index + 1}`),
     operations: normalizeOperations(raw.operations, index + 1),
     reason,
@@ -613,12 +614,7 @@ function ruleMatches(rule, { target, relPath, insideWorkspace, homeDir, caseInse
   const raw = String(rule.pattern ?? '').trim();
   if (!raw) return false;
   const expanded = expandHomeTokens(raw, homeDir);
-  let pattern = toPosix(expanded).replace(/^\.\//, '');
-  // A trailing slash means "this directory and everything under it", the
-  // .gitignore / Docker convention. Without this, `secrets/` normalizes to
-  // `secrets` and silently matches nothing beneath it, so a deny rule written
-  // that way would protect none of the directory's contents.
-  if (pattern.endsWith('/')) pattern = `${pattern}**`;
+  const pattern = toPosix(expanded).replace(/^\.\//, '');
   const options = { caseInsensitive };
   if (isAbsoluteLike(expanded)) {
     return matchGlob(posix.normalize(pattern), toPosix(target), options);

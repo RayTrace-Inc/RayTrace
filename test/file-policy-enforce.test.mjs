@@ -37,6 +37,19 @@ const entryFor = (result, path) => [...result.denied, ...result.deniedOperations
 // the project's own rules, so they look at workspace entries only.
 const workspaceDenied = (result) => result.denied.filter((entry) => entry.scope === 'workspace');
 
+test('a trailing slash gets the same sandbox enforcement plan as a recursive directory glob', (t) => {
+  const root = project(t);
+  const files = ['secrets/key.txt', 'secrets/nested/other.txt', 'src/app.js'];
+  for (const file of files) write(root, file);
+  const text = (pattern) => `rules:\n  - pattern: "${pattern}"\n    action: deny\n`;
+  const actual = plan(root, text('secrets/'), files);
+  const expected = plan(root, text('secrets/**'), files);
+  assert.deepEqual(actual, expected);
+  assert.equal(entryFor(actual, 'secrets')?.scope, 'workspace');
+  assert.deepEqual(actual.lockFiles, files.slice(0, 2));
+  assert.deepEqual(guardrailsForPlan(actual), guardrailsForPlan(expected));
+});
+
 test('a literal deny becomes a directory entry, and its files are excluded', (t) => {
   const root = project(t);
   write(root, 'secrets/prod.env');
