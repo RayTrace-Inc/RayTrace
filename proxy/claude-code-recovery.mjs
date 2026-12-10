@@ -101,18 +101,27 @@ export function transcriptsToFinalize({ transcripts = [], recordedSpanIdsFor = (
 }
 
 /**
- * The sandbox ids whose container is stopped, and so whose transcripts cannot
- * grow (#381).
+ * The projects whose agent is gone, and so whose transcripts cannot grow (#381).
  *
  * A stopped container is the evidence that a sandbox agent is gone; a running
- * one is not, even across a proxy restart. `sandboxes` is `[{ id, endedAtMs }]`
- * as the store reports them — a sandbox with an end time has been stopped or
- * removed. The sandbox transcript directory is keyed by that same id
- * (`appendSandboxTranscript` files a copy under `filedUnder`, which is the
- * sandbox or its playground fork), so the ids double as directory names.
+ * one is not, even across a proxy restart. `projects` is `[{ projectId,
+ * running, containers }]` as the store groups them.
+ *
+ * Two things this has to get right, both of which the first version did not:
+ *
+ * - **A project is stopped only when none of its containers is running.** A
+ *   restart inserts a new container row for the same project, so an ended row
+ *   beside a running one is a sandbox that came back — finalizing it would
+ *   truncate the call the restarted container is writing.
+ * - **The key is the project, not the container.** Transcript copies live in a
+ *   directory named for the container (`rtp-…`), but the exchanges inside belong
+ *   to a session keyed by the project. Recovery has to join the two, or it looks
+ *   up a session that never recorded anything and finds nothing.
  */
-export function stoppedSandboxIds({ sandboxes = [] } = {}) {
-  return new Set((sandboxes ?? []).filter((box) => box?.id && box.endedAtMs != null).map((box) => box.id));
+export function stoppedSandboxProjects({ projects = [] } = {}) {
+  return new Set((projects ?? [])
+    .filter((row) => row?.projectId && Number(row.running ?? 0) === 0 && Number(row.containers ?? 0) > 0)
+    .map((row) => row.projectId));
 }
 
 /**
@@ -126,6 +135,6 @@ export function stoppedSandboxIds({ sandboxes = [] } = {}) {
  * and this file has no such signal to offer.
  */
 export function sandboxCopiesToFinalize({ copies = [], stopped = new Set(), ...rest } = {}) {
-  const eligible = (copies ?? []).filter((copy) => copy?.sandboxId && stopped.has(copy.sandboxId));
+  const eligible = (copies ?? []).filter((copy) => copy?.projectId && stopped.has(copy.projectId));
   return transcriptsToFinalize({ transcripts: eligible, ...rest });
 }

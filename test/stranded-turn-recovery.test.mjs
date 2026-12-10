@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { exchangesFromTranscript } from '../proxy/claude-code-adapter.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { callIdsIn, sandboxCopiesToFinalize, stoppedSandboxIds, transcriptsToFinalize, writtenCalls } from '../proxy/claude-code-recovery.mjs';
+import { callIdsIn, sandboxCopiesToFinalize, stoppedSandboxProjects, transcriptsToFinalize, writtenCalls } from '../proxy/claude-code-recovery.mjs';
 import { stableId } from '../proxy/claude-code-adapter.mjs';
 
 const at = (s) => `2026-12-09T10:00:${String(s).padStart(2, '0')}.000Z`;
@@ -170,16 +170,18 @@ test('callIdsIn gives the span ids the adapter files, not raw request ids', () =
   assert.equal(callIdsIn([], session).size, 0);
 });
 
-test('only a stopped sandbox counts as evidence its agent is gone', () => {
-  // A proxy restart is not proof: a host session or a sandbox VM outlives it.
-  // A finished container is, and `ended_at_ms` is what the store records then.
-  const sandboxes = [
-    { id: 'box-running', endedAtMs: null },
-    { id: 'box-stopped', endedAtMs: 1_700_000_000_000 },
-    { id: 'box-never-started' },
+test('a project is stopped only when none of its containers is running', () => {
+  // A proxy restart is not proof, and neither is one ended container row: a
+  // sandbox that restarts gets a new row for the same project, so an ended row
+  // beside a running one is a sandbox that came back and may still be writing.
+  const projects = [
+    { projectId: 'rtp-running', containers: 1, running: 1 },
+    { projectId: 'rtp-stopped', containers: 1, running: 0 },
+    { projectId: 'rtp-restarted', containers: 2, running: 1 },
+    { projectId: 'rtp-restarted-stopped', containers: 2, running: 0 },
   ];
-  assert.deepEqual([...stoppedSandboxIds({ sandboxes })], ['box-stopped']);
-  assert.equal(stoppedSandboxIds({ sandboxes: [] }).size, 0);
+  assert.deepEqual([...stoppedSandboxProjects({ projects })], ['rtp-stopped', 'rtp-restarted-stopped']);
+  assert.equal(stoppedSandboxProjects({ projects: [] }).size, 0);
 });
 
 test('a running sandbox transcript is never finalized, even when incomplete', () => {
@@ -187,13 +189,13 @@ test('a running sandbox transcript is never finalized, even when incomplete', ()
   // stores a truncated call permanently, because recording is write-once per
   // span_id. A running sandbox may be mid-call right now.
   const copies = [
-    { path: '/t/box-running/s.jsonl', sessionId: session, sandboxId: 'box-running' },
-    { path: '/t/box-stopped/s.jsonl', sessionId: session, sandboxId: 'box-stopped' },
+    { path: '/t/box-running/s.jsonl', sessionId: session, projectId: 'rtp-running' },
+    { path: '/t/box-stopped/s.jsonl', sessionId: session, projectId: 'rtp-stopped' },
   ];
   const parse = () => killedMidTurn();
   const wanted = sandboxCopiesToFinalize({
     copies,
-    stopped: new Set(['box-stopped']),
+    stopped: new Set(['rtp-stopped']),
     recordedSpanIdsFor: () => new Set(),
     parse,
   });
@@ -201,10 +203,10 @@ test('a running sandbox transcript is never finalized, even when incomplete', ()
 });
 
 test('a stopped sandbox with every call already on file is not re-read', () => {
-  const copies = [{ path: '/t/box-stopped/s.jsonl', sessionId: session, sandboxId: 'box-stopped' }];
+  const copies = [{ path: '/t/box-stopped/s.jsonl', sessionId: session, projectId: 'rtp-stopped' }];
   const wanted = sandboxCopiesToFinalize({
     copies,
-    stopped: new Set(['box-stopped']),
+    stopped: new Set(['rtp-stopped']),
     recordedSpanIdsFor: () => new Set(spansOf(killedMidTurn())),
     parse: () => killedMidTurn(),
   });
@@ -224,4 +226,42 @@ test('the store reports unfinished turns and per-session span ids', () => withSt
 
   const unfinished = store.sessionsWithUnfinishedTurns();
   assert.ok(unfinished.some((row) => row.sessionId === session), 'the killed turn is unfinished');
+}));
+
+test('a real stopped sandbox is found through the store, keyed by project', () => withStore(async (store) => {
+  // The point of this test is that nothing here is stubbed. The first version
+  // passed only because `sandboxStates()` was stubbed with `box-stopped` as both
+  // the row id and the directory name; against a real store the directory is a
+  // `rtp-` container id while the session is keyed by the project, so the lookup
+  // asked for a session that had recorded nothing and found no transcript at all.
+  const CONTAINER = 'rtp-abc123';
+  const PROJECT = 'proj-abc123';
+  // A real container row: the store keys `id` by container, `project_id` by project.
+  store.recordProcessStart({ containerId: CONTAINER, projectId: PROJECT, raw: { pid: 1, process_start_ns: '1' } });
+  // The sandbox is stopped, which is what proves its agent is gone.
+  store.loseOpenProcesses({ containerId: CONTAINER, reason: 'sandbox stopped', ended: true });
+
+  const states = store.sandboxStates();
+  assert.equal(states.length, 1);
+  assert.equal(states[0].id, CONTAINER, 'the transcript directory is named for the container');
+  assert.equal(states[0].projectId, PROJECT, 'the session is keyed by the project');
+  assert.notEqual(states[0].id, states[0].projectId, 'id and project must differ, as in a real run');
+
+  const projects = store.sandboxProjects();
+  assert.deepEqual([...stoppedSandboxProjects({ projects })], [PROJECT], 'a stopped container makes its project recoverable');
+}));
+
+test('a restarted sandbox is not recovered while its new container still runs', () => withStore(async (store) => {
+  // The same project, two containers: the first ended, the second is alive. The
+  // transcript the live one may be writing must not be finalized.
+  const PROJECT = 'proj-restart';
+  store.recordProcessStart({ containerId: 'rtp-old', projectId: PROJECT, raw: { pid: 1, process_start_ns: '1' } });
+  store.recordProcessStart({ containerId: 'rtp-new', projectId: PROJECT, raw: { pid: 1, process_start_ns: '2' } });
+  store.loseOpenProcesses({ containerId: 'rtp-old', reason: 'container replaced', ended: true });
+
+  const stopped = stoppedSandboxProjects({ projects: store.sandboxProjects() });
+  assert.equal(stopped.size, 0, 'a running container for the project means the agent may still write');
+
+  store.loseOpenProcesses({ containerId: 'rtp-new', reason: 'sandbox stopped', ended: true });
+  assert.deepEqual([...stoppedSandboxProjects({ projects: store.sandboxProjects() })], [PROJECT]);
 }));

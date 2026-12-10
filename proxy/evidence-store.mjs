@@ -1145,7 +1145,34 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
      * be mid-call.
      */
     sandboxStates() {
-      return q('SELECT id, ended_at_ms AS endedAtMs FROM runtime_sandboxes').all();
+      return q('SELECT id, project_id AS projectId, ended_at_ms AS endedAtMs FROM runtime_sandboxes').all();
+    },
+
+    /**
+     * Sandboxes grouped by project, with the one fact recovery needs (#381):
+     * whether the project's agent can still write.
+     *
+     * A transcript copy is filed under the sandbox's `rtp-` id, but the session
+     * those exchanges belong to is keyed by the sandbox's `project_id`
+     * (`filedUnder` is the sandbox id for the *directory*, while
+     * `recordSnapshot`/`ingestClaudeCode` file the session under the id the
+     * caller passes). Recovering by container id alone therefore looked up the
+     * wrong session and found nothing to finalize.
+     *
+     * A sandbox can also be restarted, and a restart inserts a *new* container
+     * row with the same `project_id`. Treating one ended row as proof would
+     * finalize a transcript the restarted container is still writing, which is
+     * the truncated-call failure this whole change exists to avoid — so a
+     * project counts as stopped only when every one of its rows has ended.
+     */
+    sandboxProjects() {
+      return q(`SELECT project_id AS projectId,
+          MIN(ended_at_ms) AS firstEndedAtMs,
+          COUNT(*) AS containers,
+          SUM(CASE WHEN ended_at_ms IS NULL THEN 1 ELSE 0 END) AS running
+        FROM runtime_sandboxes
+        WHERE project_id IS NOT NULL
+        GROUP BY project_id`).all();
     },
 
     /**
