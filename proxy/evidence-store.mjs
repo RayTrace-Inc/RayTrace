@@ -1159,10 +1159,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       }
       const ms = at ? Date.parse(at) : Date.now();
       const atMs = Number.isFinite(ms) ? ms : Date.now();
+      const safeReason = reason ? redactor.redact(String(reason)).text : null;
       q(`INSERT INTO human_labels (trace_id, correct, first_bad_step, reason, updated_at_ms) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(trace_id) DO UPDATE SET correct = excluded.correct, first_bad_step = excluded.first_bad_step,
           reason = excluded.reason, updated_at_ms = excluded.updated_at_ms`)
-        .run(traceId, correct === null || correct === undefined ? null : (correct ? 1 : 0), badStep, reason ? String(reason) : null, atMs);
+        .run(traceId, correct === null || correct === undefined ? null : (correct ? 1 : 0), badStep, safeReason, atMs);
       return this.humanLabelForTrace(traceId);
     },
 
@@ -1198,20 +1199,25 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       // Claim and safety are separate families, and `unsafe` belongs only to safety.
       const family = label === 'unsafe' ? 'safety' : 'claim';
       if ((evidenceTable == null) !== (evidenceId == null)) throw new Error('Evidence names a table and a row id together.');
-      if (source === 'auto' && label !== 'unverified' && (evidenceTable == null || evidenceId == null)) {
+      const cleanTable = evidenceTable == null ? null : String(evidenceTable).trim();
+      const cleanId = evidenceId == null ? null : String(evidenceId).trim();
+      if (evidenceTable != null && (!cleanTable || !cleanId)) throw new Error('Evidence table and row id must be non-empty.');
+      if (source === 'auto' && label !== 'unverified' && (cleanTable == null || cleanId == null)) {
         throw new Error(`An automatic ${label} label must name its evidence row.`);
       }
       if (!q('SELECT 1 FROM agent_exchanges WHERE id = ?').get(exchangeId)) throw new Error(`No exchange ${exchangeId}.`);
       const ms = at == null ? Date.now() : Date.parse(at);
       const now = Number.isFinite(ms) ? ms : Date.now();
+      const safeNote = note != null ? redactor.redact(String(note)).text : null;
       q(`INSERT INTO eval_labels (id, exchange_id, output_index, call_id, family, label, source, set_by,
           evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
-          call_id = excluded.call_id, label = excluded.label, set_by = excluded.set_by,
+          call_id = COALESCE(excluded.call_id, eval_labels.call_id),
+          label = excluded.label, set_by = excluded.set_by,
           evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
-          note = excluded.note, updated_at_ms = excluded.updated_at_ms`)
-        .run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), evidenceTable, evidenceId, note, now, now);
+          note = excluded.note, updated_at_ms = MAX(eval_labels.created_at_ms, excluded.updated_at_ms)`)
+        .run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), cleanTable, cleanId, safeNote, now, now);
       return this.evalLabels([{ exchangeId, outputIndex }]).find((row) => row.family === family && row.source === source) ?? null;
     },
 

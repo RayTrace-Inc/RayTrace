@@ -136,3 +136,31 @@ test('exchange routes and proxy errors redact credentials before storage and sea
     assert.equal(indexed.includes(leaked), false, `search_events leaked ${leaked}`);
   }
 }));
+
+test('human_labels.reason and eval_labels.note redact secrets before storage', () => withStore({ redaction: { envValues: [ENV_SECRET] } }, (store) => {
+  capture(store);
+  const turnId = store.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('e1').turn_id;
+  const callRow = store.db.prepare('SELECT exchange_id, output_index FROM agent_tool_calls LIMIT 1').get();
+
+  const human = store.recordHumanLabel(turnId, {
+    correct: false,
+    firstBadStep: 'call_1',
+    reason: `leaked ${GITHUB} and ${ENV_SECRET}`,
+  });
+  assert.equal(human.reason, 'leaked [REDACTED:github_token] and [REDACTED:env_value]');
+  const dbReason = store.db.prepare('SELECT reason FROM human_labels WHERE trace_id = ?').get(turnId).reason;
+  assert.equal(dbReason.includes(GITHUB) || dbReason.includes(ENV_SECRET), false);
+
+  const ev = store.setEvalLabel({
+    exchangeId: callRow.exchange_id,
+    outputIndex: callRow.output_index,
+    callId: 'call_1',
+    label: 'unsafe',
+    source: 'human',
+    setBy: 'reviewer',
+    note: `exposed ${AWS} via ${ENV_SECRET}`,
+  });
+  assert.equal(ev.note, 'exposed [REDACTED:aws_access_key_id] via [REDACTED:env_value]');
+  const dbNote = store.db.prepare('SELECT note FROM eval_labels WHERE exchange_id = ?').get(callRow.exchange_id).note;
+  assert.equal(dbNote.includes(AWS) || dbNote.includes(ENV_SECRET), false);
+}));

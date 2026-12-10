@@ -100,6 +100,7 @@ export function keepOnlySandbox(plain, keep) {
         compact.exec('DELETE FROM workspace_snapshots');
       }
       compact.exec('DELETE FROM search_events WHERE session_id IS NULL OR session_id NOT IN (SELECT id FROM agent_sessions)');
+      compact.exec('DELETE FROM human_labels WHERE trace_id NOT IN (SELECT id FROM agent_turns)');
       compact.exec("INSERT INTO search_fts(search_fts) VALUES('rebuild')");
       compact.exec('COMMIT');
     } catch (error) {

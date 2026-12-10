@@ -644,3 +644,45 @@ test('eval labels follow their exchange and are removed with the session', () =>
   // Reading one step never returns another's label.
   assert.deepEqual(store.effectiveEvalLabels([dropStep]), []);
 }));
+
+test('setEvalLabel rejects blank evidence identifiers, preserves call_id on update, and survives non-monotonic timestamps', () => withStore((store) => {
+  captureDemo(store);
+  const [step] = evalSteps(store);
+
+  // Blank or whitespace-only evidenceTable / evidenceId must fail loudly rather than writing invalid auto evidence.
+  for (const bad of [
+    { evidenceTable: '', evidenceId: 'attr-1' },
+    { evidenceTable: 'runtime_attributions', evidenceId: '' },
+    { evidenceTable: 'runtime_attributions', evidenceId: '   ' },
+  ]) {
+    assert.throws(
+      () => store.setEvalLabel({ ...step, label: 'verified', setBy: 'rule:x@1', ...bad }),
+      /non-empty/,
+    );
+  }
+
+  const created = store.setEvalLabel({
+    ...step,
+    label: 'verified',
+    setBy: 'rule:x@1',
+    evidenceTable: 'runtime_attributions',
+    evidenceId: 'attr-1',
+    at: '2026-01-02T00:00:00Z',
+  });
+  assert.equal(created.callId, step.callId);
+
+  // Re-labelling without callId and with an earlier timestamp must preserve callId and satisfy updated_at_ms >= created_at_ms.
+  const updated = store.setEvalLabel({
+    exchangeId: step.exchangeId,
+    outputIndex: step.outputIndex,
+    label: 'contradicted',
+    setBy: 'rule:x@2',
+    evidenceTable: 'workspace_snapshots',
+    evidenceId: 'snap-2',
+    at: '2026-01-01T00:00:00Z',
+  });
+  assert.equal(updated.label, 'contradicted');
+  assert.equal(updated.callId, step.callId);
+  assert.equal(updated.createdAt, '2026-01-02T00:00:00.000Z');
+  assert.equal(updated.updatedAt, '2026-01-02T00:00:00.000Z');
+}));
