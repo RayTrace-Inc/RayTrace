@@ -104,12 +104,53 @@ const INSTALLERS = set('apt apt-get brew yum dnf apk pacman conda mamba gem comp
 //
 // A read-only subcommand reads, one that changes something writes, and the
 // rest run: `terraform plan` vs `terraform apply`, `kubectl get` vs `kubectl apply`.
-const INFRA = set('terraform tofu pulumi kubectl kustomize helm helmfile skaffold ansible-playbook aws gcloud az doctl');
+const INFRA = set('terraform tofu pulumi kubectl kustomize helm helmfile skaffold ansible-playbook');
+/**
+ * Cloud CLIs whose first word is a *service*, not a verb: `aws s3 rm`, `gcloud
+ * compute instances delete`, `az vm delete`. Reading the first plain word as the
+ * verb made every one of them `run`, including the deletes. The action is the
+ * last plain word instead. (`doctl` is not here: it is `doctl compute droplet
+ * delete`, so it is handled by the same rule and is included for that shape.)
+ */
+const CLOUD = set('aws gcloud az doctl');
 const DEPLOY = set('vercel netlify fly railway render wrangler serverless sls sam eb now surge');
+/**
+ * Flags and their values, which are not the command's verb. `kubectl -n prod
+ * delete pod x` takes its action from `delete`, not from `-n` or `prod`; the
+ * same shape broke `terraform -chdir`, `aws --profile` and `kubectl --context`.
+ */
+const INFRA_FLAG = /^--?[a-z]/i;
 /** Subcommands that only look: the tool's own verb, a plan, a diff, a list. */
-const INFRA_READ = /^(?:plan|get|describe|logs|show|status|list|ls|output|state\s+list|version|--version|fmt|validate|diff|what-if|inspect|ps|info|explain|top)$/i;
+const INFRA_READ = /^(?:plan|get|describe|logs|show|status|list|ls|output|version|fmt|validate|diff|what-if|inspect|ps|info|explain|top|tail|check|view|history|config\s+view|state\s+list|state\s+show)$/i;
 /** Subcommands that change something, on this machine or in the world. */
-const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback)$/i;
+const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|pull|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback|annotate|label|patch|edit|exec|run|start|stop|restart|rm|mv|cp|set|prune|kill)$/i;
+
+/**
+ * The command's own verb: its plain words with the flags and their values
+ * dropped, or null when there is nothing left to read.
+ *
+ * A flag whose value is the next word (`-n prod`, `--context ctx`) would
+ * otherwise lend its value to the verb, which is how `kubectl -n prod delete`
+ * came back `run`.
+ */
+function infraVerb(args) {
+  const words = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index];
+    if (INFRA_FLAG.test(word)) {
+      // `--flag=value` carries its own value; otherwise skip the next word too,
+      // unless that word is a flag itself or the last one.
+      if (!word.includes('=') && args[index + 1] && !INFRA_FLAG.test(args[index + 1])) index += 1;
+      continue;
+    }
+    if (/^\w+=/.test(word)) continue;
+    // A path or URL is not a verb: `aws s3 rm s3://bucket/key` names its action
+    // with `rm`, and the object it acts on must not be read as another candidate.
+    if (/^(?:[a-z][\w+.-]*:\/\/|~?\/|\.{1,2}\/)/i.test(word)) continue;
+    words.push(word);
+  }
+  return words;
+}
 const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link dedupe prune sync lock create require');
 /** A file run by its path: ./check.sh, /opt/tool/run, scripts/build.py. */
 const SCRIPT_PATH = /\/|\.(sh|bash|py|js|mjs|cjs|ts|rb|pl|php)$/;
@@ -182,13 +223,41 @@ function programCategory(words) {
   // list only looks, an apply or a deploy changes something, and anything
   // else (a login, a version, a provider's own verb) runs. Safer than leaving
   // the whole line unplaced, which is what happened before.
-  if (INFRA.has(program)) {
-    const verb = firstPlain(args) ?? '';
+  if (INFRA.has(program) || CLOUD.has(program)) {
+    const words = infraVerb(args);
+    // A cloud CLI names a service, then its words, then the action: `aws s3 rm`,
+    // `gcloud compute instances delete` — and the last word may be the object
+    // (`delete instance-1`), so the action is the last word that is a verb at
+    // all. The rest take their flags before it, so the first word is theirs.
+    const verb = CLOUD.has(program)
+      ? [...words].reverse().find((word) => INFRA_READ.test(word) || INFRA_WRITE.test(word)) ?? ''
+      : words[0] ?? '';
+    // `terraform state list` and `terraform state show` only look; `state rm`
+    // and `state mv` change what Terraform remembers, so they write.
+    const pair = /^state$/i.test(words[0] ?? '') && words[1] ? `${words[0]} ${words[1]}` : null;
+    // The pair first: `state list` reads but `state rm` writes, and the bare
+    // `list`/`rm` beside them would decide it either way on its own.
+    if (pair) {
+      if (INFRA_READ.test(pair)) return 'read';
+      if (INFRA_WRITE.test(pair)) return 'write';
+      // `state mv` and `state push` are not listed by pair, so fall through to
+      // the second word, which the write set does hold.
+      if (INFRA_WRITE.test(words[1])) return 'write';
+      if (INFRA_READ.test(words[1])) return 'read';
+    }
     if (INFRA_READ.test(verb)) return 'read';
     if (INFRA_WRITE.test(verb)) return 'write';
     return 'run';
   }
-  if (DEPLOY.has(program)) return firstPlain(args) ? 'write' : 'run';
+  if (DEPLOY.has(program)) {
+    // A deploy CLI's first plain word is its verb: `vercel deploy` writes,
+    // `vercel logs` and `fly status` only look, and a bare `vercel` runs.
+    const verb = firstPlain(args) ?? '';
+    if (!verb) return 'run';
+    if (INFRA_READ.test(verb)) return 'read';
+    if (INFRA_WRITE.test(verb)) return 'write';
+    return 'write';
+  }
   if (program === 'git') return ['grep', 'ls-files', 'ls-tree'].includes(sub) ? 'search' : 'git';
   if (GIT.has(program)) return 'git';
   if (program === 'find' || program === 'fd' || program === 'fdfind') {

@@ -121,9 +121,13 @@ test('deploy CLIs write, and a bare invocation only runs', () => {
 test('an infrastructure verb this file does not name falls back to run, never null', () => {
   // A provider's own subcommands come and go; an unnamed one must still be
   // placed, because `null` is what put the line to Jev in the first place.
-  for (const command of ['aws s3 sync . s3://bucket', 'gcloud auth login', 'az group list', 'terraform init', 'pulumi up']) {
+  for (const command of ['gcloud auth login', 'terraform init', 'pulumi up']) {
     assert.equal(categoryOf(command), 'run', command);
   }
+  // Corrigible by review, both now placed by their real verb: `sync` uploads,
+  // so it writes, and `list` reads.
+  assert.equal(categoryOf('aws s3 sync . s3://bucket'), 'write');
+  assert.equal(categoryOf('az group list'), 'read');
 });
 
 test('the commands that already worked are unchanged', () => {
@@ -154,4 +158,62 @@ test('the infra rule does not disturb what the earlier rules already placed', ()
   assert.equal(categoryOf('pwd'), 'run');
   assert.equal(categoryOf('echo hello'), 'run');
   assert.equal(categoryOf('sleep 1'), 'run');
+});
+
+test('a flag and its value are not the command verb', () => {
+  // `kubectl -n prod delete pod x` took `-n` as the verb and came back `run`;
+  // the same shape broke `terraform -chdir`, `aws --profile` and `--context`.
+  assert.equal(categoryOf('kubectl -n prod delete pod x'), 'write');
+  assert.equal(categoryOf('kubectl -n prod get pods'), 'read');
+  assert.equal(categoryOf('kubectl --context prod apply -f x.yaml'), 'write');
+  assert.equal(categoryOf('terraform -chdir=infra apply'), 'write');
+  assert.equal(categoryOf('terraform -chdir=infra plan'), 'read');
+  // A flag that carries its value inline must not swallow the verb.
+  assert.equal(categoryOf('kubectl -f nginx.yaml apply'), 'write');
+});
+
+test('a cloud CLI takes its action from its last verb, not its first word', () => {
+  // `aws`, `gcloud` and `az` name a service first (`s3`, `compute`, `vm`), so
+  // the first word said nothing and every delete read as `run`.
+  assert.equal(categoryOf('aws s3 rm s3://bucket/key'), 'write');
+  assert.equal(categoryOf('aws s3 ls'), 'read');
+  assert.equal(categoryOf('gcloud compute instances delete instance-1'), 'write');
+  assert.equal(categoryOf('gcloud compute instances list'), 'read');
+  assert.equal(categoryOf('az vm delete --name web'), 'write');
+  assert.equal(categoryOf('az group list'), 'read');
+  // A profile before the service does not change it.
+  assert.equal(categoryOf('aws --profile prod s3 rm s3://bucket/key'), 'write');
+});
+
+test('a deploy CLI reads when its verb reads', () => {
+  // Everything with a first word was a write, so `vercel logs` and `fly status`
+  // claimed to change production while only reading it.
+  for (const command of ['vercel logs', 'fly status', 'netlify status', 'wrangler tail']) {
+    assert.equal(categoryOf(command), 'read', command);
+  }
+  for (const command of ['vercel deploy', 'fly deploy', 'netlify deploy --prod']) {
+    assert.equal(categoryOf(command), 'write', command);
+  }
+  assert.equal(categoryOf('vercel'), 'run');
+});
+
+test('terraform state is decided by its second word', () => {
+  // `state list` and `state show` only look; `state rm`, `state mv` and
+  // `state push` change what Terraform remembers, so they write.
+  assert.equal(categoryOf('terraform state list'), 'read');
+  assert.equal(categoryOf('terraform state show aws_instance.web'), 'read');
+  assert.equal(categoryOf('terraform state rm aws_instance.web'), 'write');
+  assert.equal(categoryOf('terraform state mv a b'), 'write');
+  assert.equal(categoryOf('terraform state push state.tfstate'), 'write');
+});
+
+test('the infrastructure commands the original PR placed still place the same', () => {
+  // The commands the first version got right, which these corrections must not
+  // disturb.
+  assert.equal(categoryOf('terraform plan'), 'read');
+  assert.equal(categoryOf('terraform apply'), 'write');
+  assert.equal(categoryOf('terraform init'), 'run');
+  assert.equal(categoryOf('kubectl get pods'), 'read');
+  assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
+  assert.equal(categoryOf('helm install release chart'), 'write');
 });
