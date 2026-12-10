@@ -13,7 +13,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
-import { sandboxCopiesToFinalize, stoppedSandboxProjects } from './claude-code-recovery.mjs';
+import { sandboxCopiesToFinalize, stoppedSandboxContainers } from './claude-code-recovery.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
 import { isGeminiRequest, providerConfig, routeRequest, sanitizeRoute, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
@@ -1190,30 +1190,27 @@ try {
  */
 async function recoverStrandedSandboxTurns() {
   if (!existsSync(sandboxTranscripts)) return;
-  // A project is stopped only when every container row for it has ended; a
-  // restart adds a new row beside the old one, and that sandbox may still be
-  // mid-call.
-  const stopped = stoppedSandboxProjects({ projects: db.sandboxProjects() });
+  // A container is stopped only when every one of its rows has ended; a restart
+  // inserts a new row beside the old one, and that sandbox may still be
+  // mid-call. Keyed by the container id, which is what both the transcript
+  // directory and the session are keyed by.
+  const stopped = stoppedSandboxContainers({ containers: db.sandboxStates() });
   if (!stopped.size) return;
-  // Only sessions the store has an unfinished turn for. Asking first is what
-  // keeps this off the event loop: the projects directory can hold thousands of
+  // Only sessions the store has an unfinished turn for. Asking first keeps this
+  // off the event loop: the projects directory can hold thousands of
   // transcripts, and a full parse of all of them at every start is what the
   // first version did.
   const wantedSessions = new Set(db.sessionsWithUnfinishedTurns().map((row) => row.sessionId));
   if (!wantedSessions.size) return;
-  // Transcript copies live in a directory named for the container, but their
-  // exchanges belong to a session keyed by the container's project. Join the
-  // two, or the lookup asks for a session that recorded nothing.
   const copies = [];
-  for (const box of db.sandboxStates()) {
-    if (!box?.id || !box.projectId || !stopped.has(box.projectId)) continue;
-    const dir = join(sandboxTranscripts, box.id);
+  for (const container of stopped) {
+    const dir = join(sandboxTranscripts, container);
     if (!existsSync(dir)) continue;
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (!item.isFile() || !item.name.endsWith('.jsonl')) continue;
       const sessionId = item.name.slice(0, -'.jsonl'.length);
       if (!wantedSessions.has(sessionId)) continue;
-      copies.push({ path: join(dir, item.name), sessionId, projectId: box.projectId });
+      copies.push({ path: join(dir, item.name), sessionId, container });
     }
   }
   if (!copies.length) return;
