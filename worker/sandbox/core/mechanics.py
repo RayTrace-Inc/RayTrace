@@ -43,6 +43,7 @@ AUTH_ALLOWLIST = (
 # Separate internal-only opt-in (copy_sandbox_token=True) so Playground replays
 # attribute transcripts back to their parent; never part of AUTH_ALLOWLIST.
 SANDBOX_TOKEN_FILE = '.raytace/sandbox-token'
+TOKEN = re.compile(r'[A-Za-z0-9_-]{40,100}')
 # Each sandbox's Claude Code hook, as enable-claude last installed it, root-only.
 HOOKS = Path('/var/lib/raytace/hooks')
 # Each sandbox's restricted files, as set-guardrails last left them, root-only.
@@ -183,7 +184,8 @@ CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"
 # names the sandbox, and its tool approvals are allowed because the sandbox is
 # what contains the agent -- the file policy still refuses restricted paths.
 def opencode_config(bridge_url, token=''):
-    base = f"{bridge_url.rstrip('/')}/raytace/opencode/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
+    tok = token if isinstance(token, str) and TOKEN.fullmatch(token) else ''
+    base = f"{bridge_url.rstrip('/')}/raytace/opencode/{tok}/v1" if tok else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
     return json.dumps({'$schema': 'https://opencode.ai/config.json', 'providers': {
         # OpenAI's wire format, which the proxy normalizes chat completions for;
         # the sandbox token travels in the URL so the user's key passes untouched.
@@ -196,6 +198,46 @@ def opencode_config(bridge_url, token=''):
                               'settings': {'baseURL': base}},
     }, 'model': 'raytace/raytace', 'permissions': [{'action': '*', 'resource': '*', 'effect': 'allow'}]},
         indent=2).encode()
+
+_READ_TOKEN_SCRIPT = (
+    'import os, stat, sys\n'
+    'flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK\n'
+    'try:\n'
+    '    d = os.open(sys.argv[1], flags | os.O_DIRECTORY)\n'
+    '    try:\n'
+    '        fd = os.open(sys.argv[2], flags, dir_fd=d)\n'
+    '    finally:\n'
+    '        os.close(d)\n'
+    '    try:\n'
+    '        if stat.S_ISREG(os.fstat(fd).st_mode):\n'
+    '            sys.stdout.buffer.write(os.read(fd, 201))\n'
+    '    finally:\n'
+    '        os.close(fd)\n'
+    'except OSError:\n'
+    '    pass\n'
+)
+
+def _read_sandbox_token(container):
+    """Reads the sandbox token without trusting file type, size, or contents.
+    Symlinks, FIFOs, device nodes, oversized files, timeouts, and non-token text
+    yield '' so an untrusted sandbox cannot hang, OOM, or inject URL paths."""
+    folder, name = SANDBOX_TOKEN_FILE.rsplit('/', 1)
+    try:
+        res = subprocess.run(
+            ['docker', 'exec', '-u', '1000', container, '/usr/bin/python3', '-I', '-c',
+             _READ_TOKEN_SCRIPT, '/home/node/' + folder, name],
+            capture_output=True, check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        return ''
+    if res.returncode != 0 or not isinstance(res.stdout, (bytes, bytearray)) or not res.stdout:
+        return ''
+    if len(res.stdout) > 200:
+        return ''
+    try:
+        tok = bytes(res.stdout).decode('ascii').strip()
+    except UnicodeDecodeError:
+        return ''
+    return tok if TOKEN.fullmatch(tok) else ''
 
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
@@ -221,8 +263,7 @@ def install_claude_hooks(container, hook):
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
         'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
-    tok = subprocess.run(['docker', 'exec', '-u', '1000', container, 'cat', '/home/node/' + SANDBOX_TOKEN_FILE],
-                         capture_output=True, text=True, check=False).stdout.strip()
+    tok = _read_sandbox_token(container)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
                           ('/etc/opencode/opencode.json', opencode_config(bridge(), tok))):
@@ -1228,8 +1269,6 @@ def write_home_files(sid, files):
                 entry.mode = 0o600; entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
         run('docker', 'cp', '-a', '-', sid+':/home/node', input=buffer.getvalue())
-
-TOKEN = re.compile(r'[A-Za-z0-9_-]{40,100}')
 
 def set_token(sid, token):
     """The token the sandbox's hook and external-service relay use, plus git relay config."""
