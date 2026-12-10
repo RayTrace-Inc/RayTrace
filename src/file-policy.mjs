@@ -613,7 +613,12 @@ function ruleMatches(rule, { target, relPath, insideWorkspace, homeDir, caseInse
   const raw = String(rule.pattern ?? '').trim();
   if (!raw) return false;
   const expanded = expandHomeTokens(raw, homeDir);
-  const pattern = toPosix(expanded).replace(/^\.\//, '');
+  let pattern = toPosix(expanded).replace(/^\.\//, '');
+  // A trailing slash means "this directory and everything under it", the
+  // .gitignore / Docker convention. Without this, `secrets/` normalizes to
+  // `secrets` and silently matches nothing beneath it, so a deny rule written
+  // that way would protect none of the directory's contents.
+  if (pattern.endsWith('/')) pattern = `${pattern}**`;
   const options = { caseInsensitive };
   if (isAbsoluteLike(expanded)) {
     return matchGlob(posix.normalize(pattern), toPosix(target), options);
