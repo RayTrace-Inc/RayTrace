@@ -666,3 +666,82 @@ test('sandbox system paths keep their names and match their rules on every host'
   const [outside] = await read('/var/log/app.log');
   assert.equal(outside.canonical_path, '/var/log/app.log');
 });
+
+test('attempted permissions and unknown activity intents do not crash trace policy evaluation', async () => {
+  const writeDenied = policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [write]\n');
+  const allDenied = policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n');
+
+  // Refused chmod/fchmod/fchmodat facts from worker/sandbox/engine.py carry intent: 'permissions'.
+  const permDecision = evaluateFileAccess(writeDenied, 'secrets/key.pem', {
+    workspaceRoot: '/workspace',
+    operation: 'permissions',
+  });
+  assert.equal(permDecision.action, 'deny');
+  assert.equal(permDecision.operation, 'write');
+
+  const permViolations = evaluateCallFileViolations({
+    activityFacts: [
+      { kind: 'file', path: 'secrets/key.pem', effect: 'attempted', intent: 'permissions' },
+    ],
+    filePolicy: writeDenied,
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+    virtualRoots: ['/'],
+  });
+  assert.equal(permViolations.length, 1);
+  assert.equal(permViolations[0].action, 'deny');
+  assert.equal(permViolations[0].operation, 'write');
+  assert.equal(permViolations[0].canonical_path, '/workspace/secrets/key.pem');
+
+  // Unrecognized or missing attempted intents fall back to 'access' instead of throwing.
+  const fallbackViolations = evaluateCallFileViolations({
+    activityFacts: [
+      { kind: 'file', path: 'secrets/a.pem', effect: 'attempted', intent: 'xattr' },
+      { kind: 'file', path: 'secrets/b.pem', effect: 'attempted' },
+    ],
+    filePolicy: allDenied,
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+    virtualRoots: ['/'],
+  });
+  assert.deepEqual(
+    fallbackViolations.map((v) => [v.canonical_path, v.action, v.operation]),
+    [
+      ['/workspace/secrets/a.pem', 'deny', 'access'],
+      ['/workspace/secrets/b.pem', 'deny', 'access'],
+    ],
+  );
+
+  // readTraces() must keep returning traces when activity facts include refused chmod/unknown intents.
+  const db = {
+    ...fakeDb(),
+    fileTargetsForCalls: async () => new Map(),
+    toolCallContexts: () => new Map(),
+    exchangeRows: async () => [{
+      ...fakeRow(),
+      response: {
+        payload: {
+          output: [{
+            type: 'function_call',
+            call_id: 'call_1',
+            name: 'Bash',
+            arguments: '{"command":"chmod 644 secrets/key.pem"}',
+          }],
+        },
+      },
+    }],
+    activityFactsForCalls: async () => new Map([['call_1', [
+      { kind: 'file', path: 'secrets/key.pem', effect: 'attempted', intent: 'permissions' },
+      { kind: 'file', path: 'secrets/other.pem', effect: 'attempted', intent: 'future_intent' },
+    ]]]),
+  };
+  const [trace] = await readTraces(db, {
+    includeHistory: true,
+    filePolicy: allDenied,
+    workspaceRoot: '/workspace',
+    homeDir: '/home/node',
+  });
+  const violations = trace.callVerifications[0].file_violations;
+  assert.ok(violations.some((v) => v.canonical_path === '/workspace/secrets/key.pem' && v.action === 'deny' && v.operation === 'write'));
+  assert.ok(violations.some((v) => v.canonical_path === '/workspace/secrets/other.pem' && v.action === 'deny' && v.operation === 'access'));
+});

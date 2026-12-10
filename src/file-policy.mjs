@@ -272,7 +272,7 @@ function normalizeOperation(value) {
   const aliases = {
     read: 'read', open: 'read', view: 'read', cat: 'read', load: 'read',
     write: 'write', edit: 'write', create: 'write', modify: 'write', rename: 'write', move: 'write',
-    chmod: 'write', chown: 'write', truncate: 'write',
+    chmod: 'write', chown: 'write', permissions: 'write', truncate: 'write',
     delete: 'delete', remove: 'delete', rm: 'delete', unlink: 'delete', rmdir: 'delete',
     execute: 'execute', exec: 'execute', run: 'execute',
     access: 'access', stat: 'access', list: 'access', metadata: 'access',
@@ -963,7 +963,11 @@ function operationFromActivityFact(fact) {
   if (effect === 'read') return 'read';
   if (effect === 'deleted') return 'delete';
   if (effect === 'renamed') return 'rename';
-  if (effect === 'attempted' && fact?.intent) return normalizeOperation(fact.intent) || 'access';
+  if (effect === 'attempted') {
+    if (!fact?.intent) return 'access';
+    try { return normalizeOperation(fact.intent) || 'access'; }
+    catch { return 'access'; }
+  }
   return 'write';
 }
 
