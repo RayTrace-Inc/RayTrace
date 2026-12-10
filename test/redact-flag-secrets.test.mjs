@@ -93,3 +93,19 @@ test('masking is counted once per secret', () => {
   const { count } = createRedactor(options).redact('docker login -p S3cretPassword && redis-cli -a Sup3rSecret123');
   assert.equal(count, 2);
 });
+
+test('a very long one-line payload is scanned once, not once per flag', () => {
+  // The review's case: a minified JSON log or a pasted 1 MB line, with many
+  // `-p`/`-a` occurrences and a control word for the table to reset on. The
+  // scanner must stay one pass over the text, so this finishes in well under a
+  // second; re-splitting the line per flag took minutes.
+  const payload = `docker ${'login -p S3cretPassword x && mkdir -p b ; '.repeat(25_000)}`;
+  assert.ok(payload.length > 1_000_000, `payload is ${payload.length} bytes`);
+  const started = process.hrtime.bigint();
+  const out = redact(payload);
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  assert.ok(ms < 1000, `took ${ms.toFixed(0)}ms`);
+  // The real password is still masked, and the port-like `-p b` stays readable.
+  assert.match(out, /-p \[REDACTED:secret\]/u);
+  assert.ok(out.includes('mkdir -p b'), 'a later command keeps its own -p');
+});

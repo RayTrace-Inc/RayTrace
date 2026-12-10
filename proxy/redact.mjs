@@ -329,25 +329,6 @@ const FLAG_SECRETS = [
   { flag: '--header', programs: /^curl$/, header: /^cookie\s*:\s*/i },
 ];
 
-/** Splits the line into commands, so a program named earlier cannot make a
- * later command's flag look secret: `docker login -p X && mkdir -p build`
- * must leave `build` readable. */
-function commandSpans(text, lineStart, lineEnd) {
-  const spans = [];
-  let start = lineStart;
-  for (let k = lineStart; k < lineEnd; k += 1) {
-    const c = text.charCodeAt(k);
-    // `&&`, `||`, `;`, `|`, and a lone `&`: a new command starts after them.
-    if (c === 59 || c === 124) { spans.push([start, k]); start = k + 1; }
-    else if (c === 38) {
-      if (text.charCodeAt(k + 1) === 38) { spans.push([start, k]); k += 1; start = k + 1; }
-      else { spans.push([start, k]); start = k + 1; }
-    }
-  }
-  spans.push([start, lineEnd]);
-  return spans;
-}
-
 /** Strips what a tool call's JSON wrapper leaves in front of a word, so
  * `{"command":"docker` is seen as `docker`. */
 const bareWord = (word) => String(word ?? '').replace(/^[^A-Za-z0-9_./-]+/u, '').replace(/["'`]+$/u, '');
@@ -368,24 +349,64 @@ function redactFlagSecrets(text, bump) {
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
   const found = [];
 
+  // What the command being read has said so far, kept per table entry: where
+  // its program first appeared, and whether its subcommand follows it. Nothing
+  // accumulates per word, so a long line stays one linear pass and a flag is a
+  // table lookup: `docker login -p X && mkdir -p build` still resets here, so
+  // the second `-p` cannot look like a password.
+  const state = FLAG_SECRETS.map(() => ({ at: -1, needsSeen: false }));
+  let wordIndex = 0;
+  let wordStart = -1;
+
+  const note = (word) => {
+    if (word) {
+      for (let r = 0; r < FLAG_SECRETS.length; r += 1) {
+        const rule = FLAG_SECRETS[r];
+        const seen = state[r];
+        if (seen.at < 0) { if (rule.programs.test(word)) seen.at = wordIndex; }
+        else if (rule.needs && !seen.needsSeen && rule.needs.test(word)) seen.needsSeen = true;
+      }
+    }
+    wordIndex += 1;
+  };
+  const flushWord = (at) => {
+    if (wordStart >= 0) { note(programOf(text.slice(wordStart, at))); wordStart = -1; }
+  };
+  const newCommand = () => {
+    for (const seen of state) { seen.at = -1; seen.needsSeen = false; }
+    wordIndex = 0;
+  };
+
   for (let i = 0; i < n; i += 1) {
-    if (text.charCodeAt(i) !== 45) continue; // '-'
-    if (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)) && !CODE_QUOTE(text.charCodeAt(i - 1))) continue;
-    const rules = FLAG_SECRETS.filter((r) => text.startsWith(r.flag, i) && !text.startsWith(`${r.flag}-`, i));
-    if (!rules.length) continue;
+    const c = text.charCodeAt(i);
 
-    // Where this command starts, and which words precede the flag in it. A
-    // quote ends a word, so a JSON-wrapped command behaves like a bare one.
-    const lineStart = text.lastIndexOf('\n', i) + 1;
-    const lineEnd = text.indexOf('\n', i) === -1 ? n : text.indexOf('\n', i);
-    const span = commandSpans(text, lineStart, lineEnd).find(([s, e]) => i >= s && i < e) ?? [lineStart, lineEnd];
-    const before = text.slice(span[0], i).split(/[\s"'`:,{]+/u).map(programOf).filter(Boolean);
+    // `&&`, `||`, `;`, `|` and a lone `&` begin a new command, and a newline a
+    // new line: neither inherits the program named before it.
+    if (c === 59 || c === 124 || c === 38 || c === 10 || c === 13) {
+      flushWord(i);
+      if (c === 38 && text.charCodeAt(i + 1) === 38) i += 1;
+      newCommand();
+      continue;
+    }
+    // A quote ends a word, so a JSON-wrapped command reads like a bare one.
+    if (CODE_SPACE(c) || CODE_QUOTE(c) || c === 58 || c === 44 || c === 123 || c === 125) {
+      flushWord(i);
+      continue;
+    }
+    // '-' at the head of a word is a flag; inside one it is part of the name.
+    if (c !== 45 || wordStart >= 0) {
+      if (wordStart < 0) wordStart = i;
+      continue;
+    }
 
-    for (const rule of rules) {
-      const at = before.findIndex((w) => rule.programs.test(w));
-      if (at < 0) continue;
+    let masked = false;
+    for (let r = 0; r < FLAG_SECRETS.length && !masked; r += 1) {
+      const rule = FLAG_SECRETS[r];
+      if (!text.startsWith(rule.flag, i) || text.startsWith(`${rule.flag}-`, i)) continue;
+      const seen = state[r];
+      if (seen.at < 0) continue;
       // `docker login`: `-p` is a password only for this subcommand.
-      if (rule.needs && !before.slice(at + 1).some((w) => rule.needs.test(w))) continue;
+      if (rule.needs && !seen.needsSeen) continue;
 
       let valueStart = i + rule.flag.length;
       if (text.charAt(valueStart) === '=') valueStart += 1;
@@ -406,15 +427,16 @@ function redactFlagSecrets(text, bump) {
         valueStart += header[0].length;
         let valueEnd = valueStart;
         while (valueEnd < n) {
-          const c = text.charCodeAt(valueEnd);
-          if (openQuote ? c === openQuote : (CODE_SPACE(c) || CODE_QUOTE(c))) break;
-          if (c === 10 || c === 13) break;
+          const hc = text.charCodeAt(valueEnd);
+          if (openQuote ? hc === openQuote : (CODE_SPACE(hc) || CODE_QUOTE(hc))) break;
+          if (hc === 10 || hc === 13) break;
           valueEnd += 1;
         }
         if (valueEnd - valueStart < 8) continue;
         found.push([valueStart, valueEnd]);
-        i = valueEnd;
-        break;
+        i = valueEnd - 1;
+        masked = true;
+        continue;
       }
 
       if (rule.strip) {
@@ -424,8 +446,8 @@ function redactFlagSecrets(text, bump) {
       if (CODE_QUOTE(text.charCodeAt(valueStart))) valueStart += 1;
       let valueEnd = valueStart;
       while (valueEnd < n) {
-        const c = text.charCodeAt(valueEnd);
-        if (CODE_SPACE(c) || CODE_QUOTE(c)) break;
+        const vc = text.charCodeAt(valueEnd);
+        if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
         valueEnd += 1;
       }
       if (valueEnd - valueStart < 6) continue;
@@ -433,9 +455,10 @@ function redactFlagSecrets(text, bump) {
       // A reference is not the secret, and masking twice would nest markers.
       if (value[0] === '$' || value.startsWith('[REDACTED')) continue;
       found.push([valueStart, valueEnd]);
-      i = valueEnd;
-      break;
+      i = valueEnd - 1;
+      masked = true;
     }
+    if (!masked) wordStart = i;
   }
 
   if (!found.length) return text;
