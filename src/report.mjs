@@ -63,6 +63,12 @@ const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED\]|\s)([^\s"'&]{8,})/gi;
 const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+["']?)(?!\[REDACTED\]|\$)[^\s"'&]{8,}/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\s@/]+(?=@)/gi;
+// The same pair typed on the command line: `curl -u user:PASSWORD`,
+// `--user`, `--proxy-user`. `curl -u user` alone asks for the password and a
+// `$VAR` is a reference, so both stay readable. Only curl and wget take a
+// password there: `docker run -u 1000:1000` names a user and a group.
+const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|--user|--proxy-user)(?:\s*=\s*|\s+)(?:[\\]?["'])?[^\s:"'`:\\]{1,128}:)(?![\\]?["']?\$)(?![\\]?["']?\[REDACTED\])[^\s"'`]{1,256}/g;
+const AUTH_COMMAND = /(?:^|[|;&(]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
@@ -79,6 +85,11 @@ export function redactSecrets(text) {
   }
   out = out.replace(AWS_CONFIG_SECRET, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  for (const line of out.split('\n')) {
+    if (!AUTH_COMMAND.test(line)) continue;
+    const masked = line.replace(BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+    if (masked !== line) out = out.replace(line, masked);
+  }
   return { text: out, count };
 }
 // Text inside an HTML <code> tag is still read as Markdown on GitHub, so

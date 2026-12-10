@@ -212,6 +212,103 @@ function redactAssignments(text, bump) {
   return outCursor > 0 ? out + text.slice(outCursor) : text;
 }
 
+/**
+ * Masks a password written out in full beside its user name, in the two shapes
+ * a recorded command uses: `curl -u user:password` (also `--user`,
+ * `--proxy-user`, `--user=`) and `scheme://user:password@host`. The user name
+ * and the rest of the command stay readable. `curl -u user` on its own asks
+ * for the password, and a `$VAR` or an already-masked value is a reference, so
+ * those are left alone. Scanned linearly, so a long `user:` run cannot
+ * backtrack.
+ */
+function redactBasicAuth(text, bump) {
+  const n = text.length;
+  const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+  const CODE_AT = 64;
+  const CODE_COLON = 58;
+  const CODE_SLASH = 47;
+  const CODE_DOLLAR = 36;
+  const CODE_BRACKET = 91;
+  const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
+  const FLAGS = ['-u', '--user', '--proxy-user'];
+  const AUTH_PROGRAMS = /(?:^|[|;&(]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
+  let out = '';
+  let outCursor = 0;
+
+  const startOf = (start, end) => {
+    if (start >= end) return -1;
+    let k = start;
+    while (k < end && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    if (k >= end || text.charCodeAt(k) === CODE_DOLLAR || text.charCodeAt(k) === CODE_BRACKET) return -1;
+    return k;
+  };
+  // A password run ends at whitespace, a quote, or `@`, and never swallows an
+  // already-masked value (`#api:[REDACTED:gitlab_token]@host`).
+  const endOf = (start) => {
+    let k = start;
+    while (k < n) {
+      const c = text.charCodeAt(k);
+      if (CODE_SPACE(c) || CODE_QUOTE(c) || c === CODE_AT || c === CODE_BRACKET) break;
+      k += 1;
+    }
+    return k;
+  };
+  const mask = (prefixEnd, passwordEnd, type) => {
+    bump(type);
+    out += text.slice(outCursor, prefixEnd) + marker(type);
+    outCursor = passwordEnd;
+  };
+
+  for (let i = 0; i < n; i += 1) {
+    const c = text.charCodeAt(i);
+
+    // scheme://user:password@host. Found at the `://`, so the scheme itself is
+    // skipped rather than requiring a space before it.
+    if (c === CODE_COLON && text.charCodeAt(i + 1) === CODE_SLASH && text.charCodeAt(i + 2) === CODE_SLASH) {
+      let at = i + 3;
+      while (at < n) {
+        const a = text.charCodeAt(at);
+        if (CODE_SPACE(a) || CODE_QUOTE(a) || a === CODE_AT) break;
+        at += 1;
+      }
+      if (at >= n || text.charCodeAt(at) !== CODE_AT) continue;
+      let colon = -1;
+      for (let k = i + 3; k < at; k += 1) if (text.charCodeAt(k) === CODE_COLON) { colon = k; break; }
+      if (colon < 0 || colon === i + 3) continue;
+      const start = startOf(colon + 1, at);
+      const end = start < 0 ? -1 : endOf(start);
+      if (end > start) mask(start, end, 'url_credentials');
+      i = at;
+      continue;
+    }
+
+    // curl -u/--user/--proxy-user user:password, at the start of a word.
+    if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)))) continue; // '-'
+    const flag = FLAGS.find((f) => text.startsWith(f, i));
+    if (!flag) continue;
+    // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
+    // `docker exec -u root:root` name a user and a group, not a password, and
+    // the recorder would lose real evidence if those were masked.
+    const commandStart = text.lastIndexOf('\n', i) + 1;
+    if (!AUTH_PROGRAMS.test(text.slice(commandStart, i))) continue;
+    let k = i + flag.length;
+    while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
+    if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
+    while (k < n && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    let colon = -1;
+    for (let j = k; j < n; j += 1) {
+      const v = text.charCodeAt(j);
+      if (CODE_SPACE(v) || CODE_QUOTE(v)) break;
+      if (v === CODE_COLON) { colon = j; break; }
+    }
+    if (colon < 0) continue;
+    const start = startOf(colon + 1, n);
+    const end = start < 0 ? -1 : endOf(start);
+    if (end > start) mask(start, end, 'authorization');
+  }
+  return outCursor > 0 ? out + text.slice(outCursor) : text;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
@@ -388,6 +485,9 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       envPattern.lastIndex = 0;
       text = text.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
     }
+    // After the exact .env values, so a password that is also a whole .env
+    // value is already masked and is not counted twice.
+    text = redactBasicAuth(text, bump);
     if (assignments) text = redactAssignments(text, bump);
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
