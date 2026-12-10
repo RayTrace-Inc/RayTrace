@@ -475,12 +475,12 @@ export async function readTraces(db, {
         // so every guest path is canonicalized lexically.
         virtualRoots: isSandboxTrace ? ['/'] : undefined,
       });
-      // Destinations this call connected to; the lookups behind their names
-      // stay in the call's activity, since a lookup is not egress.
-      const callNetwork = [...new Set((isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [])
-        .filter((fact) => fact.kind === 'network' && fact.subject)
-        .map((fact) => String(fact.subject)))];
+      // Destinations this call connected to; lookups and local listen sockets
+      // stay in the call's activity, since neither is outbound egress.
       const callFacts = isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [];
+      const callNetwork = [...new Set(callFacts
+        .filter((fact) => fact.kind === 'network' && fact.effect !== 'listen' && fact.subject)
+        .map((fact) => String(fact.subject)))];
       const egressViolations = evaluateCallEgressViolations({
         network: callNetwork,
         activityFacts: callFacts,

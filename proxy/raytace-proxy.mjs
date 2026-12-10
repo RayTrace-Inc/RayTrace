@@ -1195,8 +1195,9 @@ const gvisorForwarder = process.env.RAYTACE_GVISOR_FORWARDER === '0' ? null : st
     const page = await fromViewer(`${EVIDENCE_VIEWER}/facts?container=${encodeURIComponent(containerId)}&after=${cursor.value}&limit=1000`)
       .then((response) => (response.ok ? response.json() : null));
     if (!page) return;
-    const { facts, after } = sandboxFactPage(page);
-    if (after != null) cursor.value = after;
+    const { facts, after, latest } = sandboxFactPage(page);
+    if (latest != null && latest < cursor.value) cursor.value = 0;
+    if (after != null && after > cursor.value) cursor.value = after;
     if (facts.length) db.recordActivityFacts({ containerId, projectId: sessionId ?? null, facts });
   },
   viewerBase: EVIDENCE_VIEWER,
