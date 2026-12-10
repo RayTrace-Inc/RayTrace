@@ -10,6 +10,7 @@ import { resolve } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { createRedactor, redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { collectTextParts } from './dataset-export.mjs';
 import { paths } from './paths.mjs';
 import { localPolicyResolver } from './traces.mjs';
 
@@ -53,16 +54,13 @@ function extractCallDetails(trace) {
   for (const ev of trace.events ?? []) {
     const raw = parseJsonSafe(ev.raw);
     if (!raw) continue;
-    const content = raw.content ?? raw.message?.content ?? raw.output;
-    const texts = [...new Set([
-      typeof raw.text === 'string' ? raw.text.trim() : '',
-      typeof content === 'string' ? content.trim() : '',
-      ...(Array.isArray(content) ? content.filter((i) => i?.type === 'text' && typeof i.text === 'string').map((i) => i.text.trim()) : []),
-    ].filter(Boolean))];
-    if (texts.length) {
-      const joined = texts.join('\n');
-      wordsByStep.set(stepKey(ev.exchange_id, ev.output_index ?? 0), joined);
-      if (ev.exchange_id && !exchangeWords.has(ev.exchange_id)) exchangeWords.set(ev.exchange_id, joined);
+    if ((ev.title === 'Model answer' || ev.title?.startsWith('Tool call:')) && ev.exchange_id) {
+      const texts = [...new Set(collectTextParts(raw))];
+      if (texts.length) {
+        const joined = texts.join('\n');
+        wordsByStep.set(stepKey(ev.exchange_id, ev.output_index ?? 0), joined);
+        if (!exchangeWords.has(ev.exchange_id)) exchangeWords.set(ev.exchange_id, joined);
+      }
     }
     if (ev.title?.startsWith('Tool call:')) {
       const callId = raw.call_id ?? raw.id ?? null;

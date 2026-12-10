@@ -243,3 +243,40 @@ test('overridden means the person disagreed, not merely that a person labelled i
     assert.equal(effectiveByStep(rows).get(STEP).claim.overridden, true);
   }
 });
+
+test('buildEvalRecords excludes Tool result output from model_intent and reads Responses output_text and Gemini parts', () => {
+  const trace = {
+    id: 'turn_eval_formats',
+    provider: 'openai',
+    model: 'gpt-5',
+    startedAt: '2026-12-10T10:00:00.000Z',
+    status: 'complete',
+    callVerifications: [
+      { call_id: 'call_resp', exchange_id: 'ex_resp', output_index: 0, name: 'Bash', proposed: 'git status', status: 'completed', exit_code: 0 },
+      { call_id: 'call_gem', exchange_id: 'ex_gem', output_index: 0, name: 'Read', proposed: 'schema.sql', status: 'in_agent', exit_code: null },
+    ],
+    events: [
+      { exchange_id: 'ex_resp', output_index: 0, title: 'Tool call: Bash',
+        raw: JSON.stringify({ call_id: 'call_resp', arguments: { command: 'git status' } }) },
+      // trace-view maps Tool result back to the proposing call's (exchange_id, output_index).
+      { exchange_id: 'ex_resp', output_index: 0, title: 'Tool result: Bash',
+        raw: JSON.stringify({ type: 'function_call_output', call_id: 'call_resp', output: 'STDOUT_SHOULD_NOT_LEAK' }) },
+      { exchange_id: 'ex_resp_2', output_index: 0, title: 'Model answer',
+        raw: JSON.stringify({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Working tree is clean.' }] }) },
+      { exchange_id: 'ex_gem', output_index: 0, title: 'Tool call: Read',
+        raw: JSON.stringify({ call_id: 'call_gem', arguments: { file_path: 'schema.sql' } }) },
+      { exchange_id: 'ex_gem', output_index: 1, title: 'Model answer',
+        raw: JSON.stringify({ parts: [{ text: 'Reading schema via Gemini.' }] }) },
+    ],
+  };
+  const effective = effectiveByStep([
+    label({ exchangeId: 'ex_resp', outputIndex: 0, callId: 'call_resp' }),
+    label({ exchangeId: 'ex_resp_2', outputIndex: 0, callId: null }),
+    label({ exchangeId: 'ex_gem', outputIndex: 0, callId: 'call_gem' }),
+  ]);
+  const [bashRec, msgRec, gemRec] = buildEvalRecords(trace, effective);
+  assert.equal(bashRec.call.model_intent, null, 'Tool result stdout must never leak into model_intent');
+  assert.equal(msgRec.step_kind, 'message');
+  assert.equal(msgRec.message, 'Working tree is clean.');
+  assert.equal(gemRec.call.model_intent, 'Reading schema via Gemini.');
+});

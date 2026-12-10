@@ -23,7 +23,7 @@ function parseSinceMs(raw) {
 const parseJsonSafe = (raw) => (!raw || typeof raw === 'object' ? (raw ?? null) : (() => { try { return JSON.parse(raw); } catch { return null; } })());
 const formatArgv = (argv, fallback = null) => (Array.isArray(argv) ? argv.join(' ') : (argv ?? fallback));
 
-function collectTextParts(node, out = []) {
+export function collectTextParts(node, out = []) {
   if (!node) return out;
   if (typeof node === 'string') {
     const trimmed = node.trim();
