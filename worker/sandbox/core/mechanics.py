@@ -184,8 +184,8 @@ CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"
 # names the sandbox, and its tool approvals are allowed because the sandbox is
 # what contains the agent -- the file policy still refuses restricted paths.
 def opencode_config(bridge_url, token=''):
-    tok = token if isinstance(token, str) and TOKEN.fullmatch(token) else ''
-    base = f"{bridge_url.rstrip('/')}/raytace/opencode/{tok}/v1" if tok else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
+    token = token if isinstance(token, str) and TOKEN.fullmatch(token) else ''
+    base = f"{bridge_url.rstrip('/')}/raytace/opencode/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/opencode/v1"
     return json.dumps({'$schema': 'https://opencode.ai/config.json', 'providers': {
         # OpenAI's wire format, which the proxy normalizes chat completions for;
         # the sandbox token travels in the URL so the user's key passes untouched.
