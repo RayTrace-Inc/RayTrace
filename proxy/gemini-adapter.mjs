@@ -33,11 +33,17 @@ export function normalizeGeminiExchange(row) {
       if (part?.functionCall) {
         const raw = part.functionCall.name, id = part.functionCall.id || stableCallId(scope, callCounter++, raw);
         (callIdsByName.get(raw) ?? callIdsByName.set(raw, []).get(raw)).push(id);
+        input.push({ type: 'function_call', call_id: id, name: normalizeGeminiToolName(raw), arguments: JSON.stringify(part.functionCall.args ?? {}) });
       } else if (part?.functionResponse) {
         const raw = part.functionResponse.name, queue = callIdsByName.get(raw);
         const callId = part.functionResponse.id || (queue?.length ? queue.shift() : stableCallId(scope, callCounter++, raw));
         const resp = part.functionResponse.response;
-        input.push({ type: 'function_call_output', call_id: callId, output: typeof resp === 'string' ? resp : JSON.stringify(resp ?? {}), ...(resp?.error ? { is_error: true } : {}) });
+        const output = typeof resp === 'string' ? resp
+          : typeof resp?.output === 'string' ? resp.output
+          : typeof resp?.content === 'string' ? resp.content
+          : typeof resp?.result === 'string' ? resp.result
+          : JSON.stringify(resp ?? {});
+        input.push({ type: 'function_call_output', call_id: callId, output, ...(resp?.error ? { is_error: true } : {}) });
       }
     }
   }

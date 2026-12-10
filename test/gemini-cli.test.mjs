@@ -12,6 +12,8 @@ import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { startSandboxBridge } from '../proxy/sandbox-bridge.mjs';
 import { isGeminiExchange, normalizeGeminiExchange, normalizeGeminiToolName } from '../proxy/gemini-adapter.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { evidenceFor } from '../proxy/experiment-engine.mjs';
+import { prepareStep } from '../proxy/step-attribution.mjs';
 
 test('AGENTS, agents.json, Dockerfile default, and mechanics register Gemini CLI', () => {
   assert.equal(AGENTS.gemini.command, 'gemini --yolo');
@@ -163,6 +165,61 @@ test('normalizeGeminiExchange and requestMetrics handle JSON-array streamGenerat
     assert.equal(traces[0].callVerifications[0].name, 'Bash');
     assert.equal(traces[0].requests[0].input, 42);
     assert.equal(traces[0].requests[0].output, 15);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('normalizeGeminiExchange preserves prior function_call items in input and unwraps string response output', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-gem-multi-'));
+  try {
+    const store = openEvidenceStore(join(dir, 'evidence.db'));
+    const sid = 'rtp-' + 'cc33dd44'.repeat(4);
+    store.recordExchange({
+      span_id: 'ex_gem_m1',
+      trace_id: 'turn_gem_m',
+      session_id: sid,
+      provider: 'gemini',
+      route: '/v1beta/models/gemini-2.5-pro:generateContent',
+      timestamp: '2026-12-10T00:00:00.000Z',
+      completed_at: '2026-12-10T00:00:01.000Z',
+      request: { payload: { contents: [{ role: 'user', parts: [{ text: 'Run npm test and read src/auth.ts' }] }] } },
+      response: { payload: { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test -- auth' } } }] }, finishReason: 'STOP' }] } },
+    });
+    store.recordExchange({
+      span_id: 'ex_gem_m2',
+      trace_id: 'turn_gem_m',
+      session_id: sid,
+      provider: 'gemini',
+      route: '/v1beta/models/gemini-2.5-pro:generateContent',
+      timestamp: '2026-12-10T00:00:02.000Z',
+      completed_at: '2026-12-10T00:00:03.000Z',
+      request: {
+        payload: {
+          contents: [
+            { role: 'user', parts: [{ text: 'Run npm test and read src/auth.ts' }] },
+            { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test -- auth' } } }] },
+            { role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: 'Wall time: 0.2 seconds\nProcess exited with code 1\nOutput:\nFAIL src/auth.ts' } } }] },
+          ],
+        },
+      },
+      response: { payload: { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { file_path: 'src/auth.ts' } } }] }, finishReason: 'STOP' }] } },
+    });
+
+    const entry = store.findExchange('ex_gem_m2');
+    const ev = evidenceFor(entry.payload, 'ex_gem_m2').find((item) => item.kind === 'tool result');
+    assert.equal(ev?.label, '#3 · Bash');
+    assert.equal(ev?.source_call?.name, 'Bash');
+    assert.match(ev?.action ?? '', /npm test -- auth/);
+
+    const step = prepareStep(entry, 0);
+    const toolResultItem = step?.items.find((item) => item.kind === 'tool_result');
+    assert.equal(toolResultItem?.from, 'Result of Bash npm test -- auth');
+
+    const traces = await readTraces(store, { includeHistory: true });
+    const resultEvent = traces[0].events.find((e) => e.title === 'Tool result: Bash');
+    assert.equal(resultEvent?.detail, 'Failed');
+    store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
