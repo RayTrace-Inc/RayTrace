@@ -228,9 +228,10 @@ function Sandboxed({ label, onOpen }: { label: SandboxLabel; onOpen?: () => void
 /** "Run · Bash": what the call did, then the tool that did it. The tool alone
  * when the two say the same, or while there is no category yet. */
 function ToolName({ call }: { call: CallVerification }) {
+  const name = call.name || 'tool';
   const category = call.category ? CATEGORY_LABEL[call.category] : null;
-  if (!category || category.toLowerCase() === call.name.toLowerCase()) return <>{call.name}</>;
-  return <>{category}<span className="rt-tool-name"> · {call.name}</span></>;
+  if (!category || category.toLowerCase() === name.toLowerCase()) return <>{name}</>;
+  return <>{category}<span className="rt-tool-name"> · {name}</span></>;
 }
 
 export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenContext, onOpenThought, onOpenPlayground }: {

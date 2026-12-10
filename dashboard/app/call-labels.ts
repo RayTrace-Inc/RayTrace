@@ -2,8 +2,8 @@
 // kind of step it was) and its sandbox label (what independent evidence there
 // is for it). What each one means is written once, on the website's "Reading
 // a trace" page, which the column headers link to.
-import { type CallCategory, type CallVerification, type Trace } from './types';
-import { type Reported } from './trace-utils';
+import type { CallCategory, CallVerification, Trace } from './types';
+import type { Reported } from './trace-utils';
 
 export const READING_A_TRACE = 'https://raytracer.si/reading-a-trace.html';
 

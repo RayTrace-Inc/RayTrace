@@ -35,8 +35,9 @@ function bare(argv: string[] | null | undefined): string {
  * are cut with an ellipsis, and the full text is one hover away. Newlines
  * are shown as ⏎ so a multi-line command still reads as one line. */
 export function CommandText({ text }: { text: string }) {
-  const oneLine = text.replace(/\s*\n\s*/g, ' ⏎ ');
-  return <code className="exec-cmd" title={text}>{oneLine}</code>;
+  const raw = String(text ?? '');
+  const oneLine = raw.replace(/\s*\n\s*/g, ' ⏎ ');
+  return <code className="exec-cmd" title={raw}>{oneLine}</code>;
 }
 
 export type PlainOutcome = { label: string; code: string | null; tone: 'ok' | 'fail' | 'muted'; title: string };
@@ -205,7 +206,7 @@ export function ExecutionTable({ calls, callNumber, onSelectCall, onShowProcess,
           return [
             <tr key={call.call_id} className="exec-row" onClick={() => onSelectCall(call.call_id)} title="Select this step">
               <td data-label="#" className="exec-num">{callNumber.get(call.call_id) ?? '—'}</td>
-              <td data-label="Proposed"><CommandText text={call.proposed || call.name} /></td>
+              <td data-label="Proposed"><CommandText text={call.proposed || call.name || 'tool'} /></td>
               <td data-label="Observed">{call.exec_id && key
                 ? <span className="exec-observed"><button type="button" className="link-button exec-pid" title="Show this process in the sandbox tree"
                     onClick={(event) => { event.stopPropagation(); onShowProcess(key); }}>pid {call.pid}</button><CommandText text={bare(call.argv) || '(no argv recorded)'} /></span>

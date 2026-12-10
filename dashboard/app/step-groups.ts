@@ -9,9 +9,9 @@
 // Tool column shows. This file only works out what a call was aimed at (the
 // file, the search terms, the test command); the shape it reads that from
 // stands in for the category on a server too old to send one.
-import { type CallCategory, type CallVerification, type Trace } from './types';
-import { reportedResult } from './trace-utils';
-import { CATEGORY_LABEL } from './call-labels';
+import type { CallCategory, CallVerification, Trace } from './types.ts';
+import { reportedResult } from './trace-utils.ts';
+import { CATEGORY_LABEL } from './call-labels.ts';
 
 type Shape = 'search' | 'read' | 'edit' | 'test' | 'other';
 export type Classified = { kind: Shape; targets: string[]; display: string[]; wide: boolean };
@@ -22,8 +22,8 @@ export function callArgs(trace: Trace, call: CallVerification): Record<string, u
   const event = trace.events.find((item) => item.title.startsWith('Tool call:') && item.exchange_id === call.exchange_id && item.output_index === call.output_index);
   if (!event) return null;
   try {
-    const raw = JSON.parse(event.raw) as { arguments?: unknown; input?: unknown };
-    let value: unknown = raw.arguments ?? raw.input ?? '';
+    const raw = JSON.parse(event.raw) as { arguments?: unknown; input?: unknown; function?: { arguments?: unknown } };
+    let value: unknown = raw.arguments ?? raw.input ?? raw.function?.arguments ?? '';
     // Claude Code captures can carry the arguments JSON-encoded twice.
     for (let depth = 0; typeof value === 'string' && depth < 3; depth += 1) {
       try { value = JSON.parse(value); } catch { break; }
@@ -87,18 +87,19 @@ function mainCommand(command: string): string[] {
 
 export function classify(call: CallVerification, args: Record<string, unknown> | null): Classified {
   const none: Classified = { kind: 'other', targets: [], display: [], wide: false };
+  const callName = call.name ?? '';
   const str = (key: string) => (typeof args?.[key] === 'string' ? args[key] as string : '');
   const isWide = (path: string) => /^(\/|~\/?|\$HOME\/?)$/.test(path.trim());
-  if (call.name === 'Grep' || call.name === 'Glob') {
-    const found = terms(call.name === 'Glob' ? basename(str('pattern')) || str('pattern') : str('pattern'));
+  if (callName === 'Grep' || callName === 'Glob') {
+    const found = terms(callName === 'Glob' ? basename(str('pattern')) || str('pattern') : str('pattern'));
     return found.targets.length ? { kind: 'search', ...found, wide: isWide(str('path')) } : none;
   }
-  if (['Read', 'NotebookRead'].includes(call.name) || ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(call.name)) {
-    const file = basename(str('file_path') || str('notebook_path'));
+  if (['Read', 'NotebookRead'].includes(callName) || ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(callName)) {
+    const file = basename(str('file_path') || str('filePath') || str('notebook_path') || str('path'));
     if (!file) return none;
-    return { kind: call.name.includes('Read') ? 'read' : 'edit', targets: [file.toLowerCase()], display: [file], wide: false };
+    return { kind: callName.includes('Read') ? 'read' : 'edit', targets: [file.toLowerCase()], display: [file], wide: false };
   }
-  const command = str('command') || str('cmd') || (call.name === 'Bash' ? call.proposed ?? '' : '');
+  const command = str('command') || str('cmd') || (callName === 'Bash' ? call.proposed ?? '' : '');
   if (!command) return none;
   const words = mainCommand(command);
   const program = words[0]?.split('/').pop() ?? '';

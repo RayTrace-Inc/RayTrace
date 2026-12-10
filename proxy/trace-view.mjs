@@ -132,10 +132,11 @@ export async function readTraces(db, {
     const payload = row.response?.payload;
     const output = Array.isArray(payload?.output) ? payload.output : Array.isArray(payload?.content) ? payload.content : [];
     for (const [outputIndex, item] of output.entries()) {
-      const callId = item?.call_id || item?.id;
+      const callId = item?.call_id || item?.tool_call_id || item?.tool_use_id || item?.id;
       if (callId && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
         const scopedKey = `${row.session_id || ''}:${callId}`;
         {
+          const name = item.name || item.function?.name || 'tool';
           const args = item.arguments ?? item.input ?? item.function?.arguments ?? '';
           const info = {
             call_id: callId,
@@ -143,12 +144,12 @@ export async function readTraces(db, {
             session_id: row.session_id,
             exchange_id: row.span_id,
             output_index: outputIndex,
-            name: item.name,
-            kind: callKind(item.name),
+            name,
+            kind: callKind(name),
             // What the call did, for the Tool column; null with its command
             // when only Jev can say (call-category.mjs resolveCategories).
-            category: callCategory(item.name, args),
-            proposed: proposedCommand(args, item.name),
+            category: callCategory(name, args),
+            proposed: proposedCommand(args, name),
             args,
           };
           origins.push(info);
