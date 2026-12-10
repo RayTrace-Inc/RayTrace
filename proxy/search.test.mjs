@@ -269,3 +269,79 @@ test('failureSignatures orders by count DESC then last_ms DESC after sample join
     [1, 'call_c1'],
   ]);
 }));
+
+test('search indexes Gemini absolute_path/dir_path and OpenCode filePath in file: and command_text', () => withStore((store) => {
+  store.recordExchange({
+    span_id: 'ex_gem_search_1',
+    trace_id: 'turn_gem_search',
+    session_id: 'sess_search',
+    provider: 'gemini',
+    route: '/v1beta/models/gemini-2.5-pro:generateContent',
+    timestamp: new Date(Date.now() - 5000).toISOString(),
+    completed_at: new Date(Date.now() - 4800).toISOString(),
+    duration_ms: 200,
+    status: 200,
+    request: { payload: { contents: [{ role: 'user', parts: [{ text: 'Check configuration' }] }] } },
+    response: {
+      payload: {
+        candidates: [{
+          content: { role: 'model', parts: [{ functionCall: { id: 'gem_1', name: 'read_file', args: { absolute_path: 'prod.yaml' } } }] },
+          finishReason: 'STOP',
+        }],
+      },
+    },
+  });
+  store.recordExchange({
+    span_id: 'ex_gem_search_2',
+    trace_id: 'turn_gem_search_2',
+    session_id: 'sess_search',
+    provider: 'gemini',
+    route: '/v1beta/models/gemini-2.5-pro:generateContent',
+    timestamp: new Date(Date.now() - 4000).toISOString(),
+    completed_at: new Date(Date.now() - 3800).toISOString(),
+    duration_ms: 200,
+    status: 200,
+    request: { payload: { contents: [{ role: 'user', parts: [{ text: 'List folder' }] }] } },
+    response: {
+      payload: {
+        candidates: [{
+          content: { role: 'model', parts: [{ functionCall: { id: 'gem_2', name: 'list_directory', args: { dir_path: 'docs' } } }] },
+          finishReason: 'STOP',
+        }],
+      },
+    },
+  });
+  store.recordExchange({
+    span_id: 'ex_oc_search',
+    trace_id: 'turn_oc_search',
+    session_id: 'sess_search',
+    provider: 'openai',
+    route: '/v1/chat/completions',
+    timestamp: new Date(Date.now() - 3000).toISOString(),
+    completed_at: new Date(Date.now() - 2800).toISOString(),
+    duration_ms: 200,
+    status: 200,
+    request: { payload: { model: 'anthropic/claude-sonnet-4-5', messages: [{ role: 'user', content: 'Edit server.ts' }] } },
+    response: {
+      payload: {
+        choices: [{
+          index: 0,
+          finish_reason: 'tool_calls',
+          message: { role: 'assistant', tool_calls: [{ id: 'oc_1', type: 'function', function: { name: 'edit', arguments: JSON.stringify({ filePath: '/workspace/src/server.ts', oldString: 'a', newString: 'b' }) } }] },
+        }],
+      },
+    },
+  });
+
+  const gemFileRes = store.search({ q: 'file:prod.yaml' });
+  assert.equal(gemFileRes.total, 1);
+  assert.equal(gemFileRes.hits[0].command_text, 'prod.yaml');
+
+  const gemDirRes = store.search({ q: 'file:docs' });
+  assert.equal(gemDirRes.total, 1);
+  assert.equal(gemDirRes.hits[0].command_text, 'docs');
+
+  const ocRes = store.search({ q: 'file:server.ts' });
+  assert.equal(ocRes.total, 1);
+  assert.equal(ocRes.hits[0].command_text, '/workspace/src/server.ts');
+}));

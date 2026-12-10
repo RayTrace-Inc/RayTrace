@@ -79,7 +79,8 @@ export function payloadToText(value, depth = 0) {
 }
 
 const PATH_KEYS = new Set(['path', 'file_path', 'filepath', 'file', 'filename', 'cwd', 'workdir',
-  'directory', 'dir', 'target', 'source', 'destination', 'old_path', 'new_path', 'notebook_path']);
+  'directory', 'dir', 'target', 'source', 'destination', 'old_path', 'new_path', 'notebook_path',
+  'absolute_path', 'dir_path']);
 
 /** File paths named in tool arguments (for file: search). */
 export function extractFilePaths(value, out = new Set(), depth = 0) {
@@ -116,7 +117,7 @@ export function commandTextOf(args) {
     const cmd = value.cmd ?? value.command ?? value.script;
     if (Array.isArray(cmd)) return cmd.map(String).join(' ').slice(0, 400);
     if (typeof cmd === 'string' && cmd.trim()) return cmd.trim().slice(0, 400);
-    const file = value.file_path ?? value.path ?? value.file;
+    const file = value.file_path ?? value.filePath ?? value.absolute_path ?? value.dir_path ?? value.path ?? value.file;
     if (typeof file === 'string') return file.slice(0, 400);
   }
   if (Array.isArray(value)) return value.map(String).join(' ').slice(0, 400);
