@@ -78,3 +78,79 @@ test('chat tool results link to their session call without changing the recorded
     assert.deepEqual(store.exchangeRows({ history: true }).find((row) => row.span_id === 'c').request.payload.messages, messages);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('chat completions with choices persist tool results, reported divergence, and search outcomes when normalized to input', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'raytrace-chat-normalized-result-'));
+  const store = openEvidenceStore(join(directory, 'evidence.db'));
+  const sessionId = 'rtp-' + '12'.repeat(16);
+  const t1 = '2026-12-10T01:00:00.000Z';
+  const t2 = '2026-12-10T01:00:02.000Z';
+  try {
+    const toolCall = { id: 'call_chat_1', type: 'function', function: { name: 'bash', arguments: '{"command":"npm test"}' } };
+    const toolResult = { role: 'tool', tool_call_id: 'call_chat_1', content: 'Wall time: 0.2 seconds\nProcess exited with code 1\nOutput:\nFAIL' };
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_chat_1',
+      session_id: sessionId,
+      session_started_at: t1,
+      timestamp: t1,
+      completed_at: t1,
+      provider: 'openrouter',
+      route: '/v1/chat/completions',
+      method: 'POST',
+      request: { payload: { model: 'qwen/qwen3-coder', messages: [{ role: 'user', content: 'run tests' }] } },
+      response: { status: 200, payload: { choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [toolCall] } }] } },
+    });
+    store.recordExchange({
+      event_type: 'model.exchange',
+      span_id: 'ex_chat_2',
+      session_id: sessionId,
+      session_started_at: t1,
+      timestamp: t2,
+      completed_at: t2,
+      provider: 'openrouter',
+      route: '/v1/chat/completions',
+      method: 'POST',
+      request: {
+        payload: {
+          model: 'qwen/qwen3-coder',
+          messages: [
+            { role: 'user', content: 'run tests' },
+            { role: 'assistant', content: null, tool_calls: [toolCall] },
+            toolResult,
+          ],
+        },
+      },
+      response: { status: 200, payload: { choices: [{ index: 0, message: { role: 'assistant', content: 'The test failed.' } }] } },
+    });
+
+    assert.deepEqual(store.toolCallResult('call_chat_1', { exchangeId: 'ex_chat_1', sessionId }), toolResult);
+    assert.deepEqual(store.toolCallContexts(['call_chat_1']).get('call_chat_1')?.result, toolResult);
+    const ctxRow = store.db.prepare("SELECT kind, external_call_id FROM agent_context_items WHERE exchange_id = 'ex_chat_2' AND role = 'tool'").get();
+    assert.deepEqual({ ...ctxRow }, { kind: 'tool_result', external_call_id: 'call_chat_1' });
+
+    const [candidate] = store.candidatesInWindow(Date.parse(t1) - 1000, Date.parse(t2) + 1000, { sessionId });
+    assert.equal(candidate.window_end, Date.parse(t2));
+
+    const started = store.recordProcessStart({
+      containerId: 'c'.repeat(64),
+      projectId: sessionId,
+      raw: { event_id: 1, kind: 'exec_succeeded', pid: 401, ppid: 1, process_start_ns: '1000', timestamp_ns: '1000', argv: ['/bin/sh', '-c', 'npm test'] },
+      startedMs: Date.parse(t1),
+    });
+    store.attribute({ toolCallId: candidate.call_id, eventId: started.eventId, method: 'window', score: 1 });
+    store.recordProcessExit({
+      containerId: 'c'.repeat(64),
+      raw: { event_id: 2, kind: 'process_exit', pid: 401, process_start_ns: '1000', timestamp_ns: '2000', exit_code: 0 },
+      exit_code: 0,
+      endedMs: Date.parse(t1) + 200,
+    });
+
+    const [trace] = await readTraces(store, { includeHistory: true, evidence: true });
+    assert.equal(trace.callVerifications[0].reported_check, 'exit_code_differs');
+    const searchHits = store.search({ q: 'reported:failed observed:ok' });
+    assert.equal(searchHits.total, 1);
+    assert.equal(searchHits.hits[0].external_call_id, 'call_chat_1');
+    assert.equal(searchHits.hits[0].reported_check, 'exit_code_differs');
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});

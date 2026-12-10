@@ -391,7 +391,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const answeredCalls = [];
       for (const [position, item] of items.entries()) {
         const payloadSha = putPayload(item);
-        const chatResult = inputKey === 'messages' && item?.role === 'tool' && typeof item.tool_call_id === 'string' && item.tool_call_id;
+        const chatResult = item?.role === 'tool' && typeof item.tool_call_id === 'string' && item.tool_call_id;
         const resultId = chatResult || item?.call_id || item?.tool_use_id;
         const kind = chatResult ? 'tool_result' : item?.type;
         insertContext.run(row.span_id, position, item?.role ?? null, kind ?? null, resultId ?? null, payloadSha, previewOf(item));
