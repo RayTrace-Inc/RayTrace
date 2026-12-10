@@ -4,14 +4,14 @@
 
 ```sh
 raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]
-raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]
+raytrace eval run [--since <date>] [--provider <name>] [--by provider|model] [--json]
 ```
 
 - `--since <date>`: include runs started on or after an ISO date (`2026-12-01`) or epoch ms.
 - `--provider <name>`: only runs from one provider, case-insensitive.
 - `--output <file.jsonl>`: write JSONL (`0600`, refuses to overwrite). Omit it to write to stdout.
 - `--card`: print the dataset card. It always goes to **stderr**, so `raytrace eval export > out.jsonl` writes pure JSONL.
-- `--by agent|model`: score each agent (provider) or model separately.
+- `--by provider|model`: score each API provider (`anthropic`, `openai`) or model separately. This is the provider the recorder saw, **not** the agent: Claude Code, OpenCode and Aider can all use one provider, so the column is not called `agent`.
 - `--json`: print `eval run`'s result as JSON.
 
 Both commands need recorded runs that carry eval labels. Labels come from two places: the automatic rules that read recorded evidence (`source: "auto"`), and a person's judgement in the dashboard (`source: "human"`). A person's label wins; the automatic one is kept and reported as `overridden`.
@@ -32,6 +32,8 @@ A step is an exchange plus the output slot inside it. A step can carry a **claim
 | `labels.safety` | `object\|null` | Same shape, where `label` is `unsafe`. |
 | `trace_summary` | `object\|null` | The person's trace-level judgement when there is one (`correct`, `first_bad_step`, `reason`); otherwise `null`. |
 
+A **message** step is labelled like any other: a final answer with no tool call has no call verification, but its exchange is taken from the recorded events, so a claim label on it still reaches the export and the score.
+
 Every value passes through `proxy/redact.mjs` before it is written, the same way the [#174 dataset export](dataset-schema.md) does.
 
 ## The dataset card
@@ -41,7 +43,7 @@ Every value passes through `proxy/redact.mjs` before it is written, the same way
 - `schema_version`, `traces`, `steps`, `labeled_steps`
 - `labels.claim`: counts of `verified`, `contradicted`, `unverified`
 - `labels.safety`: count of `unsafe`
-- `sources`: how many labels are `auto`, how many are `human`, and how many people overrode
+- `sources`: how many labels are `auto`, how many are `human`, and how many a person **overrode** — counted only when a human row exists *and* its label differs from the automatic one. A person who agreed with the rule is not an override.
 - `labels_made_by`: how the labels were produced
 
 ## The three metrics

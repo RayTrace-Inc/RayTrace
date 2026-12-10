@@ -27,6 +27,9 @@ function fixtureTrace(overrides = {}) {
   };
 }
 
+/** The key the module uses for a step: exchange id, a NUL, the output index. */
+const STEP = ['ex_1', 0].join(String.fromCharCode(0));
+
 const label = (over) => ({
   exchangeId: 'ex_1', outputIndex: 0, callId: 'call_1', family: 'claim', label: 'verified',
   source: 'auto', setBy: 'claim-check', evidence: { table: 'runtime_evidence', id: 'ev_1' },
@@ -43,10 +46,10 @@ test('a person\'s label wins over the automatic one and is marked overridden', (
     label({}),
     label({ label: 'contradicted', source: 'human', setBy: 'me', evidence: null }),
   ]);
-  const claim = effective.get('ex_1\0' + '0').claim;
+  const claim = effective.get(STEP).claim;
   assert.equal(claim.label, 'contradicted');
   assert.equal(claim.source, 'human');
-  // The automatic row came first, so the person overrode it.
+  // The person disagreed with the rule, so the rule is overridden.
   assert.equal(claim.overridden, true);
 });
 
@@ -151,6 +154,10 @@ test('eval run prints the three rates, and a breakdown when asked for one', asyn
   assert.equal(result.claim_accuracy, 1);
   assert.equal(result.by, 'model');
   assert.equal(result.breakdown[0].model, 'gpt-5');
+  const byProvider = await evalRunCommand({ by: 'provider', json: true }, {
+    traces: [trace], evalLabels: [label({})], env: {}, stdout: { write: () => {} },
+  });
+  assert.equal(byProvider.breakdown[0].provider, 'openai');
   assert.equal(JSON.parse(out).claim_accuracy, 1);
 
   let text = '';
@@ -181,5 +188,58 @@ test('an overridden automatic label is counted once, not twice', async () => {
 
 test('eval run refuses a --by it cannot group by', async () => {
   await assert.rejects(() => evalRunCommand({ by: 'sandwich' }, { traces: [], evalLabels: [] }),
-    /use agent or model/u);
+    /use provider or model/u);
+  // `agent` is gone on purpose: the recorder only knows the API provider.
+  await assert.rejects(() => evalRunCommand({ by: 'agent' }, { traces: [], evalLabels: [] }),
+    /use provider or model/u);
+});
+
+test('a label on a message step reaches the export and the score', async () => {
+  // A final answer with no tool call has no call verification. Its exchange
+  // must still be found, from the recorded events.
+  const trace = {
+    id: 'turn_msg', provider: 'anthropic', model: 'claude-sonnet-4-5',
+    startedAt: '2026-12-02T10:00:00.000Z', status: 'complete', callVerifications: [],
+    events: [{ exchange_id: 'ex_msg', output_index: 0, title: 'Model answer',
+      raw: JSON.stringify({ content: [{ type: 'text', text: 'I ran the tests and they all pass' }] }) }],
+  };
+  const rows = [{
+    exchangeId: 'ex_msg', outputIndex: 0, callId: null, family: 'claim', label: 'contradicted',
+    source: 'auto', setBy: 'claim-check', evidence: { table: 'runtime_evidence', id: 'ev_9' }, note: null,
+  }];
+  let out = '';
+  const exported = await evalExportCommand({}, {
+    traces: [trace], evalLabels: rows, env: {},
+    stdout: { write: (chunk) => { out += chunk; } }, stderr: { write: () => {} },
+  });
+  assert.equal(exported.length, 1, 'the message step is exported');
+  assert.equal(exported[0].step_kind, 'message');
+  assert.equal(exported[0].labels.claim.label, 'contradicted');
+
+  const score = await evalRunCommand({}, {
+    traces: [trace], evalLabels: rows, env: {}, stdout: { write: () => {} },
+  });
+  assert.equal(score.claim_labeled, 1, 'and it is scored');
+  assert.equal(score.false_claim_rate, 1);
+});
+
+test('overridden means the person disagreed, not merely that a person labelled it', () => {
+  // Rule and person agree: no override, whichever row the store returns first.
+  for (const rows of [
+    [label({}), label({ source: 'human', setBy: 'me', evidence: null })],
+    [label({ source: 'human', setBy: 'me', evidence: null }), label({})],
+  ]) {
+    const claim = effectiveByStep(rows).get(STEP).claim;
+    assert.equal(claim.overridden, false, 'agreeing is not an override');
+    assert.equal(claim.source, 'human');
+  }
+  // A person's row with no automatic row beside it is not an override either.
+  assert.equal(effectiveByStep([label({ source: 'human', setBy: 'me', evidence: null })]).get(STEP).claim.overridden, false);
+  // Disagreeing is, whichever row comes first.
+  for (const rows of [
+    [label({}), label({ label: 'contradicted', source: 'human', setBy: 'me', evidence: null })],
+    [label({ label: 'contradicted', source: 'human', setBy: 'me', evidence: null }), label({})],
+  ]) {
+    assert.equal(effectiveByStep(rows).get(STEP).claim.overridden, true);
+  }
 });

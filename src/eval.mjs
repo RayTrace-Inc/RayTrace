@@ -77,16 +77,32 @@ function extractCallDetails(trace) {
  * the winner per family — the person's row over the automatic one — and says
  * whether a person overrode the rule. */
 export function effectiveByStep(rows) {
-  const effective = new Map();
+  // Group both sources per step and family first, so the outcome cannot depend
+  // on the order the store returned the rows in.
+  const byStep = new Map();
   for (const row of rows) {
     const key = stepKey(row.exchangeId, row.outputIndex);
-    const entry = effective.get(key) ?? {};
-    const previous = entry[row.family];
-    if (previous && previous.source === 'human') continue;
-    entry[row.family] = {
-      label: row.label, source: row.source, setBy: row.setBy ?? null, note: row.note ?? null,
-      callId: row.callId ?? null, evidence: row.evidence ?? null, overridden: Boolean(previous),
-    };
+    const families = byStep.get(key) ?? {};
+    const pair = families[row.family] ?? { auto: null, human: null };
+    // A later row from the same source replaces the earlier one.
+    pair[row.source === 'human' ? 'human' : 'auto'] = row;
+    families[row.family] = pair;
+    byStep.set(key, families);
+  }
+  const effective = new Map();
+  for (const [key, families] of byStep) {
+    const entry = {};
+    for (const [family, pair] of Object.entries(families)) {
+      const winner = pair.human ?? pair.auto;
+      if (!winner) continue;
+      entry[family] = {
+        label: winner.label, source: winner.source, setBy: winner.setBy ?? null, note: winner.note ?? null,
+        callId: winner.callId ?? null, evidence: winner.evidence ?? null,
+        // A person overrode the rule only when they disagreed with it. Agreeing
+        // is not an override, and neither is a rule with no human row beside it.
+        overridden: Boolean(pair.human && pair.auto && pair.human.label !== pair.auto.label),
+      };
+    }
     effective.set(key, entry);
   }
   return effective;
@@ -209,9 +225,24 @@ async function loadLabeled({ since = null, provider = null } = {}, deps = {}) {
 
 /** Groups label rows under the trace they belong to, so a trace can be built
  * with its own labels and nothing else. */
-function labelsByTrace(traces, labels) {
+function labelsByExchange(traces) {
   const traceByExchange = new Map();
-  for (const trace of traces) for (const v of trace.callVerifications ?? []) if (v.exchange_id) traceByExchange.set(v.exchange_id, trace);
+  const add = (trace, exchangeId) => { if (exchangeId && !traceByExchange.has(exchangeId)) traceByExchange.set(exchangeId, trace); };
+  for (const trace of traces) {
+    // A call verification is the strongest link, so it goes first.
+    for (const v of trace.callVerifications ?? []) add(trace, v.exchange_id);
+    // A final answer with no tool call still has events, and that is where the
+    // claim labels for a message step live. Without this its rows are dropped.
+    for (const step of stepsOf(trace)) add(trace, step.exchangeId);
+    for (const ev of trace.events ?? []) add(trace, ev.exchange_id);
+  }
+  return traceByExchange;
+}
+
+/** Groups label rows under the trace they belong to, so a trace can be built
+ * with its own labels and nothing else. */
+function labelsByTrace(traces, labels) {
+  const traceByExchange = labelsByExchange(traces);
   const grouped = new Map();
   for (const row of labels) {
     const trace = traceByExchange.get(row.exchangeId);
@@ -294,18 +325,21 @@ export function scoreLabels(rows) {
 }
 
 export async function evalRunCommand({ since = null, provider = null, by = null, json = false } = {}, deps = {}) {
+  // `provider` is the API provider the recorder saw (`anthropic`, `openai`),
+  // not the agent: Claude Code, OpenCode and Aider can share one provider, so
+  // calling this column "agent" would label provider data as something else.
   const cleanBy = by ? String(by).trim().toLowerCase() : null;
-  if (cleanBy && !['agent', 'model'].includes(cleanBy)) throw new Error(`Invalid --by "${by}": use agent or model.`);
+  if (cleanBy && !['provider', 'model'].includes(cleanBy)) throw new Error(`Invalid --by "${by}": use provider or model.`);
   const { traces, labels } = await loadLabeled({ since, provider }, deps);
   const { rows: effectiveRowsList, traceByExchange } = effectiveRows(traces, labels);
 
-  // `--by` groups runs, so the score is per agent or model over that run's own
-  // steps; without it everything is one pool.
+  // `--by` groups runs, so the score is per provider or model over that run's
+  // own steps; without it everything is one pool.
   const groups = new Map();
   for (const row of effectiveRowsList) {
     const trace = traceByExchange.get(row.exchangeId);
     if (!trace) continue;
-    const key = cleanBy === 'agent' ? (trace.provider ?? 'unknown') : cleanBy === 'model' ? (trace.model ?? 'unknown') : 'all';
+    const key = cleanBy === 'provider' ? (trace.provider ?? 'unknown') : cleanBy === 'model' ? (trace.model ?? 'unknown') : 'all';
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
   const pool = [...groups.values()].flat();

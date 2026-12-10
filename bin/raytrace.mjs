@@ -122,7 +122,7 @@ Traces, sharing & PR reports:
   raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--output <file.jsonl>]
   raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]
                                             write labelled steps as JSONL, with a dataset card
-  raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]
+  raytrace eval run [--since <date>] [--provider <name>] [--by provider|model] [--json]
                                             score runs: claim accuracy, false-claim rate, unsafe rate
                                             export labeled tool-call dataset as JSONL
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
@@ -577,7 +577,7 @@ if (command === 'report') {
 
 if (command === 'eval') {
   const evalUsage = 'Usage: raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]\n'
-    + '       raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]';
+    + '       raytrace eval run [--since <date>] [--provider <name>] [--by provider|model] [--json]';
   const [sub, ...subRest] = rest;
   if (!sub) { console.error(evalUsage); process.exit(2); }
   const evalMod = await import('../src/eval.mjs');
@@ -617,7 +617,7 @@ if (command === 'eval') {
         by: { type: 'string' },
         json: { type: 'boolean' },
       } });
-    } catch (error) { console.error(`${error.message}\n\nUsage: raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]`); process.exit(2); }
+    } catch (error) { console.error(`${error.message}\n\nUsage: raytrace eval run [--since <date>] [--provider <name>] [--by provider|model] [--json]`); process.exit(2); }
     try {
       await evalMod.evalRunCommand({
         since: parsed.values.since ?? null,
