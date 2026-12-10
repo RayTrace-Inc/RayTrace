@@ -97,6 +97,19 @@ const RUN = set('node deno ruby php lua Rscript java tsx ts-node swift open xdg-
 const SHELLS = set('sh bash zsh dash fish ksh');
 const PYTHON = /^(python[\d.]*|py)$/;
 const INSTALLERS = set('apt apt-get brew yum dnf apk pacman conda mamba gem composer');
+// Infrastructure and deploy CLIs a coding agent runs. Without these the whole
+// line was `null` ("a real program no rule places"), so the dashboard showed
+// "Bash" for `terraform apply` and `kubectl apply` — the two commands that
+// change production most — while `cat` and `rm` were placed by rule.
+//
+// A read-only subcommand reads, one that changes something writes, and the
+// rest run: `terraform plan` vs `terraform apply`, `kubectl get` vs `kubectl apply`.
+const INFRA = set('terraform tofu pulumi kubectl kustomize helm helmfile skaffold ansible-playbook aws gcloud az doctl');
+const DEPLOY = set('vercel netlify fly railway render wrangler serverless sls sam eb now surge');
+/** Subcommands that only look: the tool's own verb, a plan, a diff, a list. */
+const INFRA_READ = /^(?:plan|get|describe|logs|show|status|list|ls|output|state\s+list|version|--version|fmt|validate|diff|what-if|inspect|ps|info|explain|top)$/i;
+/** Subcommands that change something, on this machine or in the world. */
+const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback)$/i;
 const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link dedupe prune sync lock create require');
 /** A file run by its path: ./check.sh, /opt/tool/run, scripts/build.py. */
 const SCRIPT_PATH = /\/|\.(sh|bash|py|js|mjs|cjs|ts|rb|pl|php)$/;
@@ -165,6 +178,17 @@ function programCategory(words) {
     while (rest[0]?.startsWith('-')) rest.splice(0, /^(-p|--package)$/.test(rest[0]) ? 2 : 1);
     return rest.length ? programCategory(rest) : VAGUE;
   }
+  // Infrastructure and deploy CLIs, placed by their subcommand: a plan or a
+  // list only looks, an apply or a deploy changes something, and anything
+  // else (a login, a version, a provider's own verb) runs. Safer than leaving
+  // the whole line unplaced, which is what happened before.
+  if (INFRA.has(program)) {
+    const verb = firstPlain(args) ?? '';
+    if (INFRA_READ.test(verb)) return 'read';
+    if (INFRA_WRITE.test(verb)) return 'write';
+    return 'run';
+  }
+  if (DEPLOY.has(program)) return firstPlain(args) ? 'write' : 'run';
   if (program === 'git') return ['grep', 'ls-files', 'ls-tree'].includes(sub) ? 'search' : 'git';
   if (GIT.has(program)) return 'git';
   if (program === 'find' || program === 'fd' || program === 'fdfind') {
