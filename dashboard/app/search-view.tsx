@@ -10,12 +10,14 @@ import { ArrowRight, Search as SearchIcon, X } from 'lucide-react';
 import { api } from './api';
 import {
   applySubmittedQuery,
+  bucketLabel,
   clearCustomRange,
   createSearchState,
   RANGES,
   type RangeId,
   selectTimeRange,
   syncExternalQuery,
+  withFilter,
   zoomToBucket,
 } from './search-state';
 
@@ -60,23 +62,15 @@ function renderSnippet(text: string) {
     ? <mark key={index}>{part.slice(1, -1)}</mark> : <span key={index}>{part}</span>));
 }
 
-/** Replace (or append) one `field:value` filter in the query text. */
-function withFilter(query: string, field: string, value: string) {
-  const pattern = new RegExp(`(^|\\s)-?${field}:(?:"[^"]*"|\\S+)`, 'g');
-  const cleaned = query.replace(pattern, ' ').replace(/\s+/g, ' ').trim();
-  const formatted = /[\s|]/.test(value) ? `"${value.replace(/"/g, '')}"` : value;
-  return `${cleaned} ${field}:${formatted}`.trim();
-}
-
 const when = (iso: string) => new Date(iso).toLocaleString(undefined,
   { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-const dayLabel = (t: number) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
 /** Stacked bars as plain SVG (no chart dependency): one column per time
  * bucket, segments bottom-up in series order, native tooltips. */
-function StackedBars({ rows, series, height = 110, onBucket }: {
+function StackedBars({ rows, series, bucketMs = 86_400_000, height = 110, onBucket }: {
   rows: Record<string, number>[];
   series: { key: string; color: string; label: string }[];
+  bucketMs?: number;
   height?: number;
   onBucket?: (t: number) => void;
 }) {
@@ -90,15 +84,16 @@ function StackedBars({ rows, series, height = 110, onBucket }: {
     {rows.map((row, index) => {
       let y = plotH;
       const total = series.reduce((sum, s) => sum + (row[s.key] ?? 0), 0);
+      const label = bucketLabel(row.t, bucketMs);
       return <g key={index} onClick={onBucket ? () => onBucket(row.t) : undefined} style={onBucket ? { cursor: 'pointer' } : undefined}>
-        <title>{`${dayLabel(row.t)} — ${total} events`}</title>
+        <title>{`${label} — ${total} events`}</title>
         {series.map((s) => {
           const h = ((row[s.key] ?? 0) / max) * plotH;
           y -= h;
           return h > 0 ? <rect key={s.key} x={pad + index * slot + (slot - barW) / 2} y={y} width={barW} height={h} fill={s.color} /> : null;
         })}
         {(index === 0 || index === rows.length - 1 || index === Math.floor(rows.length / 2)) &&
-          <text x={pad + index * slot + slot / 2} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{dayLabel(row.t)}</text>}
+          <text x={pad + index * slot + slot / 2} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{label}</text>}
       </g>;
     })}
   </svg>;
@@ -119,6 +114,9 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const run = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
+
+  useEffect(() => () => activeRequest.current?.abort(), []);
 
   useEffect(() => {
     if (initialQuery === lastExternalQuery.current) return;
@@ -133,6 +131,9 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   }, [range, custom]);
 
   const load = useCallback(async (silent = false) => {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
     const mine = ++run.current;
     if (!silent) setLoading(true);
     const { from, to } = bounds();
@@ -144,15 +145,23 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
     if (to) sigParams.set('to', String(to));
     try {
       const [searchRes, sigRes] = await Promise.all([
-        api().fetch(`/raytace/search?${params}`, { cache: 'no-store' }),
-        api().fetch(`/raytace/search/signatures?${sigParams}`, { cache: 'no-store' }),
+        api().fetch(`/raytace/search?${params}`, { cache: 'no-store', signal: controller.signal }),
+        api().fetch(`/raytace/search/signatures?${sigParams}`, { cache: 'no-store', signal: controller.signal }),
       ]);
       if (mine !== run.current) return;
-      if (!searchRes.ok) throw new Error(((await searchRes.json().catch(() => ({}))) as { error?: string }).error ?? `Search returned ${searchRes.status}`);
-      setResult(await searchRes.json() as SearchResult);
-      if (sigRes.ok) setSignatures((await sigRes.json() as { signatures: Signature[] }).signatures ?? []);
+      if (!searchRes.ok) {
+        const errBody = await searchRes.json().catch(() => ({})) as { error?: string };
+        if (mine !== run.current) return;
+        throw new Error(errBody.error ?? `Search returned ${searchRes.status}`);
+      }
+      const searchData = await searchRes.json() as SearchResult;
+      const sigData = sigRes.ok ? await sigRes.json() as { signatures: Signature[] } : null;
+      if (mine !== run.current) return;
+      setResult(searchData);
+      if (sigData) setSignatures(sigData.signatures ?? []);
       setError(null);
     } catch (caught) {
+      if (caught instanceof Error && caught.name === 'AbortError') return;
       if (mine === run.current) setError(caught instanceof Error ? caught.message : 'Search unavailable. Is the proxy running?');
     } finally { if (mine === run.current) setLoading(false); }
   }, [query, offset, bounds]);
@@ -207,7 +216,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       </div>
 
       {histogram.length > 0 && <div className="rt-search-chart">
-        <StackedBars rows={histogram} height={110}
+        <StackedBars rows={histogram} bucketMs={bucketMs} height={110}
           series={[{ key: 'other', color: '#c2caba', label: 'ok / unknown' }, { key: 'failed', color: '#b03a48', label: 'failed' }]}
           onBucket={(t) => setSearchState((prev) => zoomToBucket(prev, t, bucketMs))} />
         <small>Grey ok/unknown, red failed. Click a bar to zoom to that window.</small>
@@ -282,12 +291,16 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       {!(result.rows ?? []).length && <p className="rt-empty">No events match.</p>}
     </div>}
 
-    {result?.mode === 'timechart' && <div className="rt-search-chart">
-      <StackedBars rows={(result.rows ?? []) as Record<string, number>[]} height={240}
-        series={(result.series ?? []).map((name, index) => ({ key: result.seriesKeys?.[index] ?? name, label: name, color: SERIES_COLORS[index % SERIES_COLORS.length] }))} />
-      <small>{(result.series ?? []).map((name, index) => <span key={result.seriesKeys?.[index] ?? index} className="rt-legend-item"><i style={{ background: SERIES_COLORS[index % SERIES_COLORS.length] }} />{name} </span>)}</small>
-      {!(result.rows ?? []).length && <p className="rt-empty">No events match.</p>}
-    </div>}
+    {result?.mode === 'timechart' && (() => {
+      const chartRows = (result.rows ?? []) as Record<string, number>[];
+      const chartBucketMs = chartRows.length >= 2 ? Number(chartRows[1].t) - Number(chartRows[0].t) : bucketMs;
+      return <div className="rt-search-chart">
+        <StackedBars rows={chartRows} bucketMs={chartBucketMs} height={240}
+          series={(result.series ?? []).map((name, index) => ({ key: result.seriesKeys?.[index] ?? name, label: name, color: SERIES_COLORS[index % SERIES_COLORS.length] }))} />
+        <small>{(result.series ?? []).map((name, index) => <span key={result.seriesKeys?.[index] ?? index} className="rt-legend-item"><i style={{ background: SERIES_COLORS[index % SERIES_COLORS.length] }} />{name} </span>)}</small>
+        {!chartRows.length && <p className="rt-empty">No events match.</p>}
+      </div>;
+    })()}
 
     <p className="rt-search-help">
       Fields: <code>outcome reported observed tool model category kind exit http file signature session after before</code>.

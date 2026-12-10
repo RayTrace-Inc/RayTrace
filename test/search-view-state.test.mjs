@@ -48,4 +48,20 @@ test('RT-BUG-016: SearchView keeps selected range and resets offset when clearin
 
   const searchViewSource = readFileSync(new URL('../dashboard/app/search-view.tsx', import.meta.url), 'utf8');
   assert.match(searchViewSource, /clearCustomRange/);
+  assert.match(searchViewSource, /AbortController/);
+});
+
+test('SearchView withFilter strips field aliases and bare failed tokens while keeping pipes', async () => {
+  const { withFilter, bucketLabel } = await import('../dashboard/app/search-state.ts');
+
+  assert.equal(withFilter('exit:127', 'exit_code', '1'), 'exit_code:1');
+  assert.equal(withFilter('http:>=400 model:gpt-5', 'http_status', '500'), 'model:gpt-5 http_status:500');
+  assert.equal(withFilter('status:failed', 'outcome', 'ok'), 'outcome:ok');
+  assert.equal(withFilter('sig:abc123 tool:Bash', 'signature', 'xyz'), 'tool:Bash signature:xyz');
+  assert.equal(withFilter('failed tool:Bash', 'outcome', 'ok'), 'tool:Bash outcome:ok');
+  assert.equal(withFilter('exit:127 | stats count by tool', 'exit_code', '1'), 'exit_code:1 | stats count by tool');
+
+  const t1 = Date.UTC(2026, 11, 10, 9, 0);
+  const t2 = Date.UTC(2026, 11, 10, 15, 0);
+  assert.notEqual(bucketLabel(t1, 3_600_000), bucketLabel(t2, 3_600_000));
 });
