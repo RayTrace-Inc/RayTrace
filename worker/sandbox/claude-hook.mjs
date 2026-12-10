@@ -143,9 +143,13 @@ const inside = (named) => {
 // Both are compared against the absolute path the tool named, so `../` and a
 // symlinked project path cannot change which rule a file falls under by text.
 
+function entryPath(entry) {
+  return entry.startsWith('/') ? resolve(entry) : resolve(workspace, entry);
+}
+
 /** Whether `absolute` is `entry` or below it (`entry` relative to the project). */
 function underEntry(entry, absolute) {
-  const full = entry.startsWith('/') ? entry : resolve(workspace, entry);
+  const full = entryPath(entry);
   return absolute === full || absolute.startsWith(full.endsWith('/') ? full : `${full}/`);
 }
 
@@ -169,16 +173,44 @@ function matchesOperations(ruleOps, requested) {
   return ruleOps.includes(requested);
 }
 
-/** The policy entry that refuses `absolute` for `operation`, or null. An
- * exception (`allowed`) wins, exactly as an `allow` above a `deny` does in the
- * matcher. `operation` is null for Bash, where the command can do both. */
+/** The policy entry that refuses `absolute` for `operation`, or null. Most
+ * specific matching path wins across `allowed`, `denied`, and `deniedOperations`
+ * (so a narrower `allow` or operation-scoped exception carves out of a parent
+ * directory deny, and a narrower `deny` overrides a parent `allow`). On equal
+ * specificity, `denied` > `deniedOperations` > `allowed` (fail-closed).
+ * `operation` is null for Bash, where the command can do both. */
 function policyRefusal(absolute, operation) {
   if (!absolute) return null;
-  if (allowed.some((entry) => underEntry(entry, absolute))) return null;
-  for (const entry of denied) if (underEntry(entry, absolute)) return entry;
+  let best = null;
+  const consider = (len, rank, kind, entry, operations = null) => {
+    if (!best || len > best.len || (len === best.len && rank > best.rank)) {
+      best = { len, rank, kind, entry, operations: operations ? [...operations] : null };
+    } else if (len === best.len && rank === best.rank && kind === 'denyOps' && best.operations) {
+      for (const op of operations ?? []) if (!best.operations.includes(op)) best.operations.push(op);
+    }
+  };
+  for (const entry of allowed) {
+    const full = entryPath(entry);
+    if (absolute === full || absolute.startsWith(full.endsWith('/') ? full : `${full}/`)) {
+      consider(full.length, 0, 'allow', entry);
+    }
+  }
   for (const entry of deniedOperations) {
-    if (!underEntry(entry.path, absolute)) continue;
-    if (matchesOperations(entry.operations, operation)) return entry.path;
+    const full = entryPath(entry.path);
+    if (absolute === full || absolute.startsWith(full.endsWith('/') ? full : `${full}/`)) {
+      consider(full.length, 1, 'denyOps', entry.path, entry.operations);
+    }
+  }
+  for (const entry of denied) {
+    const full = entryPath(entry);
+    if (absolute === full || absolute.startsWith(full.endsWith('/') ? full : `${full}/`)) {
+      consider(full.length, 2, 'deny', entry);
+    }
+  }
+  if (best) {
+    if (best.kind === 'allow') return null;
+    if (best.kind === 'deny') return best.entry;
+    return matchesOperations(best.operations, operation) ? best.entry : null;
   }
   if (denyOutsideWorkspace && !absolute.startsWith(`${workspace}/`) && absolute !== workspace) return 'outside_workspace';
   return null;

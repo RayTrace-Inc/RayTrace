@@ -252,3 +252,84 @@ test('a malformed policy stops the pack instead of being ignored', async (t) => 
   const { policyProject } = await import('../src/sandbox.mjs');
   assert.throws(() => policyProject(root, { files: [], skipped: [], total: 0 }), /files\.yaml/);
 });
+
+test('a read-only allow inside a denied directory does not grant write/delete via allowed', (t) => {
+  const root = project(t);
+  write(root, 'secrets/public.txt');
+  write(root, 'secrets/public/readme.md');
+  write(root, 'secrets/public/private.txt');
+  write(root, 'secrets/prod.env');
+  const result = plan(root, `
+rules:
+  - pattern: "secrets/public/private.txt"
+    action: deny
+  - pattern: "secrets/public.txt"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/public/**"
+    action: allow
+    operations: [read]
+  - pattern: "~/.ssh/known_hosts"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/**"
+    action: deny
+`, ['secrets/public.txt', 'secrets/public/readme.md', 'secrets/public/private.txt', 'secrets/prod.env']);
+
+  const guardrails = guardrailsForPlan(result);
+  assert.deepEqual(guardrails.allowed, []);
+  const byPath = new Map(guardrails.deniedOperations.map((item) => [item.path, item.operations]));
+  assert.deepEqual(byPath.get('secrets/public.txt'), ['access', 'write', 'delete', 'execute']);
+  assert.deepEqual(byPath.get('secrets/public'), ['access', 'write', 'delete', 'execute']);
+  assert.deepEqual(byPath.get('/home/node/.ssh/known_hosts'), ['access', 'write', 'delete', 'execute']);
+
+  // Read-only exceptions stay packed so reads work, while host locks prevent write/delete.
+  assert.deepEqual(result.excludedFiles.sort(), ['secrets/prod.env', 'secrets/public/private.txt']);
+  assert.deepEqual(result.lockFiles.sort(), [
+    'secrets/prod.env',
+    'secrets/public.txt',
+    'secrets/public/private.txt',
+    'secrets/public/readme.md',
+  ]);
+});
+
+test('a write-only allow inside a denied directory is not locked read-only and blocks reads', (t) => {
+  const root = project(t);
+  write(root, 'secrets/dropzone.txt');
+  write(root, 'secrets/prod.env');
+  const result = plan(root, `
+rules:
+  - pattern: "secrets/dropzone.txt"
+    action: allow
+    operations: [write]
+  - pattern: "secrets/**"
+    action: deny
+`, ['secrets/dropzone.txt', 'secrets/prod.env']);
+
+  const guardrails = guardrailsForPlan(result);
+  assert.deepEqual(guardrails.allowed, []);
+  const entry = guardrails.deniedOperations.find((item) => item.path === 'secrets/dropzone.txt');
+  assert.deepEqual(entry?.operations, ['access', 'read', 'delete', 'execute']);
+  assert.deepEqual(result.excludedFiles, ['secrets/prod.env']);
+  assert.deepEqual(result.lockFiles, ['secrets/prod.env']);
+});
+
+test('an operation-scoped allow on the same prefix as a deny never enters guardrails.allowed', (t) => {
+  const root = project(t);
+  write(root, 'secrets/prod.env');
+  const result = plan(root, `
+rules:
+  - pattern: "secrets/**"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/**"
+    action: deny
+`, ['secrets/prod.env']);
+
+  const guardrails = guardrailsForPlan(result);
+  assert.deepEqual(guardrails.allowed, []);
+  const entry = guardrails.deniedOperations.find((item) => item.path === 'secrets');
+  assert.deepEqual(entry?.operations, ['access', 'write', 'delete', 'execute']);
+  assert.deepEqual(result.lockFiles, ['secrets/prod.env']);
+  assert.deepEqual(result.excludedFiles, []);
+});

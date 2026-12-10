@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { parseFilePolicy } from '../src/file-policy.mjs';
+import { guardrailsForPlan, planFilePolicyEnforcement } from '../src/file-policy-enforce.mjs';
+
 const source = join(dirname(fileURLToPath(import.meta.url)), '..', 'worker', 'sandbox', 'claude-hook.mjs');
 const dir = mkdtempSync(join(tmpdir(), 'raytrace-hook-denied-'));
 const hookPath = join(dir, 'claude-hook.mjs');
@@ -214,4 +217,60 @@ test('denyOutsideWorkspace refuses file and search tools outside the project', a
   assert.equal((await toolCall('LS', { path: '/etc' }))?.permissionDecision, 'deny');
   assert.equal((await toolCall('Grep', { pattern: '.' }, { cwd: '/tmp' }))?.permissionDecision, 'deny');
   assert.equal(await toolCall('Grep', { pattern: 'TODO' }), null);
+});
+
+test('read-only allow inside denied directory allows Read but refuses Write, Edit, Delete, and Bash', async () => {
+  const policy = parseFilePolicy(`
+rules:
+  - pattern: "secrets/public/private.txt"
+    action: deny
+  - pattern: "secrets/public.txt"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/public/**"
+    action: allow
+    operations: [read]
+  - pattern: "~/.ssh/known_hosts"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/**"
+    action: deny
+`);
+  const guardrails = guardrailsForPlan(planFilePolicyEnforcement({
+    policy, workspaceRoot: '/workspace', homeDir: '/home/node', files: [],
+  }));
+  writeFileSync(join(dir, 'guardrails.json'), JSON.stringify({
+    restricted: [], watched: [], blocked: [], ...guardrails,
+  }));
+
+  // Read succeeds on the read-only exceptions.
+  assert.equal(await fileTool('Read', 'secrets/public.txt'), null);
+  assert.equal(await fileTool('Read', 'secrets/public/readme.md'), null);
+  assert.equal(await fileTool('Read', '~/.ssh/known_hosts'), null);
+
+  // Mutating file tools and Bash commands on the read-only exceptions are refused.
+  for (const [tool, path] of [
+    ['Write', 'secrets/public.txt'],
+    ['Edit', 'secrets/public.txt'],
+    ['Delete', 'secrets/public.txt'],
+    ['Write', 'secrets/public/readme.md'],
+    ['Write', '~/.ssh/known_hosts'],
+    ['Read', 'secrets/prod.env'],
+    ['Read', 'secrets/public/private.txt'],
+    ['Read', '~/.ssh/id_rsa'],
+  ]) {
+    const answer = await fileTool(tool, path);
+    assert.equal(answer?.permissionDecision, 'deny', `${tool} ${path}`);
+  }
+  for (const command of [
+    'echo pwn > secrets/public.txt',
+    'rm secrets/public.txt',
+    'echo evil >> ~/.ssh/known_hosts',
+  ]) {
+    const answer = await before({
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call_ro_bash',
+      tool_input: { command }, permission_mode: 'bypassPermissions',
+    });
+    assert.equal(answer?.permissionDecision, 'deny', command);
+  }
 });

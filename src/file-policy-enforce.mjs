@@ -98,7 +98,8 @@ function pathKey(scope, path) {
  * matcher sees them exactly.
  */
 function exceptionsFor(policy, prefix, options) {
-  const found = [];
+  const allowed = [];
+  const partial = [];
   const seen = new Set();
   const add = (rule) => {
     if (rule.action !== 'allow') return;
@@ -113,14 +114,16 @@ function exceptionsFor(policy, prefix, options) {
     if (!within) return;
     const directory = /\/\*{1,2}$/.test(toPosix(rule.pattern).replace(/\/+$/, ''));
     const probe = directory ? `${absolute}/.raytrace-policy-probe` : absolute;
-    if (evaluateFileAccess(policy, probe, { ...options, operation: 'read' }).action !== 'allow') return;
+    const decision = decisionsFor(policy, probe, options);
+    if (decision.allDenied) return;
     const key = pathKey(prefix.workspaceRelative ? 'workspace' : 'absolute', path.workspaceRelative ?? path.absolute);
     if (seen.has(key)) return;
     seen.add(key);
-    found.push(path);
+    if (!decision.deniedOperations.length) allowed.push(path);
+    else partial.push({ ...path, decision });
   };
   for (const rule of policy.rules ?? []) add(rule);
-  return found;
+  return { allowed, partial };
 }
 
 function withinWorkspacePrefix(prefix, candidate) {
@@ -170,7 +173,8 @@ export function planFilePolicyEnforcement({
     const duplicate = prefixes.some((prefix) => prefix.workspaceRelative === path.workspaceRelative
       && prefix.absolute === path.absolute);
     if (duplicate) return;
-    prefixes.push({ ...path, decision, exceptions: exceptionsFor(policy, path, options) });
+    const { allowed: exceptions, partial: partialExceptions } = exceptionsFor(policy, path, options);
+    prefixes.push({ ...path, decision, exceptions, partialExceptions });
   };
   for (const rule of policy.rules ?? []) collect(rule);
   if (policy.useDefaults !== false) for (const rule of policy.defaults ?? []) collect(rule);
@@ -188,11 +192,23 @@ export function planFilePolicyEnforcement({
   const exceptionCovers = (prefix, file) => (prefix.exceptions ?? []).some((entry) => entry.workspaceRelative
     && (entry.workspaceRelative === '.' || file === entry.workspaceRelative
       || file.startsWith(`${entry.workspaceRelative}/`)));
+  const partialExceptionCovers = (prefix, file) => (prefix.partialExceptions ?? []).some((entry) => entry.workspaceRelative
+    && (entry.workspaceRelative === '.' || file === entry.workspaceRelative
+      || file.startsWith(`${entry.workspaceRelative}/`)));
 
   const lockFiles = [];
+  const partialWorkspaceFiles = new Set();
   for (const file of files) {
     const prefix = coveringPrefix(file);
     if (prefix) {
+      if (partialExceptionCovers(prefix, file)) {
+        const decision = decisionsFor(policy, resolve(workspaceRoot, file), options);
+        if (!decision.allDenied) partialWorkspaceFiles.add(file);
+        if (decision.allDenied || (decision.deniedOperations.includes('write') && decision.deniedOperations.includes('delete'))) {
+          lockFiles.push(file);
+        }
+        continue;
+      }
       // The prefix entry covers it; a project file under it is still locked
       // read-only, unless the matcher's exception allows it.
       if (prefix.decision.allDenied && !exceptionCovers(prefix, file)) lockFiles.push(file);
@@ -216,6 +232,19 @@ export function planFilePolicyEnforcement({
       path, scope, operations: prefix.decision.allDenied ? null : prefix.decision.deniedOperations,
       source: 'rule', exceptions: prefix.exceptions,
     });
+    for (const partial of prefix.partialExceptions ?? []) {
+      const partialScope = partial.workspaceRelative ? 'workspace' : 'absolute';
+      const partialPath = partial.workspaceRelative ?? partial.absolute;
+      const partialKey = pathKey(partialScope, partialPath);
+      if (!deniedOperations.has(partialKey)) {
+        deniedOperations.set(partialKey, {
+          path: partialPath,
+          scope: partialScope,
+          operations: partial.decision.deniedOperations,
+          source: 'rule',
+        });
+      }
+    }
   }
 
   const deniedList = [...denied.values()];
@@ -224,7 +253,7 @@ export function planFilePolicyEnforcement({
     .filter((entry) => entry.workspaceRelative);
   const allowedUnder = (file) => allowedEntries.some((entry) => file === entry.workspaceRelative
     || file.startsWith(`${entry.workspaceRelative}/`));
-  const excludedFiles = files.filter((file) => !allowedUnder(file) && deniedList.some((entry) => {
+  const excludedFiles = files.filter((file) => !allowedUnder(file) && !partialWorkspaceFiles.has(file) && deniedList.some((entry) => {
     if (entry.scope === 'workspace') return entry.path === '.' || file === entry.path || file.startsWith(`${entry.path}/`);
     return inside(entry.path, resolve(workspaceRoot, file));
   }));
