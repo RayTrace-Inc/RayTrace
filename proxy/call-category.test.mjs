@@ -217,3 +217,50 @@ test('the infrastructure commands the original PR placed still place the same', 
   assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
   assert.equal(categoryOf('helm install release chart'), 'write');
 });
+
+test('a boolean flag does not swallow the verb after it', () => {
+  // Every flag took the next word as its value, so `helm --debug upgrade app
+  // ./chart` lost `upgrade` and read as `run`. Only flags that take a value do.
+  assert.equal(categoryOf('helm --debug upgrade app ./chart'), 'write');
+  assert.equal(categoryOf('helm --debug upgrade app ./chart --install'), 'write');
+  // A flag whose value really is the next word still skips it.
+  assert.equal(categoryOf('kubectl --kubeconfig /tmp/k get pods'), 'read');
+  assert.equal(categoryOf('terraform -chdir=infra apply'), 'write');
+});
+
+test('a hyphenated cloud action is read by its segments', () => {
+  // `aws ec2 terminate-instances` names one action in one word, and neither
+  // set matched it whole, so it stayed `run` while killing instances.
+  assert.equal(categoryOf('aws ec2 terminate-instances --instance-ids i-1'), 'write');
+  assert.equal(categoryOf('aws ec2 stop-instances --instance-ids i-1'), 'write');
+  assert.equal(categoryOf('aws ec2 describe-instances'), 'read');
+  assert.equal(categoryOf('aws s3api delete-object --bucket b --key k'), 'write');
+  assert.equal(categoryOf('aws s3api list-buckets'), 'read');
+});
+
+test('a deploy CLI falls back to run, not write', () => {
+  // The final return was `write`, so `wrangler dev`, `vercel dev`, `sam build`
+  // and `vercel --prod` all claimed to change production. A reader trusts
+  // `write` to mean something happened.
+  for (const command of ['wrangler dev', 'vercel dev', 'netlify dev', 'sam build', 'vercel --prod', 'wrangler whoami']) {
+    assert.notEqual(categoryOf(command), 'write', `${command} claimed a change`);
+  }
+  // The verbs that do change something still write.
+  assert.equal(categoryOf('vercel deploy'), 'write');
+  assert.equal(categoryOf('fly deploy'), 'write');
+});
+
+test('kubectl exec runs a command in a pod, which is not a change to it', () => {
+  assert.equal(categoryOf('kubectl exec -it web -- sh'), 'run');
+  assert.equal(categoryOf('kubectl apply -f deploy.yaml'), 'write');
+});
+
+test('asking a program about itself is not a step', () => {
+  // `terraform --version` came back `run`: nothing was found, but the part had
+  // already been counted as work. It is `unsure` now, and `cd`/`echo` still run.
+  assert.equal(categoryOf('terraform --version'), 'unsure');
+  assert.equal(categoryOf('cat --help'), 'unsure');
+  for (const command of ['cd /app', 'echo hi', 'pwd', 'sleep 1']) {
+    assert.equal(categoryOf(command), 'run', `${command} should still be run`);
+  }
+});

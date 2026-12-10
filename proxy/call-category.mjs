@@ -120,10 +120,55 @@ const DEPLOY = set('vercel netlify fly railway render wrangler serverless sls sa
  * same shape broke `terraform -chdir`, `aws --profile` and `kubectl --context`.
  */
 const INFRA_FLAG = /^--?[a-z]/i;
+/**
+ * The flags that take a value from the next word. Only these may swallow one:
+ * swallowing for every flag ate the verb after a boolean flag, so
+ * `helm --debug upgrade app ./chart` lost `upgrade` and read as `run`.
+ * A long-tail vendor flag that is missing here costs less than this, because
+ * the verb stays visible and unplaced verbs fall back to `run` anyway.
+ */
+const INFRA_FLAG_VALUE = new Set([
+  '-n', '--namespace', '--context', '--kubeconfig', '--cluster', '--user', '--token',
+  '-f', '--file', '--filename', '--values', '--set', '--set-string', '--set-file',
+  '-c', '--chdir', '--target', '--var', '--var-file', '--backend-config',
+  '--profile', '--region', '--output', '--endpoint-url', '--role-arn', '--project', '--zone',
+  '-o', '--out', '--format', '--template', '--revision', '--timeout', '--wait-for',
+  '--label', '--labels', '--selector', '--patch', '--type', '--name', '--description',
+]);
 /** Subcommands that only look: the tool's own verb, a plan, a diff, a list. */
-const INFRA_READ = /^(?:plan|get|describe|logs|show|status|list|ls|output|version|fmt|validate|diff|what-if|inspect|ps|info|explain|top|tail|check|view|history|config\s+view|state\s+list|state\s+show)$/i;
+const INFRA_READ = /^(?:plan|get|describe|logs|show|status|list|ls|output|version|fmt|validate|diff|what-if|inspect|ps|info|explain|top|tail|check|view|history|config\s+view|state\s+list|state\s+show|whoami|env\s+ls|env\s+list)$/i;
 /** Subcommands that change something, on this machine or in the world. */
-const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|pull|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback|annotate|label|patch|edit|exec|run|start|stop|restart|rm|mv|cp|set|prune|kill)$/i;
+const INFRA_WRITE = /^(?:apply|deploy|destroy|delete|create|update|publish|push|pull|rollout|scale|drain|cordon|taint|untaint|import|replace|upgrade|install|uninstall|sync|promote|rollback|annotate|label|patch|edit|exec|run|start|stop|restart|rm|mv|cp|set|prune|kill|invoke|terminate|reboot|reset|detach|attach|modify|register|deregister|associate|disassociate|revoke|authorize)$/i;
+
+/**
+ * Whether a part is a program asked about itself: `terraform --version`,
+ * `npm --version`, `cat --help`. Those print something and change nothing, so
+ * the part is not work a reader would call a step.
+ */
+function isSelfQuery(part) {
+  const words = shellWords(withoutRedirects(part));
+  const rest = words.slice(1).filter((word) => !/^\w+=/.test(word));
+  return rest.length === 1 && /^--?(?:version|help|v|h)$/i.test(rest[0]);
+}
+
+/**
+ * Whether a hyphenated cloud action is a read or a write.
+ *
+ * `aws ec2 terminate-instances` names one action in one word, and neither set
+ * matches it whole. The word is split and *every* segment is tested, because
+ * the verb is not always in the same place: `delete-object` leads with it,
+ * `terminate-instances` does, and `terminate-instances`' last segment is the
+ * noun `instances`. Testing only the last segment made every hyphenated action
+ * look unplaced, which is how `aws ec2 terminate-instances` stayed `run` while
+ * changing production.
+ */
+function hyphenatedCategory(word) {
+  const segments = String(word ?? '').split('-').filter(Boolean);
+  if (segments.length < 2) return null;
+  if (segments.some((segment) => INFRA_WRITE.test(segment))) return 'write';
+  if (segments.some((segment) => INFRA_READ.test(segment))) return 'read';
+  return null;
+}
 
 /**
  * The command's own verb: its plain words with the flags and their values
@@ -140,7 +185,8 @@ function infraVerb(args) {
     if (INFRA_FLAG.test(word)) {
       // `--flag=value` carries its own value; otherwise skip the next word too,
       // unless that word is a flag itself or the last one.
-      if (!word.includes('=') && args[index + 1] && !INFRA_FLAG.test(args[index + 1])) index += 1;
+      if (!word.includes('=') && args[index + 1] && !INFRA_FLAG.test(args[index + 1])
+        && INFRA_FLAG_VALUE.has(word)) index += 1;
       continue;
     }
     if (/^\w+=/.test(word)) continue;
@@ -230,8 +276,13 @@ function programCategory(words) {
     // (`delete instance-1`), so the action is the last word that is a verb at
     // all. The rest take their flags before it, so the first word is theirs.
     const verb = CLOUD.has(program)
-      ? [...words].reverse().find((word) => INFRA_READ.test(word) || INFRA_WRITE.test(word)) ?? ''
+      ? [...words].reverse().find((word) => INFRA_READ.test(word) || INFRA_WRITE.test(word)
+        || hyphenatedCategory(word) !== null) ?? ''
       : words[0] ?? '';
+    // `kubectl exec` runs a command inside a pod; it changes nothing about the
+    // deployment, so it is `run`, not `write` — the same file already treats
+    // `docker run` and `docker exec` as run.
+    if (program === 'kubectl' && /^exec$/i.test(words[0] ?? '')) return 'run';
     // `terraform state list` and `terraform state show` only look; `state rm`
     // and `state mv` change what Terraform remembers, so they write.
     const pair = /^state$/i.test(words[0] ?? '') && words[1] ? `${words[0]} ${words[1]}` : null;
@@ -245,18 +296,26 @@ function programCategory(words) {
       if (INFRA_WRITE.test(words[1])) return 'write';
       if (INFRA_READ.test(words[1])) return 'read';
     }
+    // A hyphenated action is decided by its segments: `aws ec2
+    // terminate-instances` writes, `aws ec2 describe-instances` reads.
     if (INFRA_READ.test(verb)) return 'read';
     if (INFRA_WRITE.test(verb)) return 'write';
+    const hyphenated = hyphenatedCategory(verb);
+    if (hyphenated) return hyphenated;
     return 'run';
   }
   if (DEPLOY.has(program)) {
     // A deploy CLI's first plain word is its verb: `vercel deploy` writes,
-    // `vercel logs` and `fly status` only look, and a bare `vercel` runs.
+    // `vercel logs` and `fly status` only look. Anything the sets do not name
+    // falls back to `run` rather than to `write`: `vercel --prod`, `wrangler
+    // dev`, `sam local invoke` and a bare `fly login` are not changes to
+    // production, and claiming they are is the worse error — a reader trusts a
+    // `write` to mean something happened.
     const verb = firstPlain(args) ?? '';
     if (!verb) return 'run';
     if (INFRA_READ.test(verb)) return 'read';
     if (INFRA_WRITE.test(verb)) return 'write';
-    return 'write';
+    return 'run';
   }
   if (program === 'git') return ['grep', 'ls-files', 'ls-tree'].includes(sub) ? 'search' : 'git';
   if (GIT.has(program)) return 'git';
@@ -411,7 +470,14 @@ function shellParts(command) {
     const redirect = redirectCategory(part);
     if (redirect) found.add(redirect);
     const result = programCategory(shellWords(withoutRedirects(part)));
-    if (result === QUIETLY) continue;
+    // A part that only asks a program about itself (`terraform --version`,
+    // `cat --help`) is not a program that ran, so it must not count one. Only
+    // that case is uncounted: `cd /app` and `echo hi` stay `run`, which is what
+    // a reader expects of a line that did something, however slight.
+    if (result === QUIETLY) {
+      if (isSelfQuery(part)) programs -= 1;
+      continue;
+    }
     if (result === VAGUE) vague += 1;
     else if (typeof result === 'string') found.add(result);
     else { for (const category of result.found) found.add(category); vague += result.vague; }
