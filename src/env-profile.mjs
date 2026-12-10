@@ -19,7 +19,7 @@ export function parseEnvFile(text) {
     if (!line || line.startsWith('#')) continue;
     const stripped = line.startsWith('export ') ? line.slice(7).trim() : line;
     const eq = stripped.indexOf('=');
-    if (eq <= 0) throw new Error(`Invalid env line (expected KEY=VALUE): ${line.slice(0, 60)}`);
+    if (eq <= 0) throw new Error(`Invalid env line ${lineNumber} (expected KEY=VALUE).`);
     const key = stripped.slice(0, eq).trim();
     let value = stripped.slice(eq + 1);
     // A value is quoted only when it *opens* with a quote, and then the same
@@ -48,7 +48,7 @@ export function parseVarPairs(pairs = []) {
   const vars = {};
   for (const pair of pairs) {
     const eq = String(pair).indexOf('=');
-    if (eq <= 0) throw new Error(`Invalid --var "${pair}" (expected KEY=VALUE).`);
+    if (eq <= 0) throw new Error('Invalid --var (expected KEY=VALUE).');
     const key = pair.slice(0, eq).trim();
     vars[key] = pair.slice(eq + 1);
   }

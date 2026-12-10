@@ -71,6 +71,14 @@ test('parseEnvFile: a line without `=` is rejected', () => {
   assert.throws(() => parseEnvFile('=novalue'), /expected KEY=VALUE/i);
 });
 
+test('invalid environment entries never echo their contents', () => {
+  const marker = 'DO_NOT_PRINT_PLACEHOLDER';
+  for (const parse of [() => parseEnvFile(`FIRST=ok\n${marker}`), () => parseEnvFile(`=${marker}`),
+    () => parseVarPairs([marker]), () => parseVarPairs([`=${marker}`])]) {
+    assert.throws(parse, (error) => !error.message.includes(marker));
+  }
+});
+
 test('parseVarPairs: reads repeated --var flags the same way', () => {
   assert.deepEqual(parseVarPairs(['A=1', 'B=two=2']), { A: '1', B: 'two=2' });
   assert.throws(() => parseVarPairs(['NOEQUALS']), /Invalid --var/);
