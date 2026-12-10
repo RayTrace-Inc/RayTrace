@@ -296,6 +296,17 @@ function normalizeAction(value, field) {
   return action;
 }
 
+// Compile a rule's glob at parse time so an invalid pattern is reported with
+// the offending rule and text, instead of leaking a raw RegExp error the first
+// time the rule is evaluated (and passing `policy validate` in the meantime).
+function assertCompilablePattern(pattern, index) {
+  try {
+    for (const expanded of expandBraces(pattern)) globToRegExp(expanded, { caseInsensitive: true });
+  } catch (err) {
+    throw new FilePolicyError(`Rule #${index + 1} has an invalid glob pattern "${pattern}": ${err.message}`);
+  }
+}
+
 function normalizeRule(raw, index) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new FilePolicyError(`Rule #${index + 1} must be a map with a pattern and an action.`);
@@ -312,8 +323,10 @@ function normalizeRule(raw, index) {
     throw new FilePolicyError(`Rule #${index + 1} (${pattern}) needs an "action".`);
   }
   const reason = raw.reason == null || raw.reason === '' ? null : String(raw.reason);
+  const trimmedPattern = pattern.trim();
+  assertCompilablePattern(trimmedPattern, index);
   return {
-    pattern: pattern.trim(),
+    pattern: trimmedPattern,
     action: normalizeAction(raw.action, `rule #${index + 1}`),
     operations: normalizeOperations(raw.operations, index + 1),
     reason,
