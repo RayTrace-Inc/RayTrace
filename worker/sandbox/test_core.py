@@ -791,7 +791,8 @@ class HermesSandboxTests(unittest.TestCase):
     def test_hermes_managed_config_and_shell_lock_down_routing(self):
         self.assertEqual(mechanics.AGENTS['hermes'], ('Hermes Agent', 'hermes chat'))
         cfg = mechanics.hermes_config('http://172.30.60.1:8799', 'tok123').decode()
-        self.assertIn('provider: custom', cfg)
+        self.assertIn('providers:\n  raytrace:\n    name: "RayTrace Proxy"\n    base_url: "http://172.30.60.1:8799/raytace/hermes/tok123/v1"\n    api_mode: chat_completions\n    key_env: "OPENAI_API_KEY"', cfg)
+        self.assertIn('provider: "custom:raytrace"', cfg)
         self.assertIn('base_url: "http://172.30.60.1:8799/raytace/hermes/tok123/v1"', cfg)
         for task in ('vision', 'compression', 'title_generation', 'skills_hub', 'video', 'web_extract', 'background_review'):
             self.assertIn(f'  {task}:\n    provider: "main"', cfg)
@@ -813,7 +814,7 @@ class HermesSandboxTests(unittest.TestCase):
         cmd = calls[0][-1]
         self.assertIn('HERMES_HOME=/home/node/.raytace-hermes', cmd)
         self.assertIn('cp /etc/hermes/config.yaml /home/node/.raytace-hermes/config.yaml', cmd)
-        self.assertIn('hermes chat --provider custom;', cmd)
+        self.assertIn('hermes chat --provider custom:raytrace;', cmd)
         self.assertIn('-u OPENROUTER_API_KEY', cmd)
         self.assertIn('-u NOUS_API_KEY', cmd)
         self.assertNotIn('OPENAI_API_KEY', cmd)

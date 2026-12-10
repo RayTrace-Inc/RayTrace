@@ -253,11 +253,18 @@ HERMES_AUXILIARY_TASKS = (
 
 def hermes_config(bridge_url, token=''):
     base = f"{bridge_url.rstrip('/')}/raytace/hermes/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/hermes/v1"
+    quoted_base = json.dumps(base)
     lines = [
         '# Managed by RayTrace so main and auxiliary model calls route through the sandbox bridge.',
+        'providers:',
+        '  raytrace:',
+        '    name: "RayTrace Proxy"',
+        f'    base_url: {quoted_base}',
+        '    api_mode: chat_completions',
+        '    key_env: "OPENAI_API_KEY"',
         'model:',
-        '  provider: custom',
-        f'  base_url: {json.dumps(base)}',
+        '  provider: "custom:raytrace"',
+        f'  base_url: {quoted_base}',
         '  api_mode: chat_completions',
         'auxiliary:',
     ]
@@ -1373,7 +1380,7 @@ def shell(sid, agent=None, env_file=None):
             command = (
                 'if [ -n "$HERMES_URL" ]; then '
                 'env -u OPENROUTER_API_KEY -u RAYTRACE_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u NOUS_API_KEY '
-                'hermes chat --provider custom; '
+                'hermes chat --provider custom:raytrace; '
                 'else hermes chat; fi'
             )
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '
