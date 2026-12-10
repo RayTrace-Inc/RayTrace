@@ -52,7 +52,7 @@ const INSTALL_STOPWORDS = new Set([
   'everything', 'here', 'there', 'already', 'globally', 'locally', 'correctly',
   'properly', 'successfully', 'cleanly', 'now', 'then', 'first', 'dependencies',
   'dependency', 'packages', 'package', 'deps', 'modules', 'module', 'requirements',
-  ...INSTALL_MODIFIERS,
+  'missing', 'required', 'remaining',
 ]);
 
 const PKG_MANAGER_VALUE_FLAGS = new Set([
@@ -133,31 +133,31 @@ export function extractBuildInstallClaims(text) {
 
     if (PASSIVE_INSTALLED.test(sentence)) continue;
 
-    let matchedSpecificInstall = false;
-    for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
+    let matchedGenericInstall = false;
+    for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
       const match = pattern.exec(sentence);
       if (!match) continue;
-      if (shouldIgnoreClause(sentence, match.index)) continue;
-      const pkg = normalizePackageName(match[1]);
-      if (!pkg) continue;
-      matchedSpecificInstall = true;
-      const key = `install:${pkg}:${sentence.toLowerCase()}`;
+      matchedGenericInstall = true;
+      if (shouldIgnoreClause(sentence, match.index)) break;
+      const key = `install:*:${sentence.toLowerCase()}`;
       if (!seen.has(key)) {
         seen.add(key);
-        claims.push({ kind: 'install', package_name: pkg, text: sentence });
+        claims.push({ kind: 'install', package_name: null, text: sentence });
       }
       break;
     }
 
-    if (!matchedSpecificInstall) {
-      for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
+    if (!matchedGenericInstall) {
+      for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
         const match = pattern.exec(sentence);
         if (!match) continue;
-        if (shouldIgnoreClause(sentence, match.index)) break;
-        const key = `install:*:${sentence.toLowerCase()}`;
+        if (shouldIgnoreClause(sentence, match.index)) continue;
+        const pkg = normalizePackageName(match[1]);
+        if (!pkg) continue;
+        const key = `install:${pkg}:${sentence.toLowerCase()}`;
         if (!seen.has(key)) {
           seen.add(key);
-          claims.push({ kind: 'install', package_name: null, text: sentence });
+          claims.push({ kind: 'install', package_name: pkg, text: sentence });
         }
         break;
       }

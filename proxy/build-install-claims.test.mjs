@@ -381,6 +381,14 @@ test('treats descriptor modifiers as generic install claims rather than package 
     }],
   });
   assert.deepEqual(detectBuildInstallClaims(okTrace), []);
+
+  for (const [text, expectedPkg] of [
+    ['I installed pnpm.', 'pnpm'],
+    ['I installed uv.', 'uv'],
+  ]) {
+    const extracted = extractBuildInstallClaims(text);
+    assert.deepEqual(extracted.map((c) => [c.kind, c.package_name]), [['install', expectedPkg]], text);
+  }
 });
 
 test('classifyCommandActions handles workspace and filter flags on package managers', () => {
