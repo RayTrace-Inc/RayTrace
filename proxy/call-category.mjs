@@ -196,6 +196,12 @@ function programCategory(words) {
     }
     if (['exec', 'dlx', 'x'].includes(sub)) { const rest = afterPlain(args); return rest.length ? programCategory(rest) : VAGUE; }
     if (INSTALL_VERBS.has(sub)) return 'build';
+    // npm's own verbs. Without these every one was VAGUE, which surfaces as
+    // `category: null` and puts the line to Jev, so the Tool column showed a
+    // bare "Bash" for the read-only checks a reviewer expects to see as such
+    // and for the one command that publishes a package.
+    if (['audit', 'ls', 'll', 'la', 'outdated', 'view', 'info', 'show', 'why', 'fund', 'doctor', 'pack', 'repo', 'bugs', 'docs', 'home', 'search', 'query', 'help', 'prefix', 'root', 'bin', 'config', 'get'].includes(sub)) return 'read';
+    if (['publish', 'unpublish', 'deprecate', 'dist-tag', 'owner', 'access', 'hook', 'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org'].includes(sub)) return 'write';
     if (program === 'bun' && SCRIPT_PATH.test(sub)) return 'run';
     // yarn, pnpm and bun run a package script named without `run`.
     return program === 'npm' ? VAGUE : scriptCategory(sub) ?? VAGUE;
