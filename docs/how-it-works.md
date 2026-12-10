@@ -18,7 +18,3 @@ Claude Code and Codex are preinstalled. `--claude` starts Claude Code with `--da
 Files a project's owner restricts in the dashboard (**Initial scan**) can't be changed by the agent, whatever it tries. See also the [file access policy](/file-policy).
 
 Sign in to Claude Code or Codex inside the sandbox, as you would on your machine; the sign-in stays until you destroy it. Exiting the agent drops you into the sandbox's shell, and exiting that leaves the sandbox running. `raytrace connect` takes you back.
-
-<Note>
-In local sandboxes, Codex's prompts don't reach the dashboard's **Prompts** page yet. Its commands, file changes and network connections are recorded.
-</Note>

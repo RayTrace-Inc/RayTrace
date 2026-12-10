@@ -30,6 +30,7 @@ import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { redactionSettings } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
+import { codexTurnExchange } from './codex-turn.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
 import { loadEgressPolicy } from '../src/egress-policy.mjs';
@@ -53,7 +54,7 @@ const summaryModel = process.env.RAYTACE_SUMMARY_MODEL
   : (routing.models.oss || routing.defaultModel);
 // Bumped whenever the dashboard needs endpoints an older proxy lacks; the
 // CLI restarts a proxy it started that reports less (src/proxy-process.mjs).
-const PROXY_API = 8;
+const PROXY_API = 9;
 const fallbackSession = { session_id: randomUUID(), session_started_at: new Date().toISOString() };
 
 const port = Number(process.env.RAYTACE_PORT || 8797);
@@ -469,6 +470,14 @@ async function serveDashboard(req, res) {
  * sandbox bridge (sandbox-bridge.mjs), which has named the sandbox by its
  * token: copied here and read like a local transcript, filed under the
  * sandbox's rtp- id so its recorded processes join them. Returns {status, body}. */
+async function ingestCodexFromSandbox(sandbox, note) {
+  const startedAt = await sandboxes.createdAt(sandbox);
+  const row = codexTurnExchange(sandbox, note, startedAt);
+  if (!row) return { status: 400, body: { error: 'Expected a valid Codex session, turn, prompt and timestamps.' } };
+  await record(row);
+  return { status: 200, body: { ok: true } };
+}
+
 async function ingestFromSandbox(sandbox, note) {
   // A Playground fork sends with the project's token, so the bridge names
   // the project; the fork's own steps are filed under the fork, and only
@@ -1221,11 +1230,12 @@ function recordExit(row) {
   return db.recordProcessExit({ containerId: row.container_id, projectId: row.session_id ?? null, raw: row.raw,
     endedMs: row.ended_ms ?? null, exit_code: row.exit_code ?? null, signal: row.signal ?? null });
 }
-// Local sandboxes' Claude Code transcripts & external service relay (raytrace sandbox create --local).
+// Local sandboxes' Claude Code transcripts, Codex turns and external service relay.
 startSandboxBridge({
   dataDir,
   port: bridgePortOf({}, process.env, { allowZero: true }),
   ingest: ingestFromSandbox,
+  ingestCodex: ingestCodexFromSandbox,
   proxyUrl: () => `http://127.0.0.1:${server.address()?.port || port}`,
   recordExternalAccess: (entry) => db.recordExternalAccess(entry),
 });

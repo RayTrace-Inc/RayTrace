@@ -1,7 +1,7 @@
 /**
- * The sandbox bridge: where a local sandbox's Claude Code hook
- * (worker/sandbox/claude-hook.mjs) sends its transcript. A sandbox in the
- * Lima VM reaches this machine's loopback at 192.168.5.2, and the VM's
+ * The sandbox bridge: where local sandbox agent hooks send their captures.
+ * Claude Code sends transcript fragments; Codex sends prompt/answer turns.
+ * A sandbox in the Lima VM reaches this machine's loopback at 192.168.5.2, and the VM's
  * firewall (worker/sandbox/network.py) lets it reach this one port and no
  * other, so it listens on 127.0.0.1 only.
  *
@@ -31,6 +31,7 @@ export function startSandboxBridge({
   dataDir,
   port,
   ingest,
+  ingestCodex = async () => ({ status: 404, body: { error: 'Unknown endpoint.' } }),
   proxyUrl = null,
   maxBody = MAX_BODY,
   externalServices = createExternalServiceRegistry([createGithubConnector()]),
@@ -83,6 +84,27 @@ export function startSandboxBridge({
       const target = oc[2] === '/v1' ? '/v1/models' : oc[2];
       if (!OPENCODE_PATH.test(target)) return json(403, { error: 'Unsupported OpenCode bridge path.' });
       return relayToProxy(entry, target);
+    }
+    if (req.method === 'POST' && pathname === '/raytace/ingest/codex') {
+      const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
+      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      const chunks = []; let size = 0;
+      for await (const part of req) {
+        size += part.length;
+        if (size > maxBody) {
+          res.once('finish', () => req.destroy());
+          return json(413, { error: 'Request too large.' });
+        }
+        chunks.push(part);
+      }
+      let note;
+      try { note = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(400, { error: 'Invalid JSON.' }); }
+      if (!note || typeof note !== 'object' || Array.isArray(note)) return json(400, { error: 'Expected JSON object.' });
+      try {
+        const result = await ingestCodex(entry.id, note);
+        json(result.status, result.body);
+      } catch (error) { json(500, { error: error.message }); }
+      return;
     }
     if (pathname.startsWith('/raytace/external/')) {
       const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);

@@ -240,10 +240,9 @@ def _read_sandbox_token(container):
     return tok if TOKEN.fullmatch(tok) else ''
 
 def install_claude_hooks(container, hook):
-    """The hook script, root-owned, with Claude Code's managed settings, which
-    user and project settings cannot override, and Codex's managed config: the
-    agent can read them, not change them. Re-running replaces them with the
-    current version."""
+    """Install root-owned Claude Code and Codex hooks and managed settings.
+    User and project settings cannot override them, and the agent can read but
+    not change the scripts. Re-running replaces them with the current version."""
     if not 0 < len(hook) <= 262144:
         raise ValueError('Expected the hook script')
     command = 'env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs'
@@ -257,15 +256,31 @@ def install_claude_hooks(container, hook):
         **{event: [{**({'matcher': '*'} if event == 'PostToolUse' else {}),
                     'hooks': [{'type': 'command', 'command': command, 'timeout': 15}]}]
            for event in ('UserPromptSubmit', 'PostToolUse', 'Stop', 'SubagentStop', 'SessionEnd')}}}, indent=2).encode()
+    # Codex's managed hooks are installed system-wide, so they work both when
+    # RayTrace starts Codex and when a user types `codex` in the sandbox shell.
+    codex_hook = Path(__file__).resolve().parents[1] / 'codex-hook.mjs'
+    codex_settings = json.dumps({'hooks': {
+        'UserPromptSubmit': [{'hooks': [{'type': 'command',
+            'command': 'env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-codex/hook.mjs',
+            'timeout': 5}]}],
+        'Stop': [{'hooks': [{'type': 'command',
+            'command': 'env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-codex/hook.mjs',
+            'timeout': 5}]}],
+        'Interrupt': [{'hooks': [{'type': 'command',
+            'command': 'env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-codex/hook.mjs',
+            'timeout': 3}]}],
+    }}, indent=2).encode()
     # Written by root from inside the container: docker cp does not keep
     # owners under gVisor, and a node-owned hook is one the agent can edit.
     # Needs the container running. Files an older install left node-owned
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
-        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
+        'rm -rf /opt/raytace-claude/* /opt/raytace-codex/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
     tok = _read_sandbox_token(container)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
+                          ('/opt/raytace-codex/hook.mjs', codex_hook.read_bytes()),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
+                          ('/etc/codex/hooks.json', codex_settings),
                           ('/etc/opencode/opencode.json', opencode_config(bridge(), tok))):
         write_as_root(container, path, content)
 

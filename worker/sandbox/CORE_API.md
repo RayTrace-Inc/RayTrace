@@ -88,14 +88,14 @@ Unless noted, a function raises `ValueError` on bad input and
 - `predates_collector(state)`.
 
 ### Inside the sandbox
-- `install_claude_hooks(container, hook)`: installs, owned by root:
-  - the hook script;
-  - Claude Code's managed settings;
+- `install_claude_hooks(container, hook)`: installs root-owned agent hooks:
+  - Claude Code's transcript hook and managed settings;
+  - Codex's lifecycle hook and system `hooks.json`;
   - Codex's managed config.
-- `enable_claude(sid, hook)`: does the same, and keeps the host's copy that
-  `start()` puts back.
+- `enable_claude(sid, hook)`: does the same, and keeps the host's Claude hook
+  copy that `start()` puts back.
 - `set_token(sid, token)`: writes `~/.raytace/sandbox-token`, the credential the
-  hook (`claude-hook.mjs`) sends transcripts with.
+  Claude Code and Codex hooks use to send captures through the bridge.
 - `write_home_files(sid, [(folder, name, bytes)])`: writes files into
   `/home/node/<folder>/<name>`, owned by the agent user (folders 0700, files 0600).
 - `write_as_root(container, path, bytes)`, `as_node(container, *command, data=None, check=True)`.

@@ -191,9 +191,6 @@ want isn't open yet, open one first and say you'd like to take it.
 - **Windows.** Local sandboxes are experimental; Lima isn't downloaded on
   Windows. Honest docs and collected failure reports would help, and so would
   making first-run work there.
-- **Codex prompts.** In local sandboxes, Codex's prompts don't reach the
-  dashboard's Prompts page yet. Commands, file changes and network connections
-  are already recorded.
 - **First-run of the local VM.** The first `raytrace sandbox create --local`
   sets up a Lima VM and can take a few minutes. Clearer status and recovery
   when that gets stuck would help a lot of first-time users.

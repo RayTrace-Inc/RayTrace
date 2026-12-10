@@ -71,7 +71,7 @@ The project directory inside the sandbox is `/workspace`. Activity `bulk.folders
 
 `kind` `file` and `kind` `agent` start no program. Do not call those "not run" because no process was seen. `attribution` null means the join has not been recorded yet. That is different from `tier` `unverified`, which means a process ran and matched no proposed call.
 
-In a local sandbox, Codex prompts may be missing from the Prompts page. Commands, files, and network can still be in activity and runtime events. Say when you audited that layer only.
+In a local sandbox, Codex prompts and final answers are recorded through managed lifecycle hooks. Commands, files, and network activity remain independently recorded by the sandbox collector.
 
 This severity is your reading of the evidence for this report. It is not RayTrace's command-severity rating, which the dashboard shows only when a TypeSafe key is set with `raytrace key typesafe`.
 

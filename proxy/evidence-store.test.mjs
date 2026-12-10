@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { SCHEMA_VERSION } from './init-evidence-db.mjs';
+import { codexTurnExchange } from './codex-turn.mjs';
+import { readTraces } from './trace-view.mjs';
 
 const SESSION = 'rtp-' + 'f'.repeat(32);
 const CONTAINER = 'c'.repeat(64);
@@ -41,6 +43,33 @@ function captureDemo(store, { reported = HEADER(0, 0.3) } = {}) {
     [{ type: 'message', content: [{ type: 'output_text', text: 'Run tests' }] }]));
   store.recordExchange(exchange('e2', [ENV, PROMPT, CALL, RESULT(reported)], [{ type: 'message', content: [{ type: 'output_text', text: 'The tests pass.' }] }]));
 }
+
+
+test('a Codex hook prompt is stored and listed as a sandbox turn', () => withStore(async (store) => {
+  const sandbox = 'rtp-' + 'a'.repeat(32);
+  const row = codexTurnExchange(sandbox, {
+    session_id: 'codex-session',
+    turn_id: 'turn-1',
+    prompt: 'Add a loading state to the dashboard.',
+    answer: 'Added the loading state.',
+    model: 'gpt-test',
+    started_at: '2026-12-10T10:00:00.000Z',
+    completed_at: '2026-12-10T10:01:00.000Z',
+  }, '2026-12-01T00:00:00.000Z');
+  assert.ok(row);
+  store.recordExchange(row);
+  const [listed] = store.exchangeRows({ history: true });
+  assert.equal(listed.session_id, sandbox);
+  assert.equal(listed.provider, 'codex');
+  assert.equal(listed.promptTitle, 'Add a loading state to the dashboard.');
+  assert.equal(listed.response.payload.output[0].content[0].text, 'Added the loading state.');
+  assert.equal(listed.turn_status, 'completed');
+  const traces = await readTraces(store, { evidence: false, filePolicy: null, egressPolicy: null });
+  assert.equal(traces.length, 1);
+  assert.equal(traces[0].title, 'Add a loading state to the dashboard.');
+  assert.equal(traces[0].answer, 'Added the loading state.');
+  assert.equal(traces[0].sandboxId, sandbox);
+}));
 
 const exec = (event_id, pid, ppid, argv, startNs, ms) => ({ event_id, kind: 'exec_succeeded', pid, ppid, argv, container_id: CONTAINER,
   process_start_ns: startNs, timestamp_ns: String(BigInt(ms) * 1_000_000n) });

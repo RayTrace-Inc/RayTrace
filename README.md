@@ -188,8 +188,9 @@ the sandbox, as you would on your machine; the sign-in stays until you destroy
 it. Exiting the agent drops you into the sandbox's shell, and exiting that
 leaves the sandbox running. `raytrace connect` takes you back.
 
-In local sandboxes, Codex's prompts don't reach the dashboard's **Prompts**
-page yet. Its commands, file changes and network connections are recorded.
+In local sandboxes, Codex's native lifecycle hooks capture each submitted prompt
+and final answer for the dashboard's **Prompts** page. The independent sandbox
+collector continues to record commands, file changes and network connections.
 
 ---
 
@@ -300,8 +301,6 @@ trace, are in [skills/](skills/README.md).
 The project is MIT licensed. Useful places to help right now:
 
 - Windows is experimental (Lima isn't downloaded there yet)
-- Codex prompts don't appear on the Prompts page yet (commands and file/network
-  evidence already do)
 - First-run setup of the local VM, and docs for new contributors
 
 🏆 **Internship challenge:** merged contributions earn points on our
@@ -386,8 +385,6 @@ For zero-model deterministic fallback summaries, set
 Other known limits:
 
 - **Windows** is experimental; RayTrace doesn't download Lima there.
-- In local sandboxes, **Codex** prompts don't reach the Prompts page yet.
-  Commands, file changes and network connections are already recorded.
 
 ## Privacy
 

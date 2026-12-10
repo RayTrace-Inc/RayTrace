@@ -104,3 +104,41 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('sandbox bridge authenticates and forwards Codex hook turns', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-codex-bridge-'));
+  const token = 'b'.repeat(48);
+  writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ 'rtp-0123456789abcdef0123456789abcdef': { token } }));
+  let received = null;
+  const bridge = startSandboxBridge({
+    dataDir: dir,
+    port: 0,
+    ingest: async () => ({ status: 200, body: { ok: true } }),
+    ingestCodex: async (sandbox, note) => {
+      received = { sandbox, note };
+      return { status: 200, body: { ok: true } };
+    },
+  });
+  await new Promise((resolve) => bridge.once('listening', resolve));
+  const base = `http://127.0.0.1:${bridge.address().port}`;
+  try {
+    const denied = await fetch(`${base}/raytace/ingest/codex`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(denied.status, 403);
+
+    const note = { session_id: 'codex-session', turn_id: 'turn-1', prompt: 'hello' };
+    const accepted = await fetch(`${base}/raytace/ingest/codex`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+      body: JSON.stringify(note),
+    });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { ok: true });
+    assert.deepEqual(received, { sandbox: 'rtp-0123456789abcdef0123456789abcdef', note });
+  } finally {
+    await new Promise((resolve) => bridge.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
