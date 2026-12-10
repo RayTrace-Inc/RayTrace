@@ -6,15 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeCodeSpanId } from './claude-code-adapter.mjs';
 import { startPlayground, vmAction } from './playground.mjs';
+import { skipFakeLimactl } from '../test/helpers.mjs';
 
 const SANDBOX_ID = `rtp-${'a'.repeat(32)}`;
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const REQUEST_ID = 'req-step-1';
 const COMMIT_A = '1'.repeat(40);
 const COMMIT_B = '2'.repeat(40);
-
-// The fake limactl below is a POSIX shebang script Windows cannot spawn; Lima is unavailable on native Windows.
-const skipFakeLimactl = process.platform === 'win32' ? 'fake limactl is a POSIX script; Lima is not available on native Windows' : false;
 
 const realSetTimeout = globalThis.setTimeout;
 const realClearTimeout = globalThis.clearTimeout;

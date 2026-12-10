@@ -375,7 +375,7 @@ function claudeCodeTranscriptPath(value) {
   if (typeof value !== 'string' || !value.endsWith('.jsonl')) return null;
   try {
     const real = realpathSync(value);
-    return real.startsWith(`${realpathSync(claudeProjects)}/`) ? real : null;
+    return real.startsWith(`${realpathSync(claudeProjects)}${sep}`) ? real : null;
   } catch { return null; }
 }
 // One job at a time per transcript (a write, then a read); later rings queue.

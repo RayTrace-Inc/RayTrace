@@ -5,9 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { localSandboxes } from '../proxy/local-sandboxes.mjs';
-
-// The fake limactl below is a POSIX shebang script Windows cannot spawn; Lima is unavailable on native Windows.
-const skipFakeLimactl = process.platform === 'win32' ? 'fake limactl is a POSIX script; Lima is not available on native Windows' : false;
+import { skipFakeLimactl } from './helpers.mjs';
 
 const PARENT_ID = `rtp-${'a'.repeat(32)}`;
 

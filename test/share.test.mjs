@@ -5,8 +5,10 @@ import { formatTimeLeft, sharePrompt, revokeShare } from '../src/share.mjs';
 test('formatTimeLeft: formats remaining duration correctly', () => {
   const now = Date.now() / 1000;
   assert.equal(formatTimeLeft(now - 10), 'expired');
-  assert.equal(formatTimeLeft(now + 1800), '30 min');
-  assert.equal(formatTimeLeft(now + 7200), '2 h');
+  // Mid-bucket, not exact multiples: formatTimeLeft floors, so +1800 reads
+  // '29 min' after any elapsed time.
+  assert.equal(formatTimeLeft(now + 1830), '30 min');
+  assert.equal(formatTimeLeft(now + 7260), '2 h');
 });
 
 test('sharePrompt: rejects empty trace ID', async () => {
@@ -37,10 +39,10 @@ test('formatTimeLeft: a link with seconds left does not read as a fresh minute',
   const now = Date.now() / 1000;
   assert.equal(formatTimeLeft(now + 10), '10 s');
   assert.equal(formatTimeLeft(now + 59), '59 s');
-  assert.equal(formatTimeLeft(now + 60), '1 min');
+  assert.equal(formatTimeLeft(now + 61), '1 min');
   assert.equal(formatTimeLeft(now + 119), '1 min');
   assert.equal(formatTimeLeft(now + 3599), '59 min');
-  assert.equal(formatTimeLeft(now + 3600), '1 h');
+  assert.equal(formatTimeLeft(now + 3601), '1 h');
   // Never `0 min`.
   for (let s = 1; s < 60; s += 1) assert.doesNotMatch(formatTimeLeft(now + s), /^0 /, `${s} s`);
 });

@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import { accessToken, login } from './auth.mjs';
 import { readConfig } from './config.mjs';
 import { ask, interactive } from './prompt.mjs';
-import { registry } from './local-sandbox.mjs';
+import { registry, resolveLocalSandboxId } from './local-sandbox.mjs';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 
@@ -32,10 +32,8 @@ export function pickSandbox(ref, boxes = registry()) {
     if (ids.length > 1) throw new Error(`More than one local sandbox; say which: raytrace upload logs --sandbox <name>\n${ids.map((id) => `  ${boxes[id].name}  ${id}`).join('\n')}`);
     return { id: ids[0], ...boxes[ids[0]] };
   }
-  const byId = boxes[ref];
-  if (byId) return { id: ref, ...byId };
-  const byName = ids.find((id) => boxes[id].name === ref);
-  if (byName) return { id: byName, ...boxes[byName] };
+  const id = resolveLocalSandboxId(ref, boxes);
+  if (id) return { id, ...boxes[id] };
   throw new Error(`No local sandbox named ${ref}. Local sandboxes:\n${ids.map((id) => `  ${boxes[id].name}  ${id}`).join('\n')}`);
 }
 

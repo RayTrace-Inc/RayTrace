@@ -323,7 +323,8 @@ function normalizeRule(raw, index) {
     throw new FilePolicyError(`Rule #${index + 1} (${pattern}) needs an "action".`);
   }
   const reason = raw.reason == null || raw.reason === '' ? null : String(raw.reason);
-  const trimmedPattern = pattern.trim();
+  const trimmed = pattern.trim();
+  const trimmedPattern = trimmed.endsWith('/') ? `${trimmed}**` : trimmed;
   assertCompilablePattern(trimmedPattern, index);
   return {
     pattern: trimmedPattern,
@@ -558,7 +559,9 @@ function expandBraces(pattern) {
   for (const part of parts) {
     for (const expanded of expandBraces(`${pattern.slice(0, open)}${part}${pattern.slice(close + 1)}`)) {
       results.push(expanded);
-      if (results.length >= MAX_GLOB_EXPANSIONS) return results;
+      if (results.length > MAX_GLOB_EXPANSIONS) {
+        throw new Error(`brace expansion exceeds the ${MAX_GLOB_EXPANSIONS}-pattern limit`);
+      }
     }
   }
   return results;

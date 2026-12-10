@@ -26,6 +26,15 @@ function tempDir(t, prefix = 'raytrace-policy-') {
 
 const policy = (text) => parseFilePolicy(text);
 
+test('rejects a brace pattern that exceeds the expansion limit', () => {
+  const names = Array.from({ length: 65 }, (_, i) => `secret${i}`).join(',');
+  assert.throws(() => policy(`rules:\n  - pattern: "{${names}}/**"\n    action: deny\n`), /expansion.*64/i);
+  assert.throws(() => policy('rules:\n  - pattern: "{a,b,c}{a,b,c}{a,b,c}{a,b,c}/**"\n    action: deny\n'), /expansion.*64/i);
+  const allowed = Array.from({ length: 64 }, (_, i) => `secret${i}`).join(',');
+  const parsed = policy(`rules:\n  - pattern: "{${allowed}}/**"\n    action: deny\n`);
+  assert.equal(evaluateFileAccess(parsed, 'secret63/key', { workspaceRoot: '/workspace' }).action, 'deny');
+});
+
 // ---------------------------------------------------------------------------
 // Format and discovery
 // ---------------------------------------------------------------------------
@@ -177,6 +186,21 @@ rules:
   assert.equal(check('src/c.js').action, 'allow');
   assert.equal(check('docs/x.md').action, 'warn');
   assert.equal(check('docs/xx.md').action, 'allow');
+});
+
+test('a trailing-slash pattern covers the whole directory, like .gitignore', () => {
+  // `secrets/` used to normalize to `secrets` and match nothing beneath it, so
+  // a deny rule written that way silently protected none of its contents.
+  const parsed = policy(`
+default_action: allow
+rules:
+  - pattern: "secrets/"
+    action: deny
+`);
+  const check = (path) => evaluateFileAccess(parsed, path, { workspaceRoot: '/workspace' }).action;
+  assert.equal(check('secrets/key.pem'), 'deny');
+  assert.equal(check('secrets/nested/deep.pem'), 'deny');
+  assert.equal(check('notsecrets/key.pem'), 'allow');
 });
 
 test('first match wins, and user rules can override the defaults', () => {

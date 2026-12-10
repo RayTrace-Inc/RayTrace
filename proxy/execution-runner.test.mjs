@@ -9,10 +9,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { executeSequence, copyWorkspace } from './execution-runner.mjs';
 import { providerConfig } from './providers.mjs';
+import { skipFakeCodex } from '../test/helpers.mjs';
 const exec = promisify(execFile);
-
-// The fake codex below is a POSIX shebang script Windows cannot spawn (a .cmd shim is not launchable without a shell).
-const skipFakeCodex = process.platform === 'win32' ? 'fake codex is a POSIX script; spawn("codex") cannot launch it on native Windows' : false;
 
 async function makeFixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'raytace-exec-'));
