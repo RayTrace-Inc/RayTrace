@@ -787,5 +787,19 @@ class BridgeFrontTests(unittest.TestCase):
             self.assertIsNone(network.front_port())
 
 
+class HermesSandboxTests(unittest.TestCase):
+    def test_hermes_agent_registered_and_shell_exports_bridge_base_url(self):
+        self.assertEqual(mechanics.AGENTS['hermes'], ('Hermes Agent', 'hermes chat'))
+        calls = []
+        with mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799'), \
+                mock.patch('subprocess.run', side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            rc = mechanics.shell(SID, agent='hermes')
+        self.assertEqual(rc, 0)
+        cmd = calls[0][-1]
+        self.assertIn('/raytace/hermes/$(cat /home/node/.raytace/sandbox-token)/v1', cmd)
+        self.assertIn('export OPENAI_BASE_URL=', cmd)
+        self.assertIn('hermes chat', cmd)
+
+
 if __name__ == '__main__':
     unittest.main()

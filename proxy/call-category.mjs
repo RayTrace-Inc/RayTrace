@@ -43,9 +43,11 @@ const TOOLS = {
   // OpenCode's own tool names, which proxy/opencode-adapter.mjs keeps as sent.
   read: 'read', write: 'write', edit: 'edit', patch: 'edit',
   grep: 'search', glob: 'search', list: 'search', webfetch: 'web', websearch: 'web', task: 'delegate',
+  // Hermes Agent's additional built-in tool names.
+  web_extract: 'web', delegate_task: 'delegate', execute_code: 'run', process: 'run', todo: 'plan', clarify: 'plan',
 };
 /** Tools whose argument is a shell command line. */
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const EDITOR_TOOLS = /^(str_replace_editor|str_replace_based_edit_tool|text_editor)$/;
 
 /** The call's arguments as an object; captures can carry them JSON-encoded twice. */

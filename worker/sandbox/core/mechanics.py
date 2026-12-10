@@ -177,7 +177,8 @@ def stage_archive(sid):
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
           'gemini': ('Gemini CLI', 'gemini --yolo'),
-          'opencode': ('OpenCode', 'opencode')}
+          'opencode': ('OpenCode', 'opencode'),
+          'hermes': ('Hermes Agent', 'hermes chat')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 # OpenCode's system config (/etc/opencode, which a project file cannot widen):
 # its two wire formats both reach the bridge, whose relay holds the token and
@@ -1329,6 +1330,8 @@ def shell(sid, agent=None, env_file=None):
     line += 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
     if agent == 'opencode':
         line += f'if [ -f /home/node/.raytace/sandbox-token ]; then OC_URL="{bridge()}/raytace/opencode/$(cat /home/node/.raytace/sandbox-token)/v1"; export OPENAI_BASE_URL="$OC_URL" ANTHROPIC_BASE_URL="$OC_URL"; fi; '
+    if agent == 'hermes':
+        line += f'if [ -f /home/node/.raytace/sandbox-token ]; then export OPENAI_BASE_URL="{bridge()}/raytace/hermes/$(cat /home/node/.raytace/sandbox-token)/v1"; fi; '
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

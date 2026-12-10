@@ -5,6 +5,7 @@ ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION=0.73.0
 ARG OPENCODE_VERSION=2.5.0
+ARG HERMES_VERSION=0.19.0
 RUN test -n "$CLAUDE_CODE_VERSION" && test -n "$CODEX_VERSION" \
     || { echo "CLAUDE_CODE_VERSION and CODEX_VERSION are required" >&2; exit 1; }
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv python3-pip curl ripgrep \
@@ -12,6 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@google/gemini-cli@${GEMINI_CLI_VERSION}" "@opencode/cli@${OPENCODE_VERSION}"
 RUN mkdir -p /workspace /opt/env/bin /opt/env/npm /opt/env/pnpm /opt/env/cargo /opt/env/rustup /opt/env/go /opt/env/playwright /opt/env/cache/uv /opt/env/cache/pip \
     && python3 -m venv /opt/env/venv \
+    && python3 -m venv /opt/env/hermes \
+    && /opt/env/hermes/bin/pip install --no-cache-dir "hermes-agent==${HERMES_VERSION}" \
+    && ln -sf /opt/env/hermes/bin/hermes /usr/local/bin/hermes \
     && chown -R node:node /workspace /opt/env
 USER node
 WORKDIR /workspace

@@ -203,7 +203,7 @@ WantedBy=multi-user.target
     run('systemctl', 'enable', *(f'raytace-{name}' for name in UNITS))
 
 
-def agent_versions(claude=None, codex=None, gemini=None, opencode=None):
+def agent_versions(claude=None, codex=None, gemini=None, opencode=None, hermes=None):
     """The exact agent versions the image is built with: given, or this core's tested ones (agents.json)."""
     tested = json.loads((SOURCE / 'agents.json').read_text())
     return {
@@ -211,16 +211,18 @@ def agent_versions(claude=None, codex=None, gemini=None, opencode=None):
         'codex': codex or tested['codex'],
         'gemini_cli': gemini or tested.get('gemini_cli', '0.73.0'),
         'opencode': opencode or tested.get('opencode', '2.5.0'),
+        'hermes': hermes or tested.get('hermes', '0.19.0'),
     }
 
 
 def installed_agents(tag):
-    """What `claude --version`, `codex --version`, `gemini --version`, and `opencode --version` say."""
-    def ask(program):
-        out = subprocess.run(['docker', 'run', '--rm', '--network=none', '--entrypoint', program, tag, '--version'],
+    """What `claude --version`, `codex --version`, `gemini --version`, `opencode --version`, and `hermes version` say."""
+    def ask(program, subcommand='--version'):
+        out = subprocess.run(['docker', 'run', '--rm', '--network=none', '--entrypoint', program, tag, subcommand],
                              capture_output=True, text=True, timeout=120)
         return (out.stdout or out.stderr).strip()
-    return {'claude_code': ask('claude'), 'codex': ask('codex'), 'gemini_cli': ask('gemini'), 'opencode': ask('opencode')}
+    return {'claude_code': ask('claude'), 'codex': ask('codex'), 'gemini_cli': ask('gemini'),
+            'opencode': ask('opencode'), 'hermes': ask('hermes', 'version') or ask('hermes')}
 
 
 def image(tag, versions, write_default=True):
@@ -229,6 +231,7 @@ def image(tag, versions, write_default=True):
         '--build-arg', f'CODEX_VERSION={versions["codex"]}',
         '--build-arg', f'GEMINI_CLI_VERSION={versions["gemini_cli"]}',
         '--build-arg', f'OPENCODE_VERSION={versions["opencode"]}',
+        '--build-arg', f'HERMES_VERSION={versions["hermes"]}',
         '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
     found = installed_agents(tag)
     for key, wanted in versions.items():
@@ -285,6 +288,7 @@ if __name__ == '__main__':
     parser.add_argument('--codex', help='image: exact @openai/codex version')
     parser.add_argument('--gemini-cli', help='image: exact @google/gemini-cli version')
     parser.add_argument('--opencode', help='image: exact @opencode/cli version')
+    parser.add_argument('--hermes', help='image: exact hermes-agent version')
     opts = parser.parse_args()
     if platform.system() != 'Linux' or os.geteuid() != 0:
         raise SystemExit('Run this setup with sudo on the sandbox host (inside the RayTrace Linux VM locally).')
@@ -300,7 +304,7 @@ if __name__ == '__main__':
         elif step == 'image':
             sys.path.insert(0, str(SOURCE))
             from core import version
-            image(opts.image_tag or f'raytace-gvisor-agent:{version() or "dev"}', agent_versions(opts.claude_code, opts.codex, opts.gemini_cli, opts.opencode))
+            image(opts.image_tag or f'raytace-gvisor-agent:{version() or "dev"}', agent_versions(opts.claude_code, opts.codex, opts.gemini_cli, opts.opencode, opts.hermes))
         elif step == 'activate':
             activate()
     print('Ready.')
