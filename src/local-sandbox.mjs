@@ -47,11 +47,28 @@ const VM_LOG = join(paths.logs, 'sandbox-vm.log');
 
 /** Local sandboxes this CLI made: id → {name, root, token, created}. */
 export function registry() {
-  try { return JSON.parse(readFileSync(REGISTRY, 'utf8')); } catch { return {}; }
+  let text;
+  try { text = readFileSync(REGISTRY, 'utf8'); } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`Cannot read local sandbox registry ${REGISTRY}: ${error.message}`, { cause: error });
+  }
+  try {
+    const boxes = JSON.parse(text);
+    if (!boxes || typeof boxes !== 'object' || Array.isArray(boxes)) throw new Error('expected an object');
+    return boxes;
+  } catch (error) {
+    throw new Error(`Invalid local sandbox registry ${REGISTRY}; restore it from a backup before continuing.`, { cause: error });
+  }
 }
 function save(boxes) {
   mkdirSync(paths.home, { recursive: true });
-  writeFileSync(REGISTRY, `${JSON.stringify(boxes, null, 2)}\n`, { mode: 0o600 });
+  const temporary = `${REGISTRY}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    writeFileSync(temporary, `${JSON.stringify(boxes, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, REGISTRY);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 const byName = (boxes, name) => Object.keys(boxes).find((id) => boxes[id].name === name);
 export function resolveLocalSandboxId(ref, boxes = registry()) {

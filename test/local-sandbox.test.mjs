@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ambiguousLocalSandboxMessage, formatVmSetupError, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
@@ -68,5 +68,44 @@ test('sandbox destroy with both --delete-logs and --keep-logs exits 2 before any
     assert.equal(run.status, 2);
     assert.match(run.stderr, /Pick one: --delete-logs or --keep-logs\./);
     assert.doesNotMatch(run.stderr, /No local sandbox|not found/i);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a damaged local sandbox registry stops the CLI without replacing its contents', () => {
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-registry-'));
+  const file = join(home, 'sandboxes.json');
+  try {
+    for (const text of ['{"rtp-incomplete":', '[]', 'null']) {
+      writeFileSync(file, text);
+      const run = spawnSync(process.execPath, ['bin/raytrace.mjs', 'sandbox', 'list', '--local'], {
+        encoding: 'utf8', env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
+      });
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /Invalid local sandbox registry/);
+      assert.equal(readFileSync(file, 'utf8'), text);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('a missing local sandbox registry is a valid empty state', () => {
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-registry-'));
+  try {
+    const run = spawnSync(process.execPath, ['bin/raytrace.mjs', 'sandbox', 'list', '--local'], {
+      encoding: 'utf8', env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /no local sandboxes/i);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('an unreadable registry is reported instead of treated as empty', () => {
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-registry-'));
+  try {
+    mkdirSync(join(home, 'sandboxes.json'));
+    const run = spawnSync(process.execPath, ['bin/raytrace.mjs', 'sandbox', 'list', '--local'], {
+      encoding: 'utf8', env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
+    });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /Cannot read local sandbox registry/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
