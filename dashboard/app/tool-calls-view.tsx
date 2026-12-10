@@ -128,7 +128,7 @@ function useGrouping(): [boolean, (on: boolean) => void] {
 /** The file a call named in its arguments, for its sandbox label; null when it names none. */
 function namedPath(trace: Trace, call: CallVerification): string | null {
   const args = callArgs(trace, call);
-  const path = [args?.file_path, args?.notebook_path].find((value) => typeof value === 'string' && value);
+  const path = [args?.file_path, args?.filePath, args?.absolute_path, args?.dir_path, args?.notebook_path, args?.path].find((value) => typeof value === 'string' && value);
   return typeof path === 'string' ? path : null;
 }
 

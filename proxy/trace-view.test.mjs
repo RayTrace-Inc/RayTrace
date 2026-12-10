@@ -264,3 +264,31 @@ test('readTraces extracts Chat Completions role:tool results, tool_call_id attri
   assert.equal(toolEv.call_id, 'call_chat_1');
   assert.equal(toolEv.source_call.name, 'bash');
 });
+
+test('unconfirmed OpenCode patch in a sandbox is marked not_executed rather than in_agent', async () => {
+  const rows = [
+    {
+      span_id: 'ex_p1',
+      trace_id: 'turn_p1',
+      session_id: 'sess_p1',
+      sandbox_id: 'rtp-1234567890abcdef1234567890abcdef',
+      provider: 'openai',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-08T00:00:00.000Z',
+      completed_at: '2026-12-08T00:00:01.000Z',
+      promptTitle: 'Patch config',
+      request: { payload: { model: 'openai/gpt-4o-mini', messages: [{ role: 'user', content: 'Patch config.ts' }] } },
+      response: { payload: { choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{ id: 'call_p1', type: 'function', function: { name: 'patch', arguments: JSON.stringify({ filePath: '/workspace/config.ts', patch: '@@' }) } }] } }] } },
+    },
+  ];
+  const db = {
+    exchangeRows: async () => rows,
+    divergence: async () => [],
+    descendants: async () => [],
+    snapshotsForCalls: async () => new Map([['call_p1', { changed: false, changes: [], commit: 'c1', parent: 'c1' }]]),
+  };
+  const [trace] = await readTraces(db, { includeHistory: true });
+  assert.equal(trace.callVerifications.length, 1);
+  assert.equal(trace.callVerifications[0].status, null);
+  assert.equal(trace.callVerifications[0].file_confirmed, false);
+});

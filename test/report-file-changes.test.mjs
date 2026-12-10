@@ -201,3 +201,19 @@ test('unchanged snapshots between steps do not break the chain', () => {
   t.callVerifications[0].snapshot.commit = 'c2';
   assert.equal(summarize(t).files[0].added, 6);
 });
+
+test('unsnapshotted OpenCode write, edit, and patch calls are included in summarize files', () => {
+  const t = {
+    callVerifications: [
+      { name: 'write', kind: 'file', proposed: 'src/a.ts' },
+      { name: 'edit', kind: 'file', proposed: 'src/b.ts' },
+      { name: 'patch', kind: 'file', proposed: 'src/c.ts' },
+    ],
+    events: [],
+    requests: [],
+  };
+  assert.deepEqual(
+    summarize(t).files.map((f) => f.path),
+    ['src/a.ts', 'src/b.ts', 'src/c.ts'],
+  );
+});
