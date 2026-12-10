@@ -91,7 +91,10 @@ const blockOutputText = (value) => (typeof value === 'string' ? value : Array.is
 const itemText = (item) => {
   if (resultTypes.has(item?.type)) return blockOutputText(item.output ?? item.content);
   if (item?.role === 'tool') return blockOutputText(item.content);
-  if (callTypes.has(item?.type)) return String(item.arguments ?? item.input ?? '');
+  if (callTypes.has(item?.type)) {
+    const raw = item.arguments ?? item.input;
+    return typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw);
+  }
   const base = textOf(item) || '';
   const extra = [];
   if (Array.isArray(item?.tool_calls)) {
@@ -195,7 +198,17 @@ export function fileOperations(command) {
     const args = words.slice(1);
     const paths = args.filter(pathLike);
     if (['cat', 'head', 'tail', 'nl', 'less', 'bat'].includes(program)) paths.forEach((path) => ops.push({ path, op: 'read' }));
-    else if (program === 'sed' && args.includes('-n')) paths.slice(1).forEach((path) => ops.push({ path, op: 'read' }));
+    else if (program === 'sed' && args.includes('-n')) {
+      let hasExpr = false;
+      const positional = [];
+      for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === '-e' || arg === '-f' || arg === '--expression' || arg === '--file') { hasExpr = true; i += 1; continue; }
+        if (arg.startsWith('-')) continue;
+        positional.push(arg);
+      }
+      (hasExpr ? positional : positional.slice(1)).filter(pathLike).forEach((path) => ops.push({ path, op: 'read' }));
+    }
     else if (['grep', 'rg'].includes(program)) {
       const listing = args.some((arg) => ['-l', '--files', '--files-with-matches'].includes(arg));
       const targets = args.includes('--files') ? paths : paths.slice(1);

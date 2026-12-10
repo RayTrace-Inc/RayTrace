@@ -62,6 +62,15 @@ test('fileOperations handles patch headers, redirects, quoted strings, readers, 
     fileOperations("sed -n '/target/p' src/a.mjs"),
     [{ path: 'src/a.mjs', op: 'read' }],
   );
+  assert.deepEqual(
+    fileOperations("sed -n '1,50p' src/app.ts"),
+    [{ path: 'src/app.ts', op: 'read' }],
+  );
+  assert.deepEqual(
+    fileOperations("sed -n -e '1,50p' -e 's/a/b/' src/app.ts src/other.ts"),
+    [{ path: 'src/app.ts', op: 'read' }, { path: 'src/other.ts', op: 'read' }],
+  );
+  assert.deepEqual(fileOperations("sed -n '1,50p'"), []);
   assert.deepEqual(fileOperations("sed 's/foo/bar/' src/a.mjs"), []);
 
   // grep/rg read vs listing flags.
@@ -449,4 +458,17 @@ test('promptContext keeps Anthropic turn-1 tool_result out of earlierPrompts on 
   assert.equal(ctx.files.length, 1);
   assert.equal(ctx.files[0].path, 'config.json');
   assert.equal(ctx.files[0].when, 'before');
+});
+
+test('contextItemText formats top-level tool_use object input as JSON rather than [object Object]', () => {
+  const entry = {
+    payload: {
+      input: [
+        { role: 'user', type: 'message', content: 'Run check' },
+        { type: 'tool_use', call_id: 'tu_obj', name: 'Bash', input: { command: 'npm test' } },
+        { type: 'function_call_output', call_id: 'tu_obj', output: 'ok' },
+      ],
+    },
+  };
+  assert.equal(contextItemText(entry, 1), '{"command":"npm test"}');
 });

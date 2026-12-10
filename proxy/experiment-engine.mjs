@@ -4,8 +4,9 @@ import { TOOL_RESULT_KINDS, nativeFileOperation } from './tool-metadata.mjs';
 export const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use']);
 const resultTypes = new Set(TOOL_RESULT_KINDS);
-export const textOf = (item) => typeof item?.content === 'string' ? item.content : Array.isArray(item?.content) ? item.content.map((part) => part.text || '').join('\n') : item?.text || '';
+export const textOf = (item) => typeof item?.content === 'string' ? item.content : Array.isArray(item?.content) ? item.content.map((part) => part?.text || '').filter(Boolean).join('\n') : item?.text || '';
 const clip = (value, max = 220) => String(value).slice(0, max);
+const serializedArgs = (raw) => (typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw));
 
 const plainOutput = (value) => typeof value === 'string' ? value : Array.isArray(value) ? value.map((part) => part?.text || '').filter(Boolean).join('\n') : JSON.stringify(value ?? '');
 const shortPath = (path) => path.trim().split('/').filter(Boolean).slice(-3).join('/');
@@ -49,15 +50,15 @@ function findPriorCall(items, index, callId) {
   for (let i = index - 1; i >= 0; i -= 1) {
     const prior = items[i];
     if (prior?.call_id === callId && callTypes.has(prior.type)) {
-      return { name: prior.name, arguments: prior.arguments || prior.input || '' };
+      return { name: prior.name, arguments: serializedArgs(prior.arguments ?? prior.input) };
     }
     if (Array.isArray(prior?.tool_calls)) {
       const tc = prior.tool_calls.find((call) => call?.id === callId);
-      if (tc) return { name: tc.function?.name || tc.name || 'tool', arguments: tc.function?.arguments ?? tc.arguments ?? '' };
+      if (tc) return { name: tc.function?.name || tc.name || 'tool', arguments: serializedArgs(tc.function?.arguments ?? tc.arguments) };
     }
     if (Array.isArray(prior?.content)) {
       const block = prior.content.find((part) => (part?.id || part?.call_id) === callId && callTypes.has(part?.type));
-      if (block) return { name: block.name || 'tool', arguments: block.input ?? block.arguments ?? '' };
+      if (block) return { name: block.name || 'tool', arguments: serializedArgs(block.input ?? block.arguments) };
     }
   }
   return null;
@@ -88,8 +89,8 @@ export function evidenceFor(payload, exchangeId) {
   return items.flatMap((item, index) => {
     const isChatResult = item?.role === 'tool' && Boolean(item?.tool_call_id);
     if (resultTypes.has(item?.type) || isChatResult) {
-      const content = plainOutput(isChatResult ? item.content : item.output);
-      return [makeResult(index, item.call_id || item.tool_call_id || null, content)];
+      const content = plainOutput(isChatResult ? item.content : (item.output ?? item.content));
+      return [makeResult(index, item.call_id || item.tool_use_id || item.tool_call_id || null, content)];
     }
     if (!((item?.type === 'message' || !item?.type) && item?.role)) return [];
     const results = [];
@@ -143,7 +144,7 @@ export function makeVariant(payload, evidence) {
   if (!item) throw new Error('Evidence does not exist in this snapshot.');
   if (evidence.block_index != null && Array.isArray(item.content) && item.content[evidence.block_index]) {
     item.content[evidence.block_index].content = '';
-  } else if (resultTypes.has(item.type)) item.output = '';
+  } else if (resultTypes.has(item.type)) { if ('output' in item) item.output = ''; else item.content = ''; }
   else if (item.role === 'tool') item.content = '';
   else items.splice(evidence.index, 1);
   return copy;
