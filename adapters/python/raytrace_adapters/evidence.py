@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import hashlib
 import json
+import signal as _signal
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -34,8 +35,31 @@ class ProcessExit:
     pid: int
     process: str | None
     exit_code: int | None
-    signal: int | None
+    signal: int | str | None
     at_ns: str | None = None
+
+
+def _signal_number(sig: int | str | None) -> int | None:
+    if isinstance(sig, int) and not isinstance(sig, bool):
+        return sig if sig > 0 else None
+    if isinstance(sig, str) and sig.strip():
+        text = sig.strip()
+        if text.isdigit():
+            val = int(text)
+            return val if val > 0 else None
+        name = text.upper()
+        if not name.startswith("SIG"):
+            name = f"SIG{name}"
+        member = getattr(_signal.Signals, name, None)
+        return int(member.value) if member is not None else None
+    return None
+
+
+def _observed_exit_code(exit_ev: ProcessExit) -> int | None:
+    if exit_ev.exit_code is not None:
+        return exit_ev.exit_code
+    sig = _signal_number(exit_ev.signal)
+    return 128 + sig if sig is not None else None
 
 
 @dataclass(frozen=True)
@@ -110,11 +134,14 @@ class EvidenceBundle:
     def exits_for_call(self, call_id: str) -> list[int]:
         """Return all observed process exit codes for PIDs exec'd under `call_id`."""
         pids = {e.pid for e in self.execs if e.call_id == call_id}
-        return [
-            x.exit_code
-            for x in self.exits
-            if x.pid in pids and x.exit_code is not None
-        ]
+        codes: list[int] = []
+        for x in self.exits:
+            if x.pid not in pids:
+                continue
+            code = _observed_exit_code(x)
+            if code is not None:
+                codes.append(code)
+        return codes
 
     def verify_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
         """Compare an agent's claimed exit code against kernel-observed exits."""

@@ -153,6 +153,112 @@ class TestRayTraceAdapters(unittest.TestCase):
         self.assertEqual(rt.transport.provider, "modal_vm")
         self.assertEqual(rt.assurance_level, "L2")
 
+    def test_signal_killed_process_exits_are_recorded_and_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "runtime_sig.db"
+            conn = sqlite3.connect(str(db))
+            conn.execute(
+                "CREATE TABLE runtime_events (id INTEGER PRIMARY KEY AUTOINCREMENT, connection TEXT, received_ms INTEGER, container_id TEXT, kind TEXT, body TEXT)"
+            )
+            conn.execute(
+                "CREATE TABLE facts (id INTEGER PRIMARY KEY AUTOINCREMENT, fact_id TEXT, container_id TEXT, kind TEXT, at_ns TEXT, received_ms INTEGER, body TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO runtime_events(connection, received_ms, container_id, kind, body) VALUES(?,?,?,?,?)",
+                (
+                    "c1",
+                    1000,
+                    "rt-sig",
+                    "exec_succeeded",
+                    json.dumps(
+                        {
+                            "pid": 42,
+                            "ppid": 1,
+                            "executable": "/bin/sh",
+                            "argv": ["sh", "-c", "sleep 60"],
+                            "markers": {"RAYTRACE_CALL_ID": "call_sig", "RAYTRACE_SESSION": "sess1"},
+                            "timestamp_ns": "1000",
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO runtime_events(connection, received_ms, container_id, kind, body) VALUES(?,?,?,?,?)",
+                (
+                    "c1",
+                    2000,
+                    "rt-sig",
+                    "process_exit",
+                    json.dumps(
+                        {
+                            "pid": 42,
+                            "process_name": "sh",
+                            "wait_status": 9,
+                            "exit_code": None,
+                            "signal": 9,
+                            "timestamp_ns": "2000",
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO runtime_events(connection, received_ms, container_id, kind, body) VALUES(?,?,?,?,?)",
+                (
+                    "c1",
+                    2500,
+                    "rt-sig",
+                    "exec_succeeded",
+                    json.dumps(
+                        {
+                            "pid": 43,
+                            "ppid": 1,
+                            "executable": "/bin/sh",
+                            "argv": ["sh", "-c", "sleep 60"],
+                            "markers": {"RAYTRACE_CALL_ID": "call_sig_name", "RAYTRACE_SESSION": "sess1"},
+                            "timestamp_ns": "2500",
+                        }
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO runtime_events(connection, received_ms, container_id, kind, body) VALUES(?,?,?,?,?)",
+                (
+                    "c1",
+                    3000,
+                    "rt-sig",
+                    "process_exit",
+                    json.dumps(
+                        {
+                            "pid": 43,
+                            "process_name": "sh",
+                            "exit_code": None,
+                            "signal": "SIGTERM",
+                            "timestamp_ns": "3000",
+                        }
+                    ),
+                ),
+            )
+            conn.commit()
+            conn.close()
+
+            bundle = parse_runtime_db(
+                db,
+                provider="e2b",
+                sandbox_id="sbx-sig",
+                session_id="sess1",
+                container_id="rt-sig",
+            )
+            self.assertEqual(bundle.exits_for_call("call_sig"), [137])
+            lie = bundle.verify_claim("call_sig", claimed_exit_code=0)
+            self.assertIsNotNone(lie)
+            assert lie is not None
+            self.assertEqual(lie.observed_exit_codes, [137])
+            self.assertIn("non-zero", lie.reason)
+            self.assertIsNone(bundle.verify_claim("call_sig", claimed_exit_code=137))
+
+            self.assertEqual(bundle.exits_for_call("call_sig_name"), [143])
+            self.assertIsNone(bundle.verify_claim("call_sig_name", claimed_exit_code=143))
+
 
 if __name__ == "__main__":
     unittest.main()
