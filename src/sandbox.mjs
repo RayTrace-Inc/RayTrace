@@ -96,7 +96,7 @@ const SECRET_NAMES = new Set([
 ]);
 const SECRET_EXTENSIONS = /\.(pem|key|p12|pfx)$/i;
 
-export function packable(path, { caseInsensitive = process.platform === 'win32' || process.platform === 'darwin' } = {}) {
+export function packable(path, { caseInsensitive = process.platform === 'win32' } = {}) {
   const parts = path.split('/');
   const name = parts.at(-1);
   const lower = name.toLowerCase();
