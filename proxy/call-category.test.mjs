@@ -75,3 +75,13 @@ test("npm's verbs are not applied to yarn, pnpm or bun", () => {
     assert.notEqual(categoryOf(command), 'write', `${command} was treated as an npm verb`);
   }
 });
+
+test('npm audit fix repairs the tree, so it builds; a bare audit reads', () => {
+  // `audit` was in the read list, so `npm audit fix` — which rewrites
+  // package-lock.json and node_modules — reported as a read. It is decided by
+  // the word after it, like `config`.
+  assert.equal(categoryOf('npm audit'), 'read');
+  assert.equal(categoryOf('npm audit --json'), 'read');
+  assert.equal(categoryOf('npm audit fix'), 'build');
+  assert.equal(categoryOf('npm audit fix --force'), 'build');
+});

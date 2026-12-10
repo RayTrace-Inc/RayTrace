@@ -210,9 +210,15 @@ function programCategory(words) {
     // The lists below are npm's vocabulary, so they are gated on npm: yarn,
     // pnpm and bun run a package script named without `run`, and `yarn version`
     // is the project's version script, not npm's publishing verb.
-    if (program === 'npm' && ['audit', 'ls', 'll', 'la', 'outdated', 'view', 'info', 'show', 'why', 'fund', 'doctor',
+    // `npm audit` reports and `npm audit fix` repairs: it rewrites package-lock.json
+    // and node_modules, so the ask is decided by the word after it. A bare
+    // `audit` reads, which is what people run most.
+    if (program === 'npm' && sub === 'audit') {
+      return ['fix', 'fix-up', 'fixpack'].includes(firstPlain(afterPlain(args)) ?? '') ? 'build' : 'read';
+    }
+    if (program === 'npm' && ['ls', 'll', 'la', 'outdated', 'view', 'info', 'show', 'why', 'fund', 'doctor',
       'repo', 'bugs', 'docs', 'home', 'search', 'query', 'help', 'prefix', 'root', 'bin', 'get', 'explain', 'ping',
-      'whoami', 'ping'].includes(sub)) return 'read';
+      'whoami'].includes(sub)) return 'read';
     // `pack` builds a tarball beside the manifest, so it writes, not reads.
     if (program === 'npm' && ['pack', 'publish', 'unpublish', 'deprecate', 'dist-tag', 'owner', 'access', 'hook',
       'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(sub)) return 'write';
