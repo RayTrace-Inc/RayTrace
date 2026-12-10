@@ -43,8 +43,13 @@ const PRICES = [
 const num = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0);
 const toMs = (value) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : null; };
 
-/** A stable UUID-shaped id, so re-reading a transcript never records a call twice. */
-function stableId(...parts) {
+/** A stable UUID-shaped id, so re-reading a transcript never records a call twice.
+ *
+ * Exported because the recovery pass (#381) must compute the same `span_id` the
+ * adapter would file for a transcript call, to ask the store whether that call
+ * is already recorded. Deriving it any other way — a count, or the raw
+ * `requestId` — compares two different things and misses a stranded call. */
+export function stableId(...parts) {
   const hex = createHash('sha256').update(parts.join('\0')).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }

@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os';
 import { exchangesFromTranscript } from '../proxy/claude-code-adapter.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { transcriptsToFinalize, writtenCalls } from '../proxy/claude-code-recovery.mjs';
+import { callIdsIn, sandboxCopiesToFinalize, stoppedSandboxIds, transcriptsToFinalize, writtenCalls } from '../proxy/claude-code-recovery.mjs';
+import { stableId } from '../proxy/claude-code-adapter.mjs';
 
 const at = (s) => `2026-12-09T10:00:${String(s).padStart(2, '0')}.000Z`;
 const session = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
@@ -38,6 +39,9 @@ const withStore = async (run) => {
   const store = openEvidenceStore(join(dir, 'evidence.db'));
   try { return await run(store); } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 };
+
+/** The span ids the adapter files a transcript's calls under. */
+const spansOf = (lines) => [...callIdsIn(lines, session)];
 
 /** The rows a transcript yields when read as an interrupted turn would be. */
 const rowsOf = (final) => exchangesFromTranscript(killedMidTurn(), { final, sessionId: session });
@@ -92,9 +96,9 @@ test('recovery is idempotent: a second final read changes nothing', () => withSt
 test('writtenCalls sees the calls the transcript holds, final or not', () => {
   // The recovery uses this to decide whether there is anything to re-read,
   // so it must not depend on the trailing group being emitted.
-  assert.equal(writtenCalls(killedMidTurn()), 2);
-  assert.equal(writtenCalls([user(0, 'hi')]), 0);
-  assert.equal(writtenCalls([]), 0);
+  assert.equal(writtenCalls(killedMidTurn(), session), 2);
+  assert.equal(writtenCalls([user(0, 'hi')], session), 0);
+  assert.equal(writtenCalls([], session), 0);
 });
 
 test('an intact transcript is not disturbed by a final re-read', () => {
@@ -125,17 +129,99 @@ test('transcriptsToFinalize finds a transcript nested under a project directory'
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('transcriptsToFinalize skips a transcript the store already has every call of', () => {
+test('transcriptsToFinalize compares span ids, not a count of exchanges', () => {
+  // The count comparison was wrong: a session's recorded exchanges include the
+  // ones the proxy captured straight from the wire, so `exchanges > transcript
+  // calls` could hide a stranded call — the exact failure this exists to stop.
   const lines = killedMidTurn();
   const transcripts = [{ path: '/tmp/x.jsonl', sessionId: session }];
   const parse = () => lines;
-  // Nothing recorded yet: worth reading.
-  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedCallsFor: () => 0, parse }), ['/tmp/x.jsonl']);
-  // Every call already on file: nothing to do.
-  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedCallsFor: () => 2, parse }), []);
+  const [first, second] = spansOf(lines);
+
+  // Nothing recorded: worth reading.
+  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedSpanIdsFor: () => new Set(), parse }), ['/tmp/x.jsonl']);
+
+  // Both calls on file: nothing to do.
+  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedSpanIdsFor: () => new Set([first, second]), parse }), []);
+
+  // The case the count missed: the store holds MORE exchanges than the
+  // transcript (wire-captured calls), yet one transcript call is missing. A
+  // count comparison saw 2 recorded vs 2 written and skipped it.
+  const manyButMissing = new Set([first, stableId('claude-code', session, 'req_wire_1'), stableId('claude-code', session, 'req_wire_2')]);
+  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedSpanIdsFor: () => manyButMissing, parse }), ['/tmp/x.jsonl']);
+
   // A session the store never recorded is not this proxy's to file.
-  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedCallsFor: () => 0, parse: () => [user(0, 'hi')] }), []);
+  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedSpanIdsFor: () => new Set(),
+    parse: () => [user(0, 'hi')] }), []);
+
   // An unreadable transcript is skipped, not fatal.
-  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedCallsFor: () => 0,
+  assert.deepEqual(transcriptsToFinalize({ transcripts, recordedSpanIdsFor: () => new Set(),
     parse: () => { throw new Error('unreadable'); } }), []);
 });
+
+test('callIdsIn gives the span ids the adapter files, not raw request ids', () => {
+  // Comparing a raw `requestId` with a recorded `span_id` compares two
+  // different things; the recovery must use the adapter's own derivation.
+  const ids = spansOf(killedMidTurn());
+  assert.equal(ids.length, 2);
+  assert.deepEqual(ids, [stableId('claude-code', session, 'req_a1'), stableId('claude-code', session, 'req_a2')]);
+  assert.doesNotMatch(ids[0], /^req_/, 'a raw request id leaked into the comparison');
+  assert.equal(callIdsIn([user(0, 'hi')], session).size, 0);
+  assert.equal(callIdsIn([], session).size, 0);
+});
+
+test('only a stopped sandbox counts as evidence its agent is gone', () => {
+  // A proxy restart is not proof: a host session or a sandbox VM outlives it.
+  // A finished container is, and `ended_at_ms` is what the store records then.
+  const sandboxes = [
+    { id: 'box-running', endedAtMs: null },
+    { id: 'box-stopped', endedAtMs: 1_700_000_000_000 },
+    { id: 'box-never-started' },
+  ];
+  assert.deepEqual([...stoppedSandboxIds({ sandboxes })], ['box-stopped']);
+  assert.equal(stoppedSandboxIds({ sandboxes: [] }).size, 0);
+});
+
+test('a running sandbox transcript is never finalized, even when incomplete', () => {
+  // The failure mode this guards: finalizing a group still being written
+  // stores a truncated call permanently, because recording is write-once per
+  // span_id. A running sandbox may be mid-call right now.
+  const copies = [
+    { path: '/t/box-running/s.jsonl', sessionId: session, sandboxId: 'box-running' },
+    { path: '/t/box-stopped/s.jsonl', sessionId: session, sandboxId: 'box-stopped' },
+  ];
+  const parse = () => killedMidTurn();
+  const wanted = sandboxCopiesToFinalize({
+    copies,
+    stopped: new Set(['box-stopped']),
+    recordedSpanIdsFor: () => new Set(),
+    parse,
+  });
+  assert.deepEqual(wanted, ['/t/box-stopped/s.jsonl'], 'a running sandbox was finalized');
+});
+
+test('a stopped sandbox with every call already on file is not re-read', () => {
+  const copies = [{ path: '/t/box-stopped/s.jsonl', sessionId: session, sandboxId: 'box-stopped' }];
+  const wanted = sandboxCopiesToFinalize({
+    copies,
+    stopped: new Set(['box-stopped']),
+    recordedSpanIdsFor: () => new Set(spansOf(killedMidTurn())),
+    parse: () => killedMidTurn(),
+  });
+  assert.deepEqual(wanted, []);
+});
+
+test('the store reports unfinished turns and per-session span ids', () => withStore(async (store) => {
+  // A turn is unfinished while it is still `active` with no end time. The
+  // recovery needs that list to know which transcripts to open; reading every
+  // .jsonl to discover them is what made the first version expensive.
+  for (const row of rowsOf(false)) store.recordExchange(row);
+  const live = store.recordedSpanIdsForSession(session);
+  assert.ok(live.size >= 1, 'the live ingest recorded at least one span');
+  // Per id, so a stranded call is visible as a gap rather than a count.
+  const [, stranded] = spansOf(killedMidTurn());
+  assert.ok(!live.has(stranded), 'the held-back call must not look recorded');
+
+  const unfinished = store.sessionsWithUnfinishedTurns();
+  assert.ok(unfinished.some((row) => row.sessionId === session), 'the killed turn is unfinished');
+}));

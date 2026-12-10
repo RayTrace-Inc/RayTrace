@@ -10,16 +10,26 @@
  * prompt itself — was never recorded.
  *
  * Once the agent cannot write again the group cannot grow, so the guess the
- * adapter refuses to make while the agent runs becomes a fact. A stopped
- * container and a dead proxy are both facts of that kind. This module finds
- * the transcripts worth re-reading then; the caller re-reads each one with
- * `final: true` through the normal `ingestClaudeCode` path, which keeps one
+ * adapter refuses to make while the agent runs becomes a fact. This module
+ * finds the transcripts worth re-reading then; the caller re-reads each one
+ * with `final: true` through the normal `ingestClaudeCode` path, which keeps one
  * writer per `span_id` and stays idempotent.
  *
- * An idle timeout is deliberately not offered: it cannot tell "the group is
- * still being written" from "the group is finished", so it would record calls
- * mid-write.
+ * Two things this deliberately does not do:
+ *
+ * - **It does not treat a proxy start as proof the agent is gone.** A host
+ *   session outlives a proxy restart, an upgrade or a crash: Claude Code in
+ *   another terminal can be mid-call when `raytrace start` runs again, and a
+ *   local sandbox runs in its own VM independent of the host proxy. Finalizing
+ *   such a group stores a truncated call permanently. The caller passes in only
+ *   the sandboxes that are actually stopped (see `stoppedSandboxIds`).
+ *
+ * - **It does not offer an idle timeout.** A timeout cannot tell "the group is
+ *   still being written" from "the group is finished", so it would record calls
+ *   mid-write — the same failure in a different disguise.
  */
+
+import { stableId } from './claude-code-adapter.mjs';
 
 /** One API call is one assistant line's `requestId`/`message.id`, the same key
  * the adapter groups by, so this counts the calls a transcript holds. */
@@ -28,41 +38,94 @@ function callIdOf(line) {
 }
 
 /**
- * How many distinct API calls a parsed transcript holds, including the trailing
- * group the adapter is still holding back. Used to skip a transcript that has
- * nothing new, and to tell "no calls" from "calls that never got recorded".
+ * The `span_id`s a parsed transcript would be filed under.
+ *
+ * The adapter does not name a call by its `requestId`; it files it under
+ * `stableId('claude-code', session, requestId)`. A recovery pass that compared
+ * raw request ids against recorded span ids would compare two different things
+ * and conclude every call was missing, so this asks the adapter's own function
+ * for the id rather than re-deriving it.
  */
-export function writtenCalls(lines) {
+export function callIdsIn(lines, sessionId) {
   const seen = new Set();
   for (const line of lines ?? []) {
     const id = callIdOf(line);
-    if (id) seen.add(id);
+    if (id) seen.add(stableId('claude-code', sessionId ?? line?.sessionId, id));
   }
-  return seen.size;
+  return seen;
 }
 
 /**
- * The transcripts that could still be holding an unrecorded call.
+ * How many distinct API calls a parsed transcript holds, including the trailing
+ * group the adapter is still holding back. Kept because callers and tests name
+ * the count directly; it is `callIdsIn(...).size`.
+ */
+export function writtenCalls(lines, sessionId) {
+  return callIdsIn(lines, sessionId).size;
+}
+
+/**
+ * The paths whose transcript holds a call the store has not recorded.
+ *
+ * Compared per `span_id`, not by count. A session's recorded exchanges include
+ * ones the proxy captured from the wire, and its transcript holds calls that
+ * were filed from a copy, so a transcript with fewer, equal or even more calls
+ * than the store's total says nothing on its own: the first version compared
+ * those totals, which let a stranded call look already-recorded and skip it
+ * silently — the one outcome this exists to prevent.
  *
  * `transcripts` is `[{ path, sessionId }]`, the copies the store already owns a
- * turn for; a transcript from a session RayTrace never recorded is not this
- * proxy's to file. `recordedCalls` says how many calls the store has for that
- * session, so a transcript with no more calls is skipped rather than re-read.
+ * turn for. `recordedSpanIdsFor(sessionId)` returns the `span_id`s recorded for
+ * that session. `parse(path)` returns the parsed transcript lines.
  *
- * Returns the paths whose transcript holds a call the store has not seen. An
- * empty list means there is nothing to finalize.
+ * Returns the paths worth re-reading as final. An empty list means nothing was
+ * left open — which, for a session whose calls are all present, is the whole
+ * point of asking per id rather than per count.
  */
-export function transcriptsToFinalize({ transcripts = [], recordedCallsFor = () => 0, parse = () => [] } = {}) {
+export function transcriptsToFinalize({ transcripts = [], recordedSpanIdsFor = () => new Set(), parse = () => [] } = {}) {
   const out = [];
   for (const entry of transcripts) {
     if (!entry?.path || !entry.sessionId) continue;
     let lines;
     try { lines = parse(entry.path); } catch { continue; }
-    const written = writtenCalls(lines);
-    if (!written) continue;
-    // Never re-read a transcript the store already has every call of.
-    if (written <= (recordedCallsFor(entry.sessionId) ?? 0)) continue;
-    out.push(entry.path);
+    const written = callIdsIn(lines, entry.sessionId);
+    if (!written.size) continue;
+    const recorded = recordedSpanIdsFor(entry.sessionId) ?? new Set();
+    // Any call the transcript holds that the store does not is a call lost to
+    // the termination. An intact transcript has none, and records nothing.
+    for (const id of written) {
+      if (!recorded.has(id)) { out.push(entry.path); break; }
+    }
   }
   return out;
+}
+
+/**
+ * The sandbox ids whose container is stopped, and so whose transcripts cannot
+ * grow (#381).
+ *
+ * A stopped container is the evidence that a sandbox agent is gone; a running
+ * one is not, even across a proxy restart. `sandboxes` is `[{ id, endedAtMs }]`
+ * as the store reports them — a sandbox with an end time has been stopped or
+ * removed. The sandbox transcript directory is keyed by that same id
+ * (`appendSandboxTranscript` files a copy under `filedUnder`, which is the
+ * sandbox or its playground fork), so the ids double as directory names.
+ */
+export function stoppedSandboxIds({ sandboxes = [] } = {}) {
+  return new Set((sandboxes ?? []).filter((box) => box?.id && box.endedAtMs != null).map((box) => box.id));
+}
+
+/**
+ * The sandbox transcripts that a stopped sandbox left unfinished.
+ *
+ * `copies` is `[{ path, sessionId, sandboxId }]`, one per transcript file the
+ * sandbox bridge wrote. Only copies from a stopped sandbox are considered: a
+ * running sandbox may still be mid-call, and finalizing it would store a
+ * truncated call. Host sessions are never included — a host Claude Code can
+ * outlive any proxy restart, so nothing short of a dead session owner is proof,
+ * and this file has no such signal to offer.
+ */
+export function sandboxCopiesToFinalize({ copies = [], stopped = new Set(), ...rest } = {}) {
+  const eligible = (copies ?? []).filter((copy) => copy?.sandboxId && stopped.has(copy.sandboxId));
+  return transcriptsToFinalize({ transcripts: eligible, ...rest });
 }

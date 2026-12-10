@@ -1134,6 +1134,59 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         JOIN agent_sessions s ON s.id = e.session_id
         WHERE s.external_session_id = ?`).get(externalSessionId)?.n ?? 0;
     },
+
+    /**
+     * Every sandbox the store knows, with its end time (#381).
+     *
+     * `ended_at_ms` is set when the sandbox's container is stopped or removed
+     * (`loseOpenProcesses({ ended: true })`), which is what makes a stopped
+     * container evidence that its agent can no longer write. A null end time
+     * means the sandbox may still be running, so a transcript in it may still
+     * be mid-call.
+     */
+    sandboxStates() {
+      return q('SELECT id, ended_at_ms AS endedAtMs FROM runtime_sandboxes').all();
+    },
+
+    /**
+     * The `span_id`s already recorded for a session (#381).
+     *
+     * Comparing against a count of exchanges was wrong: a session holds calls
+     * the proxy captured straight from the wire as well as ones filed from a
+     * transcript copy, so `exchanges > transcript calls` let a stranded call
+     * look already-recorded and skip it silently. The transcript's own call ids
+     * are what a recovery pass has to difference against, so it asks for those.
+     */
+    recordedSpanIdsForSession(externalSessionId) {
+      if (!externalSessionId) return new Set();
+      return new Set(q(`SELECT e.id FROM agent_exchanges e
+        JOIN agent_sessions s ON s.id = e.session_id
+        WHERE s.external_session_id = ?`).all(externalSessionId).map((row) => row.id));
+    },
+
+    /**
+     * Sessions with a turn that never finished (#381).
+     *
+     * A recovery pass needs to know which transcripts to open, and reading every
+     * `.jsonl` under a user's projects directory to find them is what made the
+     * first version expensive: heavy users have thousands of files and hundreds
+     * of MB, parsed in full on the event loop at every proxy start.
+     *
+     * A turn is unfinished exactly while its status is `active`, which is the
+     * status a response that proposed more work leaves behind — the agent was
+     * going to run that call and come back. `ended_at_ms` is not the signal: every
+     * `recordExchange` stamps it, so an active turn carries one too. Status is.
+     *
+     * `transcripts` is the same `{ path, sessionId }` shape `transcriptsToFinalize`
+     * takes; a session with no copy on disk is left out.
+     */
+    sessionsWithUnfinishedTurns() {
+      return q(`SELECT s.external_session_id AS sessionId,
+          COUNT(DISTINCT t.id) AS unfinishedTurns
+        FROM agent_turns t JOIN agent_sessions s ON s.id = t.session_id
+        WHERE t.status = 'active'
+        GROUP BY s.external_session_id`).all();
+    },
     turnCount() {
       return Number(q('SELECT COUNT(*) AS n FROM agent_turns').get()?.n ?? 0);
     },
