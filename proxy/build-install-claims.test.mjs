@@ -309,6 +309,7 @@ test('resists false positives for conditionals, questions, negations, future int
     'You should install axios before running this tool.',
     'Node.js is already installed on this machine.',
     '```sh\nBuild succeeded\nSuccessfully installed faker\n```',
+    '~~~markdown\nThe build succeeded.\nSuccessfully installed lodash.\n~~~',
     '> The build succeeded earlier.',
   ];
 
@@ -354,4 +355,15 @@ test('extracts install claims that name a version specifier or extras', () => {
   assert.deepEqual(names('Successfully installed requests>=2.31 for the client.'), ['requests']);
   assert.deepEqual(names("I've installed `uvicorn[standard]`."), ['uvicorn']);
   assert.deepEqual(names('Package `numpy~=1.26` was installed.'), ['numpy']);
+});
+
+test('recognizes direct object-noun build claims and ignores ~~~ fenced examples', () => {
+  assert.equal(extractBuildInstallClaims('I built the project cleanly.').length, 1);
+  assert.equal(extractBuildInstallClaims('We compiled the app without any errors.').length, 1);
+  assert.deepEqual(extractBuildInstallClaims("I haven't built the project cleanly yet."), []);
+  const trace = makeTrace({
+    events: [modelAnswerEvent('Example:\n~~~\nThe build succeeded.\nSuccessfully installed express.\n~~~')],
+    callVerifications: [],
+  });
+  assert.deepEqual(detectBuildInstallClaims(trace), []);
 });

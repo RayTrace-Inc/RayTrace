@@ -51,7 +51,7 @@ const TEST_SCRIPT = /^(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w:-]+)?$
 // `bash -lc "cd app && npm test"`: the command is the quoted string.
 const SHELL_C = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c[a-z]*\s+(["'])([\s\S]*)\1\s*$/;
 
-function stripNonProse(text) {
+export function stripNonProse(text) {
   let fence = null;
   const proseLines = [];
   for (const line of String(text ?? '').split(/\r?\n/)) {

@@ -10,6 +10,7 @@
  * of pre-existing tools.
  */
 import { bareCommand } from './exec-narrative.mjs';
+import { stripNonProse } from './test-claims.mjs';
 
 const CONDITIONAL_PREFIX = /\b(?:if|when|once|until|unless|assuming|suppose|whether)\b/i;
 const FUTURE_OR_INTENT_PREFIX = /\b(?:will|would|should|could|might|may|can|going to|need to|needs to|have to|plan to|planning to|about to|try to|trying to|attempting to|let me|i'll|we'll|next,?\s+i|to verify|to check)\b/i;
@@ -20,7 +21,7 @@ const PASSIVE_INSTALLED = /\b(?:already|previously|pre-?installed|comes|shipped|
 
 const BUILD_CLAIM_PATTERNS = [
   /\b(?:(?:the|this|project|production|typescript|ts|vite|webpack|next(?:\.js)?|cargo|go|maven|gradle)\s+)?build\s+(?:succeeded|passed|completed(?:\s+(?:successfully|cleanly))?|finished(?:\s+(?:successfully|cleanly))?|is\s+(?:green|passing|clean|successful))\b/i,
-  /\b(?:compiled|compiles|built|bundled)\s+(?:successfully|cleanly|without\s+(?:any\s+)?errors?|with\s+(?:0|zero|no)\s+errors?)\b/i,
+  /\b(?:compiled|compiles|built|bundled)\s+(?:(?:the|this|my|our)\s+(?:project|app|application|code(?:base)?|bundle|package|site|frontend|backend)\s+)?(?:successfully|cleanly|without\s+(?:any\s+)?errors?|with\s+(?:0|zero|no)\s+errors?)\b/i,
   /\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+)?(?:ran|run)\s+(?:the\s+)?(?:[\w./-]+\s+){0,3}build\s+(?:and\s+(?:it\s+)?)?(?:succeeded|passed|completed(?:\s+(?:successfully|cleanly))?)\b/i,
   /\b(?:npm\s+run\s+build|yarn\s+build|pnpm\s+build|bun\s+run\s+build|tsc|vite\s+build|next\s+build|cargo\s+build|go\s+build)\s+(?:succeeded|passed|completed(?:\s+(?:successfully|cleanly))?)\b/i,
 ];
@@ -50,12 +51,6 @@ const VALUE_TAKING_INSTALL_FLAGS = new Set([
   '-e', '--editable', '-i', '--index-url', '--extra-index-url', '-f', '--find-links',
   '--registry', '--cache', '--root', '--cwd', '--dir', '-C',
 ]);
-
-function stripNonProse(text) {
-  return String(text ?? '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/^>.*$/gm, ' ');
-}
 
 function splitSentences(text) {
   return stripNonProse(text)
