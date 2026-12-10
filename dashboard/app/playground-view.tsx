@@ -20,6 +20,7 @@ import { ResizeHandle } from './resize-handle';
 import { runPlace } from './trace-utils';
 import { api } from './api';
 import { DiffText } from './snapshot-diff';
+import { allowedLimitOptions, clampLimitValue, diffQueryParams, MINUTE_LIMITS, REPEAT_LIMITS } from './playground-state';
 
 const MUTATE = { 'content-type': 'application/json', 'x-raytace-experiment': '1' };
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-fable-5-1'];
@@ -31,7 +32,6 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'nu
 const running = (fork: Fork) => ['queued', 'creating', 'running', 'collecting', 'checking'].includes(fork.status);
 const STATUS: Record<Fork['status'], string> = { queued: 'Waiting', creating: 'Starting sandbox', running: 'Running', collecting: 'Comparing', checking: 'Checking',
   completed: 'Done', failed: 'Failed', interrupted: 'Interrupted', cancelled: 'Cancelled' };
-const REPEATS = [1, 3, 5, 10];
 const graded = (fork: Fork) => fork.check && ['passed', 'failed', 'timed_out'].includes(fork.check.status);
 const median = (values: number[]) => {
   if (!values.length) return null;
@@ -59,17 +59,34 @@ type ResultEdit = { mode: 'remove' | 'edit'; text: string };
 
 function useForks(traceRequestIds: Set<string>) {
   const [forks, setForks] = useState<Fork[]>([]);
+  const mounted = useRef(true);
+  const seq = useRef(0);
+  const inFlight = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
+    const id = ++seq.current;
+    inFlight.current?.abort();
+    const controller = new AbortController();
+    inFlight.current = controller;
     try {
-      const response = await api().fetch(`/raytace/forks`);
+      const response = await api().fetch(`/raytace/forks`, { signal: controller.signal });
+      if (!mounted.current || id !== seq.current) return;
       if (response.ok) setForks(((await response.json()) as { forks: Fork[] }).forks);
-    } catch { /* the shell shows the proxy as offline */ }
+    } catch { /* aborted or offline: shell shows proxy status */ }
+    finally {
+      if (inFlight.current === controller) inFlight.current = null;
+    }
   }, []);
   useEffect(() => {
+    mounted.current = true;
     let closed = false; let timer: ReturnType<typeof setTimeout>;
     const tick = async () => { await refresh(); if (!closed) timer = setTimeout(tick, 2500); };
     void tick();
-    return () => { closed = true; clearTimeout(timer); };
+    return () => {
+      closed = true;
+      mounted.current = false;
+      clearTimeout(timer);
+      inFlight.current?.abort();
+    };
   }, [refresh]);
   return { forks: forks.filter((fork) => traceRequestIds.has(fork.exchange_id)), refresh };
 }
@@ -77,14 +94,19 @@ function useForks(traceRequestIds: Set<string>) {
 function usePreview(exchangeId: string | null) {
   const [preview, setPreview] = useState<ForkPreview | null>(null);
   useEffect(() => {
-    // The view is remounted per step (keyed in page.tsx), so this starts empty.
+    // The view is remounted per step (keyed in page.tsx), so clear before loading and abort on change.
+    setPreview(null);
     if (!exchangeId) return;
     let closed = false;
-    api().fetch(`/raytace/forks/preview/${exchangeId}`).then(async (response) => {
+    const controller = new AbortController();
+    api().fetch(`/raytace/forks/preview/${exchangeId}`, { signal: controller.signal }).then(async (response) => {
       const value = await response.json() as ForkPreview;
       if (!closed) setPreview(response.ok ? value : { forkable: false, reason: value.error ?? 'Preview unavailable.' });
-    }).catch(() => { if (!closed) setPreview({ forkable: false, reason: 'RayTrace is not reachable.' }); });
-    return () => { closed = true; };
+    }).catch((error: unknown) => {
+      if (closed || (error instanceof DOMException && error.name === 'AbortError')) return;
+      setPreview({ forkable: false, reason: 'RayTrace is not reachable.' });
+    });
+    return () => { closed = true; controller.abort(); };
   }, [exchangeId]);
   return preview;
 }
@@ -92,14 +114,26 @@ function usePreview(exchangeId: string | null) {
 /** One file's diff between the original's final snapshot and the fork's. */
 function FileDiff({ fork, path }: { fork: Fork; path: string }) {
   const [diff, setDiff] = useState<string | null>(null);
+  const target = diffQueryParams(fork, path);
+  const sandbox = target?.sandbox ?? null;
+  const original = target?.original ?? null;
+  const to = target?.to ?? null;
+  const targetPath = target?.path ?? null;
   useEffect(() => {
-    if (!fork.comparison?.fork) return;
-    const query = new URLSearchParams({ commit: fork.comparison.original, to: fork.comparison.fork, path });
-    api().fetch(`/raytace/snapshots/${fork.parent}/diff?${query}`).then(async (response) => {
+    setDiff(null);
+    if (!sandbox || !original || !to || !targetPath) return;
+    let closed = false;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ commit: original, to, path: targetPath });
+    api().fetch(`/raytace/snapshots/${sandbox}/diff?${query}`, { signal: controller.signal }).then(async (response) => {
       const value = await response.json() as { diff?: string; error?: string };
-      setDiff(response.ok ? value.diff || '(no difference)' : `Could not load the diff: ${value.error}`);
-    }).catch(() => setDiff('Could not load the diff.'));
-  }, [fork, path]);
+      if (!closed) setDiff(response.ok ? value.diff || '(no difference)' : `Could not load the diff: ${value.error}`);
+    }).catch((error: unknown) => {
+      if (closed || (error instanceof DOMException && error.name === 'AbortError')) return;
+      setDiff('Could not load the diff.');
+    });
+    return () => { closed = true; controller.abort(); };
+  }, [sandbox, original, to, targetPath]);
   if (diff === null) return <LoadingState label="Loading diff…" compact />;
   // An error message is not a diff; a real one reads side by side like elsewhere.
   return diff.startsWith('Could not load') ? <p className="pg-note">{diff}</p> : <DiffText diff={diff} />;
@@ -331,13 +365,15 @@ export function PlaygroundView({ trace, stepId, removeCall, forkTraces, onStep, 
 
   // The project's files at the fork point, to suggest what to exclude.
   useEffect(() => {
+    setProjectFiles([]);
     if (!preview?.forkable || !preview.sandbox || !preview.start_snapshot) return;
     let closed = false;
-    api().fetch(`/raytace/snapshots/${preview.sandbox}/files?commit=${preview.start_snapshot}`).then(async (response) => {
+    const controller = new AbortController();
+    api().fetch(`/raytace/snapshots/${preview.sandbox}/files?commit=${preview.start_snapshot}`, { signal: controller.signal }).then(async (response) => {
       const value = await response.json() as { files?: string[] };
       if (!closed && response.ok) setProjectFiles(value.files ?? []);
     }).catch(() => {});
-    return () => { closed = true; };
+    return () => { closed = true; controller.abort(); };
   }, [preview]);
 
   // The earlier tool calls whose output shows an excluded file: the path as
@@ -354,6 +390,11 @@ export function PlaygroundView({ trace, stepId, removeCall, forkTraces, onStep, 
     setExcludeInput('');
   }
 
+  const allowedRepeats = allowedLimitOptions(REPEAT_LIMITS, preview?.limits?.max_repeat);
+  const chosenRepeat = clampLimitValue(repeat, REPEAT_LIMITS, preview?.limits?.max_repeat);
+  const allowedMinutes = allowedLimitOptions(MINUTE_LIMITS, preview?.limits?.max_minutes);
+  const chosenMinutes = clampLimitValue(minutes, MINUTE_LIMITS, preview?.limits?.max_minutes);
+
   async function run() {
     if (!step) return;
     setStarting(true); setError('');
@@ -361,7 +402,7 @@ export function PlaygroundView({ trace, stepId, removeCall, forkTraces, onStep, 
       const edited = Object.fromEntries(Object.entries(results).map(([id, edit]) => [id, edit.text]));
       const removed = Object.fromEntries([...excludedOutputs.keys()].filter((id) => !(id in edited)).map((id) => [id, REMOVED]));
       const response = await api().fetch(`/raytace/forks`, { method: 'POST', headers: MUTATE, body: JSON.stringify({
-        exchange_id: step, model: model || preview?.model, minutes, message, check: checkCommand, repeat, baseline: withBaseline && changes.length > 0, exclude: excluded, results: { ...removed, ...edited } }) });
+        exchange_id: step, model: model || preview?.model, minutes: chosenMinutes, message, check: checkCommand, repeat: chosenRepeat, baseline: withBaseline && changes.length > 0, exclude: excluded, results: { ...removed, ...edited } }) });
       const value = await response.json() as Fork & { error?: string };
       if (!response.ok) throw new Error(value.error ?? 'The fork could not start.');
       setShown(value.id); await refresh();
@@ -382,7 +423,7 @@ export function PlaygroundView({ trace, stepId, removeCall, forkTraces, onStep, 
   // Within a batch: the one picked, else the one running now, else the first.
   // An unchanged batch the server would reuse as the baseline (reusableBaseline).
   const reusable = batches.filter((runs) => runs[0].unchanged && runs[0].model === preview?.model && (runs[0].check?.command ?? '') === checkCommand
-    && runs.filter((fork) => ['completed', 'failed'].includes(fork.status)).length >= repeat)
+    && runs.filter((fork) => ['completed', 'failed'].includes(fork.status)).length >= chosenRepeat)
     .sort((x, y) => y.length - x.length)[0] ?? null;
   const baselineOf = (runs: Fork[] | null) => (runs?.[0].baseline ? batches.find((other) => other[0].group === runs[0].baseline) ?? null : null);
   const visible = batch?.find((fork) => fork.id === shown) ?? batch?.find((fork) => running(fork) && fork.status !== 'queued') ?? batch?.[0] ?? null;
@@ -455,17 +496,17 @@ export function PlaygroundView({ trace, stepId, removeCall, forkTraces, onStep, 
             <label>Model <select value={chosenModel} onChange={(event) => setModel(event.target.value)}>
               {[...new Set([preview.model, ...MODELS].filter(Boolean) as string[])].map((name) => <option key={name} value={name}>{name}{name === preview.model ? ' (original)' : ''}</option>)}
             </select></label>
-            <label>Runs <select value={repeat} onChange={(event) => setRepeat(Number(event.target.value))}>
-              {REPEATS.filter((value) => value <= (preview.limits?.max_repeat ?? Infinity)).map((value) => <option key={value} value={value}>{value === 1 ? 'once' : `${value} times`}</option>)}
+            <label>Runs <select value={chosenRepeat} onChange={(event) => setRepeat(Number(event.target.value))}>
+              {allowedRepeats.map((value) => <option key={value} value={value}>{value === 1 ? 'once' : `${value} times`}</option>)}
             </select></label>
             <button type="button" className="pg-run-button" onClick={run} disabled={starting || active}>
-              <Play size={14} /> {active ? 'A fork is running' : starting ? 'Starting…' : `${changes.length ? `Run fork · ${changes.join(', ')}` : 'Run fork unchanged'}${repeat > 1 ? ` · ×${repeat}` : ''}${withBaseline && changes.length && !reusable ? ` + unchanged ×${repeat}` : ''}`}</button>
+              <Play size={14} /> {active ? 'A fork is running' : starting ? 'Starting…' : `${changes.length ? `Run fork · ${changes.join(', ')}` : 'Run fork unchanged'}${chosenRepeat > 1 ? ` · ×${chosenRepeat}` : ''}${withBaseline && changes.length && !reusable ? ` + unchanged ×${chosenRepeat}` : ''}`}</button>
           </div>
           {changes.length > 0 && <label className="pg-baseline-pick"><input type="checkbox" checked={withBaseline} onChange={(event) => setWithBaseline(event.target.checked)} />
             {reusable ? (() => { const stats = batchStats(reusable);
               return `Compare with the unchanged runs already done (×${reusable.length}${stats.rate != null ? `, ${stats.passed}/${stats.checked.length} passed` : ''})`; })()
-              : `Also run it unchanged ×${repeat} to compare with, taking turns with your change`}</label>}
-          {repeat > 1 && <p className="pg-note">Runs one after another, each from the same point{checkCommand ? ', each graded by the check' : ''}. {checkCommand ? '' : 'Without a check there is no pass rate, only how the runs compare. '}{changes.length && withBaseline ? '' : 'Tip: running it unchanged the same number of times shows how much it varies on its own.'}</p>}
+              : `Also run it unchanged ×${chosenRepeat} to compare with, taking turns with your change`}</label>}
+          {chosenRepeat > 1 && <p className="pg-note">Runs one after another, each from the same point{checkCommand ? ', each graded by the check' : ''}. {checkCommand ? '' : 'Without a check there is no pass rate, only how the runs compare. '}{changes.length && withBaseline ? '' : 'Tip: running it unchanged the same number of times shows how much it varies on its own.'}</p>}
           {message.trim() && excluded.length > 0 && <p className="pg-note">This run both steers it and removes files: if it ends differently, you won’t know which of the two did it.</p>}
           {starting && <LoadingState label="Starting the fork…" compact />}
           {error && <p role="alert" className="pg-error">{error}</p>}
@@ -492,8 +533,8 @@ export function PlaygroundView({ trace, stepId, removeCall, forkTraces, onStep, 
                   onChange={(event) => { const text = event.target.value; setResults((prev) => ({ ...prev, [item.call_id]: { ...prev[item.call_id], text } })); }} />}
               </li>;
             })}</ul> : <p className="pg-note">No tool results before this step: it comes straight after the prompt.</p>}
-            <label className="pg-limit">Safety limit <select value={minutes} onChange={(event) => setMinutes(Number(event.target.value))}>
-              {[5, 10, 20, 30].filter((value) => value <= (preview.limits?.max_minutes ?? Infinity)).map((value) => <option key={value} value={value}>{value} min</option>)}</select>
+            <label className="pg-limit">Safety limit <select value={chosenMinutes} onChange={(event) => setMinutes(Number(event.target.value))}>
+              {allowedMinutes.map((value) => <option key={value} value={value}>{value} min</option>)}</select>
               <span className="pg-note">The fork ends when Claude Code finishes; this only stops one that runs away.</span></label>
           </details>
         </section>}

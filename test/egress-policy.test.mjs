@@ -128,3 +128,72 @@ test('a refused connection is evidence the policy acted, and a policy alone bloc
   assert.equal(evaluateCallEgressViolations({ activityFacts: facts, egressPolicy: policy }).every((v) => !v.enforced), true);
   assert.deepEqual(refusedByPolicy(facts), ['169.254.169.254:80']);
 });
+
+test('sandboxFactPage preserves engine.py host/effect, keeps null ports null, and advances cursor without resetting to 0', () => {
+  // Empty tail page (next_after: null) must NOT reset cursor to 0.
+  const empty = sandboxFactPage({ facts: [], next_after: null, latest: 42 });
+  assert.equal(empty.after, null);
+  assert.equal(empty.latest, 42);
+  assert.deepEqual(empty.facts, []);
+
+  // File facts still advance `after`, while network facts preserve `host`, `effect`, and null `port`.
+  const mixed = sandboxFactPage({
+    facts: [
+      { id: 1001, fact_id: 'f1', kind: 'file', path: 'src/app.js' },
+      { id: 1002, fact_id: 'n1', kind: 'network', host: 'evil.example', ip: '93.184.216.34', port: 443, effect: 'connect', call_id: 'c1' },
+      { id: 1003, fact_id: 'n2', kind: 'network', ip: '127.0.0.1', port: 3000, effect: 'listen', call_id: 'c1' },
+      { id: 1004, fact_id: 'n3', kind: 'network', ip: '1.2.3.4', port: null, effect: 'connect', call_id: 'c1' },
+      { id: 1005, fact_id: 'f2', kind: 'file', path: 'README.md' },
+    ],
+    next_after: null,
+    latest: 1005,
+  });
+  assert.equal(mixed.after, 1005);
+  assert.equal(mixed.facts.length, 3);
+  assert.equal(mixed.facts[0].host, 'evil.example');
+  assert.equal(mixed.facts[0].effect, 'connect');
+  assert.equal(mixed.facts[1].effect, 'listen');
+  assert.equal(mixed.facts[2].port, null);
+});
+
+test('evaluateCallEgressViolations enforces CIDR denies with DNS hostnames, IPv6-mapped IPv4, ignores listen sockets, and rejects malformed domains', () => {
+  const policy = parseEgressPolicy([
+    'mode: audit',
+    'default: deny',
+    'rules:',
+    '  - action: deny',
+    '    cidr: 169.254.169.254/32',
+    '    reason: block metadata',
+    '  - action: deny',
+    '    cidr: 127.0.0.0/8',
+    '    reason: loopback',
+    '  - action: allow',
+    '    domain: "*.example.com"',
+    '    port: 80',
+  ].join('\n'));
+
+  // DNS rebinding / multi-A: allowed domain resolving to denied metadata IP must still be flagged.
+  const rebind = evaluateCallEgressViolations({
+    network: ['sub.example.com:80'],
+    activityFacts: [
+      { kind: 'network', effect: 'connect', subject: 'sub.example.com:80', host: 'sub.example.com', ip: '93.184.216.34', addresses: ['93.184.216.34', '169.254.169.254'], port: 80 },
+      // Local listen socket must NOT be treated as outbound egress.
+      { kind: 'network', effect: 'listen', subject: '127.0.0.1:3000', ip: '127.0.0.1', port: 3000 },
+    ],
+    egressPolicy: policy,
+  });
+  assert.equal(rebind.length, 1);
+  assert.equal(rebind[0].destination, 'sub.example.com:80');
+  assert.equal(rebind[0].reason, 'block metadata');
+
+  // IPv6-mapped IPv4 (dotted-quad, hex, and bracketed) still matches IPv4 CIDR deny rules.
+  const allowDefault = parseEgressPolicy('mode: audit\ndefault: allow\nrules:\n  - action: deny\n    cidr: 169.254.169.254/32\n  - action: deny\n    cidr: 127.0.0.0/8\n');
+  assert.equal(evaluateEgress(allowDefault, { ip: '::ffff:169.254.169.254', port: 80 }).would_block, true);
+  assert.equal(evaluateEgress(allowDefault, { ip: '::ffff:a9fe:a9fe', port: 80 }).would_block, true);
+  assert.equal(evaluateCallEgressViolations({ network: ['[::ffff:127.0.0.1]:80', '::ffff:169.254.169.254:80'], egressPolicy: allowDefault }).length, 2);
+
+  // Malformed URL userinfo / paths / empty labels must NOT match wildcard domain allowlists.
+  for (const trick of ['https://evil.com@sub.example.com', 'evil.com/.example.com', '..example.com']) {
+    assert.equal(evaluateEgress(policy, { host: trick, port: 80 }).would_block, true, trick);
+  }
+});

@@ -15,6 +15,7 @@ import { CommandText, OutcomeText, clockTime, nsToMs, plainOutcome, span } from 
 import { turnWindow } from './trace-utils';
 import { type Activity, loadActivity } from './file-scan';
 import { factChips, type FactChip } from './sandbox-activity';
+import { ancestorEventIds, resolveFocusTarget } from './sandbox-focus';
 
 const inOrder = (list: Command[]) => [...list].sort((a, b) => {
   const at = a.started_ns ? BigInt(a.started_ns) : null;
@@ -69,15 +70,29 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
   const bySeverity = [0, 1, 2, 3].map((level) => ordered.filter((command) => command.severity?.level === level).length);
   const [severityFilter, setSeverityFilter] = useState<number | null>(null);
   const shown = severityFilter == null ? ordered : ordered.filter((command) => command.severity?.level === severityFilter);
-  const focused = (command: Command) => !!focusCall && command.attribution?.call_id === focusCall;
-
-  const focusTarget = ordered.find(focused);
+  const focusTarget = useMemo(() => resolveFocusTarget(commands, focusCall), [commands, focusCall]);
+  const focusAncestors = useMemo(() => ancestorEventIds(commands, focusTarget), [commands, focusTarget]);
+  const focusAncestorsKey = focusAncestors.join(',');
+  const focused = (command: Command) => Boolean(focusTarget && (command.event_id === focusTarget.event_id || (focusCall && command.attribution?.call_id === focusCall)));
   const focusKey = focusTarget ? processKey(focusTarget.pid, focusTarget.process_start_ns) : null;
+  useEffect(() => {
+    setSeverityFilter(null);
+  }, [focusCall, trace.id]);
+  useEffect(() => {
+    if (!focusAncestorsKey) return;
+    const ids = focusAncestorsKey.split(',').map(Number).filter(Number.isFinite);
+    setOpen((prev) => {
+      if (ids.every((id) => prev.has(id))) return prev;
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }, [focusAncestorsKey]);
   useEffect(() => {
     if (!focusKey) return;
     const frame = requestAnimationFrame(() => document.getElementById(`proc-${focusKey.replace(':', '-')}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
     return () => cancelAnimationFrame(frame);
-  }, [focusKey]);
+  }, [focusKey, focusAncestorsKey]);
 
   const toggle = (id: number) => setOpen((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 

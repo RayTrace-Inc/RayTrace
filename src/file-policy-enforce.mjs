@@ -17,14 +17,16 @@
  * the sandbox (`/home/node/.ssh`). Absolute entries exist to cover the home
  * directory, which is not part of the project.
  */
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 
 import {
   SANDBOX_HOME_PATH,
   SANDBOX_WORKSPACE_PATH,
   canonicalizePath,
   evaluateFileAccess,
+  insideLexical,
   loadFilePolicy,
+  toPosix,
 } from './file-policy.mjs';
 
 /** Where a local sandbox's home volume is mounted; `~/.ssh/**` resolves here. */
@@ -36,15 +38,6 @@ export const SANDBOX_WORKSPACE = SANDBOX_WORKSPACE_PATH;
 export const ENFORCED_OPERATIONS = Object.freeze(['access', 'read', 'write', 'delete', 'execute']);
 
 const GLOB = /[*?[\]{}]/;
-
-const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
-
-/** Whether `target` is `root` or below it, by path segment. */
-function inside(root, target) {
-  if (!root || !target) return false;
-  if (target === root) return true;
-  return target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
-}
 
 /** The literal part of a pattern, or null when it needs a glob engine to name
  * a directory. `~/.ssh/**` yields `~/.ssh`; a segment glob such as an env-file
@@ -61,7 +54,7 @@ function literalPathFor(base, options) {
   const canonicalRoot = canonicalizePath(workspaceRoot, options);
   const canonical = canonicalizePath(base, { ...options, workspaceRoot: canonicalRoot });
   if (!canonical) return null;
-  if (inside(canonicalRoot, canonical)) {
+  if (insideLexical(canonicalRoot, canonical)) {
     const rel = toPosix(relative(canonicalRoot, canonical));
     return { workspaceRelative: rel === '' ? '.' : rel, absolute: null };
   }
@@ -71,8 +64,8 @@ function literalPathFor(base, options) {
   // roots are virtual: they stay `/home/node` and `/workspace` even on macOS,
   // where resolving `/home` through the host would rewrite it.
   const sandboxHome = canonicalizePath(homeDir || SANDBOX_HOME, { ...options, workspaceRoot: canonicalRoot });
-  if (sandboxHome && inside(sandboxHome, canonical)) return { absolute: canonical, workspaceRelative: null };
-  if (inside(SANDBOX_WORKSPACE, canonical)) return { absolute: canonical, workspaceRelative: null };
+  if (sandboxHome && insideLexical(sandboxHome, canonical)) return { absolute: toPosix(canonical), workspaceRelative: null };
+  if (insideLexical(SANDBOX_WORKSPACE, canonical)) return { absolute: toPosix(canonical), workspaceRelative: null };
   return null;
 }
 
@@ -110,7 +103,7 @@ function exceptionsFor(policy, prefix, options) {
     const absolute = path.absolute ?? resolve(options.workspaceRoot, path.workspaceRelative);
     const within = prefix.workspaceRelative
       ? withinWorkspacePrefix(prefix.workspaceRelative, path.workspaceRelative)
-      : inside(prefix.absolute, absolute);
+      : insideLexical(prefix.absolute, absolute);
     if (!within) return;
     const directory = /\/\*{1,2}$/.test(toPosix(rule.pattern).replace(/\/+$/, ''));
     const probe = directory ? `${absolute}/.raytrace-policy-probe` : absolute;
@@ -187,7 +180,7 @@ export function planFilePolicyEnforcement({
       return prefix.workspaceRelative === '.' || file === prefix.workspaceRelative
         || file.startsWith(`${prefix.workspaceRelative}/`);
     }
-    return inside(prefix.absolute, resolve(workspaceRoot, file));
+    return insideLexical(prefix.absolute, resolve(workspaceRoot, file));
   });
   const exceptionCovers = (prefix, file) => (prefix.exceptions ?? []).some((entry) => entry.workspaceRelative
     && (entry.workspaceRelative === '.' || file === entry.workspaceRelative
@@ -255,7 +248,7 @@ export function planFilePolicyEnforcement({
     || file.startsWith(`${entry.workspaceRelative}/`));
   const excludedFiles = files.filter((file) => !allowedUnder(file) && !partialWorkspaceFiles.has(file) && deniedList.some((entry) => {
     if (entry.scope === 'workspace') return entry.path === '.' || file === entry.path || file.startsWith(`${entry.path}/`);
-    return inside(entry.path, resolve(workspaceRoot, file));
+    return insideLexical(entry.path, resolve(workspaceRoot, file));
   }));
 
   return {
@@ -300,7 +293,7 @@ export function coveredByDenyEntry(entry, candidate, { workspaceRoot } = {}) {
     }
     return entry.path === '.' || candidate === entry.path || candidate.startsWith(`${entry.path}/`);
   }
-  return inside(entry.path, candidate);
+  return insideLexical(entry.path, candidate);
 }
 
 /** Loads a project's policy and turns it into pack and guardrail data in one

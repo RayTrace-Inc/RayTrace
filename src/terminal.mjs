@@ -5,7 +5,7 @@
 // or WezTerm window or tab. Otherwise the system's own terminal. VS Code's
 // built-in terminal cannot be opened from outside VS Code, so there it is a
 // separate Terminal window.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 /** One argument, quoted for sh. */
 export const shellQuote = (arg) => (/^[A-Za-z0-9_./:=@%+-]+$/.test(arg) ? arg : `'${String(arg).replace(/'/g, `'\\''`)}'`);
@@ -83,4 +83,36 @@ export function openTerminal(args, { title = 'RayTrace', env = process.env } = {
     errors.push(`${how}: ${result.error}`);
   }
   return { opened: false, how: errors.length ? errors.join('; ') : 'no terminal found to open', command };
+}
+
+/** Validates an http(s) URL and builds a shell-free browser launcher spec
+ * (`rundll32 url.dll,FileProtocolHandler` on win32 so `&` and metacharacters
+ * in query strings are never interpreted by `cmd.exe`). Returns null if unsafe. */
+export function browserCommand(rawUrl, platform = process.platform) {
+  let parsed;
+  try { parsed = new URL(String(rawUrl ?? '')); } catch { return null; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const href = parsed.href;
+  if (platform === 'darwin') return ['open', [href]];
+  if (platform === 'win32') return ['rundll32', ['url.dll,FileProtocolHandler', href]];
+  return ['xdg-open', [href]];
+}
+
+/** Opens an http(s) URL in the user's browser without invoking `cmd.exe`. */
+export function openExternalUrl(url, { say = null, platform = process.platform, spawnImpl = spawn } = {}) {
+  const spec = browserCommand(url, platform);
+  if (!spec) {
+    say?.(`Open ${url} in your browser.`);
+    return false;
+  }
+  const [command, args] = spec;
+  try {
+    const child = spawnImpl(command, args, { stdio: 'ignore', detached: true });
+    child?.on?.('error', () => say?.(`Open ${url} in your browser.`));
+    child?.unref?.();
+    return true;
+  } catch {
+    say?.(`Open ${url} in your browser.`);
+    return false;
+  }
 }

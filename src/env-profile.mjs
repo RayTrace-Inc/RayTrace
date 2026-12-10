@@ -12,7 +12,9 @@ const PROFILE_ID = /^envp-[a-f0-9]{32}$/;
 /** Parses KEY=VALUE lines from a .env-style file (ignores blank lines and # comments). */
 export function parseEnvFile(text) {
   const vars = {};
+  let lineNumber = 0;
   for (const rawLine of String(text || '').split(/\r?\n/)) {
+    lineNumber += 1;
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const stripped = line.startsWith('export ') ? line.slice(7).trim() : line;
@@ -20,7 +22,20 @@ export function parseEnvFile(text) {
     if (eq <= 0) throw new Error(`Invalid env line (expected KEY=VALUE): ${line.slice(0, 60)}`);
     const key = stripped.slice(0, eq).trim();
     let value = stripped.slice(eq + 1);
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    // A value is quoted only when it *opens* with a quote, and then the same
+    // quote must close it. The old check also unquoted a value that merely
+    // ended with one, so `KEY="` — a single character, where startsWith and
+    // endsWith are both true — was swallowed into an empty string instead of
+    // a visible mistake. Only a value that opens with a quote can be malformed
+    // by a quote, so only that case is an error: a quote appearing later is
+    // ordinary text (`GREETING=say "hi"`, and generated tokens that end in one).
+    const quote = value.charAt(0);
+    if (quote === '"' || quote === "'") {
+      if (value.length < 2 || !value.endsWith(quote)) {
+        // Name the line, not the value: this message is printed, and the
+        // value is a secret.
+        throw new Error(`Invalid env line (unbalanced quote around the value of ${key}): line ${lineNumber} of the file does not close it`);
+      }
       value = value.slice(1, -1);
     }
     vars[key] = value;

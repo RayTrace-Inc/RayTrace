@@ -6,6 +6,8 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -668,6 +670,89 @@ class CommandLineTests(unittest.TestCase):
         matcher = settings['hooks']['PreToolUse'][0]['matcher'].split('|')
         for tool in ('Bash', 'Read', 'NotebookRead', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob', 'LS'):
             self.assertIn(tool, matcher)
+
+    def test_read_sandbox_token_rejects_symlinks_fifos_oversized_and_injection(self):
+        valid = 'tok_' + 'a1B2c3D4' * 6
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dot = root / '.raytace'
+            dot.mkdir()
+            token_file = dot / 'sandbox-token'
+
+            real_run = subprocess.run
+
+            def run_script(folder):
+                return real_run(
+                    [sys.executable, '-I', '-c', mechanics._READ_TOKEN_SCRIPT, str(folder), 'sandbox-token'],
+                    capture_output=True, check=False, timeout=2)
+
+            # 1. Valid regular file returns the token.
+            token_file.write_text(valid + '\n')
+            with mock.patch('subprocess.run', side_effect=lambda *a, **kw: run_script(dot)):
+                self.assertEqual(mechanics._read_sandbox_token(SID), valid)
+
+            # 2. Symlink to /dev/zero is rejected via O_NOFOLLOW (0 bytes, no OOM).
+            token_file.unlink()
+            os.symlink('/dev/zero', token_file)
+            with mock.patch('subprocess.run', side_effect=lambda *a, **kw: run_script(dot)):
+                self.assertEqual(mechanics._read_sandbox_token(SID), '')
+
+            # 3. Named pipe (FIFO) returns immediately via O_NONBLOCK + S_ISREG (no hang).
+            token_file.unlink()
+            os.mkfifo(token_file)
+            with mock.patch('subprocess.run', side_effect=lambda *a, **kw: run_script(dot)):
+                self.assertEqual(mechanics._read_sandbox_token(SID), '')
+
+            # 4. Oversized file is capped to 201 bytes and rejected.
+            token_file.unlink()
+            token_file.write_bytes(b'a' * 10_000)
+            raw = run_script(dot)
+            self.assertEqual(len(raw.stdout), 201)
+            with mock.patch('subprocess.run', return_value=raw):
+                self.assertEqual(mechanics._read_sandbox_token(SID), '')
+
+            # 5. Non-ASCII binary and URL path injection are rejected cleanly.
+            for bad in (b'\xff\xfe\x00' * 20, b'../../external/github#' + b'a' * 40):
+                token_file.write_bytes(bad)
+                with mock.patch('subprocess.run', side_effect=lambda *a, **kw: run_script(dot)):
+                    self.assertEqual(mechanics._read_sandbox_token(SID), '')
+
+            # 6. Symlinked parent directory (.raytace) is rejected via O_NOFOLLOW | O_DIRECTORY.
+            real_dir = root / 'real'
+            real_dir.mkdir()
+            (real_dir / 'sandbox-token').write_text(valid)
+            link_dir = root / 'link-raytace'
+            os.symlink(real_dir, link_dir)
+            with mock.patch('subprocess.run', side_effect=lambda *a, **kw: run_script(link_dir)):
+                self.assertEqual(mechanics._read_sandbox_token(SID), '')
+
+    def test_install_claude_hooks_validates_token_and_bounds_exec_timeout(self):
+        valid = 'tok_' + 'z9Y8x7W6' * 6
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append((cmd, kw))
+            if '/usr/bin/python3' in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout=(valid + '\n').encode(), stderr=b'')
+            return subprocess.CompletedProcess(cmd, 0, stdout=b'', stderr=b'')
+
+        written = {}
+        with mock.patch('subprocess.run', side_effect=fake_run), \
+                mock.patch.object(mechanics, 'bridge', return_value='http://127.0.0.1:8799'), \
+                mock.patch.object(mechanics, 'write_as_root', side_effect=lambda _c, path, content: written.__setitem__(path, content)):
+            mechanics.install_claude_hooks(SID, b'console.log(1)\n')
+
+        token_call = [c for c in calls if '/usr/bin/python3' in c[0]][0]
+        self.assertIn('-I', token_call[0])
+        self.assertEqual(token_call[1].get('timeout'), 5)
+        cfg = json.loads(written['/etc/opencode/opencode.json'].decode())
+        self.assertEqual(cfg['providers']['raytace']['settings']['baseURL'], f'http://127.0.0.1:8799/raytace/opencode/{valid}/v1')
+
+        # Timeout returns '' and opencode_config refuses path injection directly.
+        with mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired(['docker'], 5)):
+            self.assertEqual(mechanics._read_sandbox_token(SID), '')
+        injected = json.loads(mechanics.opencode_config('http://127.0.0.1:8799', '../../external/github#').decode())
+        self.assertEqual(injected['providers']['raytace']['settings']['baseURL'], 'http://127.0.0.1:8799/raytace/opencode/v1')
 
 
 class BridgeFrontTests(unittest.TestCase):

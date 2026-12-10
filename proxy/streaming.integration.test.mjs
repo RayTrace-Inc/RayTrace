@@ -11,6 +11,22 @@ import { openEvidenceStore } from './evidence-store.mjs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
+// The proxy records an exchange after the client stream ends, so reading
+// the store once races it. Poll until the row satisfies `ready`; override
+// the predicate (or timeout/interval) per test when `ready` differs.
+async function waitForExchange(directory, ready = (ex) => ex.response?.bytes != null, { timeoutMs = 3000, intervalMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  for (;;) {
+    const store = openEvidenceStore(join(directory, 'evidence.db'), { readOnly: true });
+    try { [last] = store.exchangeRows({ history: true }); } finally { store.close(); }
+    if (last && ready(last)) return last;
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  assert.fail(`exchange was not recorded within ${timeoutMs}ms (last: ${last ? `cancelled=${last.cancelled} bytes=${last.response?.bytes}` : 'none'})`);
+}
+
 test('forwards streamed model data before the upstream response finishes', { timeout: 15000 }, async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'raytrace-streaming-'));
   let finish;
@@ -47,13 +63,10 @@ test('forwards streamed model data before the upstream response finishes', { tim
     const remaining = await reader.read();
     assert.equal(new TextDecoder().decode(remaining.value), last);
     assert.equal((await reader.read()).done, true);
-    const store = openEvidenceStore(join(directory, 'evidence.db'), { readOnly: true });
-    try {
-      const [exchange] = store.exchangeRows({ history: true });
-      assert.equal(exchange.response.bytes, Buffer.byteLength(first + last));
-      assert.equal(exchange.response.sha256, createHash('sha256').update(first + last).digest('hex'));
-      assert.equal(exchange.response.payload, null);
-    } finally { store.close(); }
+    const exchange = await waitForExchange(directory);
+    assert.equal(exchange.response.bytes, Buffer.byteLength(first + last));
+    assert.equal(exchange.response.sha256, createHash('sha256').update(first + last).digest('hex'));
+    assert.equal(exchange.response.payload, null);
   } finally { clearTimeout(timer); finish(); }
 });
 
@@ -90,22 +103,18 @@ for (const route of ['responses', 'chat/completions']) {
     let timer;
     try { await Promise.race([upstreamClosed, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('upstream was not closed')), 3000); })]); }
     finally { clearTimeout(timer); }
+    // The prompt was still sent: it is kept as a cancelled turn with what had arrived.
+    const exchange = await waitForExchange(directory);
+    assert.equal(exchange.cancelled, true);
+    assert.equal(exchange.turn_status, 'cancelled');
+    assert.equal(exchange.promptTitle, 'Hello');
+    assert.equal(exchange.response.status, 200);
+    assert.equal(exchange.response.bytes, Buffer.byteLength(partial));
+    assert.equal(exchange.response.sha256, createHash('sha256').update(partial).digest('hex'));
+    assert.equal(exchange.response.payload, null);
     // A client cancel is not a proxy failure: nothing lands in proxy_errors.
-    await new Promise((resolve) => setTimeout(resolve, 200));
     const db = new DatabaseSync(join(directory, 'evidence.db'), { readOnly: true });
     try { assert.equal(db.prepare('SELECT COUNT(*) AS n FROM proxy_errors').get().n, 0); } finally { db.close(); }
-    // The prompt was still sent: it is kept as a cancelled turn with what had arrived.
-    const store = openEvidenceStore(join(directory, 'evidence.db'), { readOnly: true });
-    try {
-      const [exchange] = store.exchangeRows({ history: true });
-      assert.equal(exchange.cancelled, true);
-      assert.equal(exchange.turn_status, 'cancelled');
-      assert.equal(exchange.promptTitle, 'Hello');
-      assert.equal(exchange.response.status, 200);
-      assert.equal(exchange.response.bytes, Buffer.byteLength(partial));
-      assert.equal(exchange.response.sha256, createHash('sha256').update(partial).digest('hex'));
-      assert.equal(exchange.response.payload, null);
-    } finally { store.close(); }
   });
 }
 
@@ -132,13 +141,7 @@ test('a request cancelled before the upstream answers still records its prompt',
   await upstreamGotRequest;
   controller.abort();
   await pending;
-  let exchange;
-  for (let attempt = 0; attempt < 30 && !exchange; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const store = openEvidenceStore(join(directory, 'evidence.db'), { readOnly: true });
-    try { [exchange] = store.exchangeRows({ history: true }); } finally { store.close(); }
-  }
-  assert.ok(exchange, 'the cancelled request was not recorded');
+  const exchange = await waitForExchange(directory, (ex) => ex.cancelled === true);
   assert.equal(exchange.cancelled, true);
   assert.equal(exchange.turn_status, 'cancelled');
   assert.equal(exchange.promptTitle, 'Clean up the build folder');

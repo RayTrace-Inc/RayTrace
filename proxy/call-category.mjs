@@ -265,12 +265,13 @@ function partsOf(line) {
 }
 
 /** What a part's own output redirect does: `> file` writes, `>> file` appends.
+ * `&>` / `&>>` redirect both stdout and stderr to the file, so they write too.
  * Standard error, another descriptor and /dev/* are not files being written. */
 function redirectCategory(part) {
   const masked = maskQuotes(part);
-  for (const match of masked.matchAll(/(^|[^>&=\-\d])(>>|>\|?)(?![>&])\s*([^\s;&|<>]+)/g)) {
+  for (const match of masked.matchAll(/(^|[^>&=\-\d])(&?>>|&?>\|?)(?![>&])\s*([^\s;&|<>]+)/g)) {
     if (match[3].startsWith('/dev/')) continue;
-    return match[2] === '>>' ? 'edit' : 'write';
+    return match[2].includes('>>') ? 'edit' : 'write';
   }
   return null;
 }

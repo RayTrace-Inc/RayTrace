@@ -42,7 +42,16 @@ function parseValue(raw) {
 }
 
 function parseIpv4(ip) {
-  const parts = String(ip ?? '').trim().split('.');
+  let raw = String(ip ?? '').trim();
+  if (raw.startsWith('[') && raw.endsWith(']')) raw = raw.slice(1, -1);
+  // Unwrap IPv6-mapped IPv4 (::ffff:169.254.169.254 or ::ffff:a9fe:a9fe).
+  const mappedQuad = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(raw);
+  if (mappedQuad) raw = mappedQuad[1];
+  else {
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(raw);
+    if (mappedHex) return (((parseInt(mappedHex[1], 16) << 16) | parseInt(mappedHex[2], 16)) >>> 0);
+  }
+  const parts = raw.split('.');
   if (parts.length !== 4) return null;
   let num = 0;
   for (const part of parts) {
@@ -181,7 +190,7 @@ export function loadEgressPolicy(options = {}) {
 
 export function matchDomain(pattern, host) {
   const clean = String(host ?? '').trim().toLowerCase().replace(/\.+$/, '');
-  if (!pattern || !clean) return false;
+  if (!pattern || !clean || /[\s/@?#:[\]]/.test(clean) || clean.startsWith('.') || clean.includes('..')) return false;
   if (!pattern.startsWith('*.')) return clean === pattern;
   const suffix = pattern.slice(2);
   return clean.endsWith(`.${suffix}`) && clean.length > suffix.length + 1;
@@ -194,9 +203,12 @@ export function matchCidr(cidr, ip) {
 
 function splitDestination(dest) {
   const raw = String(dest ?? '').trim();
-  const hostPort = /^([^:\s]+):(\d{1,5})$/.exec(raw);
-  const target = hostPort ? hostPort[1] : raw;
-  const port = hostPort ? Number(hostPort[2]) : null;
+  const bracketed = /^\[([^\]]+)\]:(\d{1,5})$/.exec(raw);
+  const mappedPort = !bracketed ? /^(::ffff:(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{1,4}:[0-9a-f]{1,4})):(\d{1,5})$/i.exec(raw) : null;
+  const hostPort = !bracketed && !mappedPort ? /^([^:\s]+):(\d{1,5})$/.exec(raw) : null;
+  const match = bracketed || mappedPort || hostPort;
+  const target = match ? match[1] : raw;
+  const port = match ? Number(match[2]) : null;
   return parseIpv4(target) !== null ? { host: null, ip: target, port } : { host: target, ip: null, port };
 }
 
@@ -230,22 +242,43 @@ export function refusedByPolicy(activityFacts = []) {
  * A connection no lookup named is judged by its address, falling to `default`. */
 export function evaluateCallEgressViolations({ network = [], activityFacts = [], egressPolicy } = {}) {
   if (!egressPolicy) return [];
-  const subjects = new Map();
-  for (const dest of network ?? []) if (dest) subjects.set(String(dest), []);
+  // Preserve structured { host, ips, port } from network activity facts so CIDR
+  // deny rules still match when a DNS hostname is also present (e.g. DNS
+  // rebinding to 169.254.169.254), and exclude local `listen` sockets.
+  const targets = new Map();
+  const listenSubjects = new Set();
+  const addTarget = (subject, { host = null, ips = [], port = null }) => {
+    let entry = targets.get(subject);
+    if (!entry) { entry = { host, ips: new Set(), port }; targets.set(subject, entry); }
+    if (!entry.host && host) entry.host = host;
+    if (entry.port == null && port != null) entry.port = port;
+    for (const ip of ips) if (ip) entry.ips.add(String(ip));
+  };
   for (const fact of activityFacts ?? []) {
     if (fact?.kind !== 'network' || !fact?.subject) continue;
     const subject = String(fact.subject);
-    const entries = subjects.get(subject) ?? [];
-    entries.push(fact);
-    subjects.set(subject, entries);
+    if (fact.effect === 'listen') { listenSubjects.add(subject); continue; }
+    const parsed = splitDestination(subject);
+    const ips = [];
+    if (fact.ip) ips.push(fact.ip);
+    if (Array.isArray(fact.addresses)) ips.push(...fact.addresses);
+    if (!ips.length && parsed.ip) ips.push(parsed.ip);
+    addTarget(subject, { host: fact.host ?? parsed.host, ips, port: fact.port ?? parsed.port });
   }
+  for (const dest of network ?? []) {
+    if (!dest) continue;
+    const subject = String(dest);
+    if (targets.has(subject) || listenSubjects.has(subject)) continue;
+    const parsed = splitDestination(subject);
+    addTarget(subject, { host: parsed.host, ips: parsed.ip ? [parsed.ip] : [], port: parsed.port });
+  }
+
   const violations = [];
   const seen = new Set();
-  for (const [subject, facts] of subjects) {
-    const fallback = splitDestination(subject);
-    for (const fact of facts.length ? facts : [null]) {
-      const target = fact ? { host: fact.host ?? fallback.host, ip: fact.ip ?? fallback.ip, port: fact.port ?? fallback.port } : fallback;
-      const decision = evaluateEgress(egressPolicy, target);
+  for (const [subject, entry] of targets) {
+    const ipList = entry.ips.size ? [...entry.ips] : [null];
+    for (const ip of ipList) {
+      const decision = evaluateEgress(egressPolicy, { host: entry.host, ip, port: entry.port });
       if (!decision.would_block) continue;
       const key = JSON.stringify([subject, decision.rule]);
       if (seen.has(key)) continue;

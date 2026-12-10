@@ -95,6 +95,11 @@ test('keepOnlySandbox strips other sessions, null-session rows, shared caches, e
   store.recordProcessStart({ containerId: 'd'.repeat(64), projectId: other, raw: { event_id: 2, kind: 'exec_succeeded', pid: 20, ppid: 1, argv: ['cat', 'secret'], process_start_ns: '10', timestamp_ns: '20' }, startedMs: 1 });
   store.recordProcessStart({ containerId: 'e'.repeat(64), projectId: null, raw: { event_id: 3, kind: 'exec_succeeded', pid: 30, ppid: 1, argv: ['id'], process_start_ns: '10', timestamp_ns: '20' }, startedMs: 1 });
   store.recordProxyError({ trace_id: 't-ex_other', timestamp: new Date().toISOString(), provider: 'openrouter', route: '/v1/responses', error: 'secret upstream failure', cause: { code: 'ECONNREFUSED' } });
+  const keepTurn = store.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('ex_keep').turn_id;
+  const otherTurn = store.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('ex_other').turn_id;
+  store.recordHumanLabel(keepTurn, { correct: true, reason: 'kept label' });
+  store.recordHumanLabel(otherTurn, { correct: false, reason: 'secret other label' });
+  store.recordHumanLabel('t-orphan-deleted', { correct: false, reason: 'secret orphan label' });
   store.close();
 
   keepOnlySandbox(file, [kept]);
@@ -115,6 +120,7 @@ test('keepOnlySandbox strips other sessions, null-session rows, shared caches, e
   assert.equal(one('SELECT count(*) AS n FROM step_explanations').n, 0);
   assert.equal(one('SELECT count(*) AS n FROM command_descriptions').n, 0);
   assert.equal(one('SELECT count(*) AS n FROM proxy_errors').n, 0);
+  assert.deepEqual(all('SELECT trace_id, reason FROM human_labels'), [{ trace_id: keepTurn, reason: 'kept label' }]);
   assert.equal(all('SELECT DISTINCT session_external FROM search_events').length, 1);
   assert.equal(one('SELECT DISTINCT session_external FROM search_events').session_external, kept);
   assert.equal(one("SELECT count(*) AS n FROM search_fts WHERE search_fts MATCH 'secret'").n, 0);

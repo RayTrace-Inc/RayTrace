@@ -116,6 +116,19 @@ test('bad policy input names the problem instead of being ignored', () => {
   assert.throws(() => policy('rules:\n  - pattern: "x"\n    action: warn\n    operations: [sing]\n'), /Unknown operation/);
 });
 
+test('an invalid glob pattern is rejected at parse time, not at first evaluation', () => {
+  // `[2024-2025]` compiles to a character class with an out-of-order range.
+  // It used to parse cleanly (so `policy validate` said "valid") and then throw
+  // a raw RegExp error the first time any path was checked against it.
+  assert.throws(
+    () => policy('rules:\n  - pattern: "logs/[2024-2025]/**"\n    action: deny\n'),
+    /Rule #1 has an invalid glob pattern "logs\/\[2024-2025\]\/\*\*"/,
+  );
+  // A well-formed character class remains valid and matches as before.
+  const parsed = policy('rules:\n  - pattern: "logs/[0-9]/**"\n    action: deny\n');
+  assert.equal(evaluateFileAccess(parsed, 'logs/4/app.txt', { workspaceRoot: '/workspace' }).action, 'deny');
+});
+
 test('discovery prefers explicit, then env, then files.yaml, then files.yml', (t) => {
   const dir = tempDir(t);
   mkdirSync(join(dir, '.raytrace'), { recursive: true });
@@ -641,10 +654,10 @@ test('sandbox and fork trace paths are not resolved through host symlinks; host 
     mkdirSync(join(dir, 'real'));
     symlinkSync(join(dir, 'real'), join(dir, 'link'));
     const guestPath = join(dir, 'link', 'secret');
-    const parsed = policy(`rules:\n  - pattern: "${join(dir, 'link')}/**"\n    action: deny\n`);
+    const parsed = policy(`rules:\n  - pattern: '${join(dir, 'link')}/**'\n    action: deny\n`);
     const violations = async (sessionId) => (await readTraces(guestPathDb(guestPath, sessionId), {
       includeHistory: true, filePolicy: parsed, workspaceRoot: '/workspace', homeDir: '/home/node',
-    }))[0].callVerifications[0].file_violations.filter((v) => v.canonical_path.endsWith('/secret'));
+    }))[0].callVerifications[0].file_violations.filter((v) => v.canonical_path.replaceAll('\\', '/').endsWith('/secret'));
     for (const sessionId of [SESSION, `rtf-${'b'.repeat(32)}`]) {
       const [violation] = await violations(sessionId);
       assert.equal(violation.canonical_path, guestPath, sessionId);

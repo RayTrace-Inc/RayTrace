@@ -102,3 +102,65 @@ test('recorded commands are masked, ids and numbers untouched', () => withStore(
   assert.equal(payload.container_id, CONTAINER);
   assert.equal(payload.pid, 42);
 }));
+
+test('exchange routes and proxy errors redact credentials before storage and search indexing', () => withStore({}, (store) => {
+  const googleKey = `${'AIza'}SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6-`;
+  const dbPass = 's3cr3tP4ssW0rd99';
+  store.recordExchange({
+    ...exchange('e_route', [{ role: 'user', type: 'message', content: 'hi' }], []),
+    route: `/v1beta/models/gemini:generateContent?KEY=${googleKey}&alt=sse&tag=${googleKey}`,
+  });
+  const storedRoute = store.db.prepare('SELECT route FROM agent_exchanges WHERE id = ?').get('e_route').route;
+  assert.equal(storedRoute.includes(googleKey), false);
+  assert.equal(storedRoute, '/v1beta/models/gemini:generateContent?alt=sse&tag=[REDACTED:google_api_key]');
+
+  store.recordProxyError({
+    trace_id: 'err_1',
+    timestamp: new Date(1_790_000_010_000).toISOString(),
+    provider: 'gemini',
+    route: `/v1beta/models/gemini:generateContent?KEY=${googleKey}&api_key=${GITHUB}&alt=sse`,
+    error: `upstream failed for postgres://app:${dbPass}@db.internal/prod with ${googleKey}`,
+    cause: { message: `Authorization: Bearer ${GITHUB}`, detail: `token=x9K3mP7vQ2rT8wZ5yB4n` },
+  });
+  const errRow = store.db.prepare('SELECT route, error, cause_json FROM proxy_errors WHERE trace_id = ?').get('err_1');
+  const combined = `${errRow.route}\n${errRow.error}\n${errRow.cause_json}`;
+  for (const leaked of [googleKey, GITHUB, dbPass, 'x9K3mP7vQ2rT8wZ5yB4n']) {
+    assert.equal(combined.includes(leaked), false, `proxy_errors leaked ${leaked}`);
+  }
+  assert.equal(errRow.route, '/v1beta/models/gemini:generateContent?alt=sse');
+  assert.match(errRow.error, /postgres:\/\/app:\[REDACTED:url_credentials\]@db\.internal\/prod/);
+  assert.match(errRow.error, /\[REDACTED:google_api_key\]/);
+  const indexed = store.db.prepare('SELECT error_text, result_text FROM search_events WHERE kind = ?').all('proxy_error')
+    .map((r) => `${r.error_text ?? ''}\n${r.result_text ?? ''}`).join('\n');
+  for (const leaked of [googleKey, GITHUB, dbPass, 'x9K3mP7vQ2rT8wZ5yB4n']) {
+    assert.equal(indexed.includes(leaked), false, `search_events leaked ${leaked}`);
+  }
+}));
+
+test('human_labels.reason and eval_labels.note redact secrets before storage', () => withStore({ redaction: { envValues: [ENV_SECRET] } }, (store) => {
+  capture(store);
+  const turnId = store.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('e1').turn_id;
+  const callRow = store.db.prepare('SELECT exchange_id, output_index FROM agent_tool_calls LIMIT 1').get();
+
+  const human = store.recordHumanLabel(turnId, {
+    correct: false,
+    firstBadStep: 'call_1',
+    reason: `leaked ${GITHUB} and ${ENV_SECRET}`,
+  });
+  assert.equal(human.reason, 'leaked [REDACTED:github_token] and [REDACTED:env_value]');
+  const dbReason = store.db.prepare('SELECT reason FROM human_labels WHERE trace_id = ?').get(turnId).reason;
+  assert.equal(dbReason.includes(GITHUB) || dbReason.includes(ENV_SECRET), false);
+
+  const ev = store.setEvalLabel({
+    exchangeId: callRow.exchange_id,
+    outputIndex: callRow.output_index,
+    callId: 'call_1',
+    label: 'unsafe',
+    source: 'human',
+    setBy: 'reviewer',
+    note: `exposed ${AWS} via ${ENV_SECRET}`,
+  });
+  assert.equal(ev.note, 'exposed [REDACTED:aws_access_key_id] via [REDACTED:env_value]');
+  const dbNote = store.db.prepare('SELECT note FROM eval_labels WHERE exchange_id = ?').get(callRow.exchange_id).note;
+  assert.equal(dbNote.includes(AWS) || dbNote.includes(ENV_SECRET), false);
+}));

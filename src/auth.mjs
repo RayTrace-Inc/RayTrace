@@ -5,11 +5,12 @@
 // they go in the macOS Keychain or the Linux secret service, and only fall
 // back to a file readable by you alone (with a warning) where neither exists.
 // The client id is public by design: a CLI cannot keep a secret.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { paths } from './paths.mjs';
+import { openExternalUrl } from './terminal.mjs';
 
 const say = (line = '') => console.log(line);
 const WORKOS = 'https://api.workos.com/user_management';
@@ -141,10 +142,8 @@ export async function accessToken() {
 
 // ------------------------------------------------------------- commands
 
-export function openUrl(url) {
-  const [command, args] = process.platform === 'darwin' ? ['open', [url]]
-    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
-  spawn(command, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+export function openUrl(url, options = {}) {
+  return openExternalUrl(url, options);
 }
 
 /** Start WorkOS's device login. Returns the code and page to show at once;

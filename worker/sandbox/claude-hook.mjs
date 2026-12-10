@@ -38,7 +38,7 @@
  */
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 
 // The RayTrace CLI's sandbox bridge on the host, as projects.py set it on this
 // sandbox (Lima's address for the host when unset).
@@ -74,6 +74,9 @@ try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { process.exit(0); }
 
 const workspace = process.env.RAYTRACE_WORKSPACE || '/workspace';
 const STATE_DIR = '/tmp/raytace-claude';
+// Every path the policy checks is a sandbox path, so it resolves as POSIX
+// even when a test runs this hook on a Windows host.
+const resolve = posix.resolve;
 const MAX_QUEUED_BYTES = 128 * 1024;
 
 // The owner's lists (projects.py guardrails()): `restricted` is refused,

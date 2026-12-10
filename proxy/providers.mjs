@@ -50,10 +50,29 @@ export const isGeminiRequest = (req, pathname) => Boolean(req?.headers?.['x-goog
   || pathname.startsWith('/v1beta/')
   || /:(?:stream)?(?:generateContent|countTokens)$/i.test(pathname);
 
+const SENSITIVE_QUERY_PARAM = /^(?:.*(?:token|key|sig|signature|secret|auth|password|passwd|pwd)|x-amz-.*)$/i;
+
 export function sanitizeRoute(rawUrl) {
   if (typeof rawUrl !== 'string') return rawUrl ?? null;
-  try { const u = new URL(rawUrl, 'http://localhost'); u.searchParams.delete('key'); return `${u.pathname}${u.search}`; }
-  catch { return rawUrl.replace(/([?&])key=[^&#]*/gi, '$1').replace(/[?&]$/, '').replace(/\?&/, '?'); }
+  try {
+    const u = new URL(rawUrl, 'http://localhost');
+    for (const name of [...u.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_PARAM.test(name)) u.searchParams.delete(name);
+    }
+    return `${u.pathname}${u.search}`;
+  } catch {
+    const [head, rest] = rawUrl.split('?', 2);
+    if (rest === undefined) return rawUrl;
+    const hashIdx = rest.indexOf('#');
+    const query = hashIdx === -1 ? rest : rest.slice(0, hashIdx);
+    const kept = query.split('&').filter((pair) => {
+      if (!pair) return false;
+      const eq = pair.indexOf('=');
+      const name = eq === -1 ? pair : pair.slice(0, eq);
+      return !SENSITIVE_QUERY_PARAM.test(name);
+    });
+    return kept.length ? `${head}?${kept.join('&')}` : head;
+  }
 }
 
 export function routeRequest(config, req, body) {

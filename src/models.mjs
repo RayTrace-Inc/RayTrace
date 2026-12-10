@@ -16,7 +16,18 @@ export class ModelUsageError extends Error {
   constructor(message) { super(message); this.name = 'UsageError'; this.exitCode = 2; }
 }
 
-export const usd = (value, digits = 2) => (value == null ? '-' : `$${Number(value).toFixed(digits)}`);
+// A price the server did not send, sent as junk, or sent as a non-finite
+// number reads as "-" like any other missing value. `Number('n/a')` is NaN and
+// `toFixed` on it prints "$NaN", which a person reads in a price column, and
+// an empty string was reaching "$0.00" — a wrong price is worse than a dash.
+export const usd = (value, digits = 2) => {
+  if (value == null || value === '') return '-';
+  // Only a number or a string that parses as one is a price: `Number([])` is 0
+  // and `Number({})` is NaN, so a structured value must not become a number.
+  if (typeof value !== 'number' && typeof value !== 'string') return '-';
+  const amount = Number(value);
+  return Number.isFinite(amount) ? `$${amount.toFixed(digits)}` : '-';
+};
 
 /** --max-model-spend: undefined when not given, null for "none" (no cap), else a positive number of dollars. */
 export function parseMaxSpend(raw) {

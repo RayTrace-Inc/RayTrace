@@ -179,3 +179,33 @@ test('outcome extracts tool calls and text from completed Anthropic messages and
     /incomplete or unrecognized/,
   );
 });
+
+test('evidenceFor serializes object tool inputs, handles top-level tool_result, and tolerates null content parts', () => {
+  const { textOf } = { textOf: undefined };
+  void textOf;
+  const anthNested = {
+    input: [
+      { role: 'assistant', type: 'message', content: [null, { type: 'tool_use', id: 'tu_bash', name: 'Bash', input: { command: 'cat package.json' } }] },
+      { role: 'user', type: 'message', content: [{ type: 'tool_result', tool_use_id: 'tu_bash', content: '{"name":"raytrace"}' }] },
+    ],
+  };
+  const nestedItems = evidenceFor(anthNested, 'ex_nested');
+  const res = nestedItems.find((i) => i.kind === 'tool result');
+  assert.equal(res.call_id, 'tu_bash');
+  assert.equal(res.source_call.arguments, '{"command":"cat package.json"}');
+  assert.equal(res.action, 'ran: cat package.json');
+
+  const topLevel = {
+    input: [
+      { role: 'user', type: 'message', content: [null, { type: 'text', text: 'hello' }] },
+      { type: 'tool_use', call_id: 'tu_top', name: 'Bash', input: { command: 'pwd' } },
+      { type: 'tool_result', tool_use_id: 'tu_top', content: '/workspace' },
+    ],
+  };
+  const topItems = evidenceFor(topLevel, 'ex_top');
+  assert.equal(topItems[0].content, 'hello');
+  assert.equal(topItems[1].call_id, 'tu_top');
+  assert.equal(topItems[1].content, '/workspace');
+  assert.equal(topItems[1].source_call.arguments, '{"command":"pwd"}');
+  assert.equal(makeVariant(topLevel, topItems[1]).input[2].content, '');
+});

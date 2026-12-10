@@ -58,7 +58,7 @@ export const DEFAULT_RULES = [
   // that happen to start with `sk-` readable. The digit check runs via `test`
   // rather than a `(?=[A-Za-z_-]*\d)` lookahead so repeated `sk-` runs stay O(N).
   { type: 'openai_key', pattern: /\bsk-(?:proj-|svcacct-|admin-)?(?!ant-)[A-Za-z0-9_-]{20,}/g, test: (match) => /\d/.test(match) },
-  { type: 'google_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+  { type: 'google_api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g },
   { type: 'gitlab_token', pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
   { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
@@ -213,13 +213,12 @@ function redactAssignments(text, bump) {
 }
 
 /**
- * Masks a password written out in full beside its user name, in the two shapes
- * a recorded command uses: `curl -u user:password` (also `--user`,
- * `--proxy-user`, `--user=`) and `scheme://user:password@host`. The user name
- * and the rest of the command stay readable. `curl -u user` on its own asks
- * for the password, and a `$VAR` or an already-masked value is a reference, so
- * those are left alone. Scanned linearly, so a long `user:` run cannot
- * backtrack.
+ * Masks a password or token written out in URL userinfo (`scheme://user:pass@host`,
+ * `scheme://:pass@host`, high-entropy `scheme://token@host`) and in `curl`/`wget`
+ * `-u user:password` (`-u`, `--user`, `--proxy-user`, `--user=`). User names,
+ * `$VAR` references, placeholders, already-masked values, and low-entropy
+ * usernames like `git@` or `oauth2@` stay readable. Scanned linearly so long
+ * runs without `@` or `:` cannot backtrack.
  */
 function redactBasicAuth(text, bump) {
   const n = text.length;
@@ -227,6 +226,9 @@ function redactBasicAuth(text, bump) {
   const CODE_AT = 64;
   const CODE_COLON = 58;
   const CODE_SLASH = 47;
+  const CODE_BACKSLASH = 92;
+  const CODE_LT = 60;
+  const CODE_GT = 62;
   const CODE_DOLLAR = 36;
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
@@ -264,22 +266,34 @@ function redactBasicAuth(text, bump) {
   for (let i = 0; i < n; i += 1) {
     const c = text.charCodeAt(i);
 
-    // scheme://user:password@host. Found at the `://`, so the scheme itself is
-    // skipped rather than requiring a space before it.
+    // scheme://user:password@host, scheme://:password@host, or scheme://token@host.
+    // Anchored at `://` after a valid scheme so arbitrary text cannot trigger it.
     if (c === CODE_COLON && text.charCodeAt(i + 1) === CODE_SLASH && text.charCodeAt(i + 2) === CODE_SLASH) {
+      let schemeStart = i;
+      while (schemeStart > outCursor && /[A-Za-z0-9+.-]/.test(text[schemeStart - 1])) schemeStart -= 1;
+      const validScheme = schemeStart < i && /[A-Za-z]/.test(text[schemeStart]);
+      if (!validScheme) { i += 2; continue; }
       let at = i + 3;
       while (at < n) {
         const a = text.charCodeAt(at);
-        if (CODE_SPACE(a) || CODE_QUOTE(a) || a === CODE_AT) break;
+        if (CODE_SPACE(a) || CODE_QUOTE(a) || a === CODE_AT || a === CODE_SLASH
+          || a === CODE_BACKSLASH || a === CODE_LT || a === CODE_GT) break;
         at += 1;
       }
-      if (at >= n || text.charCodeAt(at) !== CODE_AT) continue;
+      if (at >= n || text.charCodeAt(at) !== CODE_AT || at + 1 >= n || !/[A-Za-z0-9._[\]-]/.test(text[at + 1])) {
+        i += 2;
+        continue;
+      }
       let colon = -1;
       for (let k = i + 3; k < at; k += 1) if (text.charCodeAt(k) === CODE_COLON) { colon = k; break; }
-      if (colon < 0 || colon === i + 3) continue;
-      const start = startOf(colon + 1, at);
-      const end = start < 0 ? -1 : endOf(start);
-      if (end > start) mask(start, end, 'url_credentials');
+      const secretStart = colon >= 0 ? colon + 1 : i + 3;
+      const secret = text.slice(secretStart, at);
+      const shouldMask = Boolean(secret) && !MARKER.test(secret) && (
+        colon >= 0
+          ? (!REFERENCE.test(secret) && !PLACEHOLDER.test(secret))
+          : looksLikeSecretValue(secret)
+      );
+      if (shouldMask) mask(secretStart, at, 'url_credentials');
       i = at;
       continue;
     }
@@ -481,7 +495,7 @@ const URL_CREDENTIALS = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i;
 const SECRET_QUERY_PARAM = /^(?:.*(?:token|key|sig|signature|secret|auth|password|passwd|pwd)|code|x-amz-.*)$/i;
 const SECRET_ENV_KEY = /(?:^|[_.-])(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|secret|token|passwd|password|pass|pwd|credentials?|auth[_-]?(?:key|token|secret)?|dsn|database[_-]?url|db[_-]?url|signing[_-]?key|webhook[_-]?(?:secret|url)|connection[_-]?(?:str|string|url|uri)|key)(?:[_.-]|$)/i;
 const ORDINARY_SETTING = /^(?:[A-Za-z]+(?:[_-][A-Za-z]+)*\/[A-Za-z0-9+_.-]+|[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z]{2,3}_[A-Z]{2}(?:\.[A-Za-z0-9-]+)?)$/;
-const PLACEHOLDER = /^(?:x+|\*+|\.+|-+|your[_-]|my[_-]|example|placeholder|changeme|redacted|dummy|test|null|none|undefined|true|false)/i;
+const PLACEHOLDER = /^(?:(?:x+|\*+|\.+|-+)$|your[_-]|my[_-]|example|placeholder|changeme|redacted|dummy|test|null|none|undefined|true|false)/i;
 
 function isOrdinaryUrl(value) {
   let parsed;

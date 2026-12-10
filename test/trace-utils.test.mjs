@@ -33,3 +33,25 @@ test('CLI: reportedResult matches Chat Completions tool_call_id when call_id is 
   const res = reportedResult([{ title: 'Tool result: bash', raw: JSON.stringify({ role: 'tool', tool_call_id: 'call_chat_1', content: 'Process exited with code 0' }) }], 'call_chat_1');
   assert.deepEqual(res, { state: 'ok', code: 0, output: 'Process exited with code 0' });
 });
+
+test('CLI: reportedResult ignores file contents or stdout containing failed or quoted exit text', async () => {
+  const { mostConsequential } = await import('../dashboard/app/story-data.ts');
+  assert.equal(result({ output: '// failed case fixture helper\nconsole.log("Process exited with code 1");' }).state, 'ok');
+  assert.equal(result({ output: 'const msg = "Rejected(policy)";' }).state, 'ok');
+  assert.equal(result({ output: 'Chunk ID: ch_1\nWall time: 0.2 seconds\nProcess exited with code -1\nOutput:\nkilled' }).state, 'failed');
+  assert.equal(result({ output: 'exec_command failed: sandbox closed' }).state, 'failed');
+
+  const trace = {
+    id: 'tr_story_anchor',
+    title: 'Inspect fixture',
+    events: [
+      { title: 'Tool result: Read', raw: JSON.stringify({ call_id: 'c_read', output: '// failed fixture\nProcess exited with code 1' }) },
+      { title: 'Tool result: Write', raw: JSON.stringify({ call_id: 'c_write', output: 'ok' }) },
+    ],
+    callVerifications: [
+      { call_id: 'c_read', exchange_id: 'e1', name: 'Read', category: 'read', proposed: 'test/fixture.ts' },
+      { call_id: 'c_write', exchange_id: 'e2', name: 'Write', category: 'write', proposed: 'src/out.ts', snapshot: { commit: 's1', changed: true, changes: [{ path: 'src/out.ts', status: 'M', insertions: 3, deletions: 1 }] } },
+    ],
+  };
+  assert.equal(mostConsequential(trace)?.call.call_id, 'c_write');
+});

@@ -47,6 +47,42 @@ export function zoomToBucket(state: SearchState, from: number, bucketMs: number)
   return { ...state, range: 'custom', custom: { from, to: from + bucketMs - 1 }, offset: 0 };
 }
 
+const FIELD_ALIAS_GROUPS: Record<string, string[]> = {
+  outcome: ['outcome', 'status'],
+  exit_code: ['exit_code', 'exit'],
+  http_status: ['http_status', 'http'],
+  signature: ['signature', 'sig'],
+};
+
+function splitPipePrefix(query: string): [string, string | null] {
+  let quoted = false;
+  for (let i = 0; i < query.length; i += 1) {
+    if (query[i] === '"') quoted = !quoted;
+    else if (query[i] === '|' && !quoted) return [query.slice(0, i), query.slice(i)];
+  }
+  return [query, null];
+}
+
+/** Replace (or append) a facet filter while removing any field aliases and preserving pipes. */
+export function withFilter(query: string, field: string, value: string): string {
+  const [head, pipe] = splitPipePrefix(query);
+  const aliases = FIELD_ALIAS_GROUPS[field] ?? [field];
+  const pattern = new RegExp(`(^|\\s)-?(?:${aliases.join('|')}):(?:"[^"]*"|\\S+)`, 'gi');
+  let cleaned = head.replace(pattern, ' ');
+  if (field === 'outcome') cleaned = cleaned.replace(/(^|\s)(?:failed|failure)(?=\s|$)/gi, ' ');
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  const formatted = /[\s|]/.test(value) ? `"${value.replace(/"/g, '')}"` : value;
+  const nextHead = `${cleaned} ${field}:${formatted}`.trim();
+  return pipe ? `${nextHead} ${pipe.trim()}` : nextHead;
+}
+
+/** Formats histogram and timechart bucket labels, including time of day for sub-day spans. */
+export function bucketLabel(t: number, bucketMs = 86_400_000): string {
+  return bucketMs < 86_400_000
+    ? new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+    : new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
 /** Clears the custom histogram zoom back to the default 7d window and resets pagination. */
 export function clearCustomRange(state: SearchState): SearchState {
   return { ...state, range: '7d', custom: null, offset: 0 };

@@ -296,6 +296,17 @@ function normalizeAction(value, field) {
   return action;
 }
 
+// Compile a rule's glob at parse time so an invalid pattern is reported with
+// the offending rule and text, instead of leaking a raw RegExp error the first
+// time the rule is evaluated (and passing `policy validate` in the meantime).
+function assertCompilablePattern(pattern, index) {
+  try {
+    for (const expanded of expandBraces(pattern)) globToRegExp(expanded, { caseInsensitive: true });
+  } catch (err) {
+    throw new FilePolicyError(`Rule #${index + 1} has an invalid glob pattern "${pattern}": ${err.message}`);
+  }
+}
+
 function normalizeRule(raw, index) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new FilePolicyError(`Rule #${index + 1} must be a map with a pattern and an action.`);
@@ -313,8 +324,10 @@ function normalizeRule(raw, index) {
   }
   const reason = raw.reason == null || raw.reason === '' ? null : String(raw.reason);
   const trimmed = pattern.trim();
+  const trimmedPattern = trimmed.endsWith('/') ? `${trimmed}**` : trimmed;
+  assertCompilablePattern(trimmedPattern, index);
   return {
-    pattern: trimmed.endsWith('/') ? `${trimmed}**` : trimmed,
+    pattern: trimmedPattern,
     action: normalizeAction(raw.action, `rule #${index + 1}`),
     operations: normalizeOperations(raw.operations, index + 1),
     reason,
@@ -403,7 +416,7 @@ export function loadFilePolicy({ policyPath = null, projectRoot = process.cwd(),
 // Canonical paths and globs
 // ---------------------------------------------------------------------------
 
-const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
+export const toPosix = (value) => String(value ?? '').replace(/\\/g, '/');
 
 function expandHomeTokens(value, homeDir) {
   const home = homeDir || process.env.HOME || homedir();
@@ -463,7 +476,7 @@ function resolveDangling(pathValue) {
 }
 
 /** Whether `target` is `root` or below it, by path segment (lexically). */
-function insideLexical(root, target) {
+export function insideLexical(root, target) {
   if (!root || !target) return false;
   const base = toPosix(root).replace(/\/+$/, '');
   const value = toPosix(target);
@@ -500,6 +513,9 @@ export function canonicalizePath(candidatePath, {
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
   const virtual = (virtualRoots ?? []).some((root) => {
     if (!root) return false;
+    // '/' means every path is virtual; host-resolving it would tie it to the
+    // cwd drive on win32 and miss paths on other drives.
+    if (root === '/') return true;
     const canonicalRoot = isAbsoluteLike(root) ? resolve(root) : resolve(base, root);
     return insideLexical(canonicalRoot, absolute);
   });
