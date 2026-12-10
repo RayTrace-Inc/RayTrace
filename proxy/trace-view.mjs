@@ -448,6 +448,17 @@ export async function readTraces(db, {
     // above, this isn't limited to calls whose result got resent as later
     // input — it covers every call this trace ever proposed, including one
     // in the very last response with no later request to resend it into.
+    // Automatic and human labels for the steps of this trace, keyed by the step
+    // they judge. Both sources are read so a reviewer can see what a rule said
+    // and what a person said about the same step (#232).
+    const stepLabels = new Map();
+    try {
+      for (const label of db.evalLabels?.(traceOrigins.map((origin) => ({ exchangeId: origin.exchange_id, outputIndex: origin.output_index }))) ?? []) {
+        const key = `${label.exchangeId}:${label.outputIndex}`;
+        if (!stepLabels.has(key)) stepLabels.set(key, []);
+        stepLabels.get(key).push({ family: label.family, label: label.label, source: label.source, setBy: label.setBy, note: label.note });
+      }
+    } catch { /* a label table that is not there yet must not hide the trace */ }
     trace.callVerifications = traceOrigins.map((origin) => {
       const real = realFor(origin);
       const resolved = factVerification(origin, real);
@@ -490,6 +501,10 @@ export async function readTraces(db, {
       return {
         call_id: origin.call_id,
         exchange_id: origin.exchange_id,
+        output_index: origin.output_index,
+        // What a rule decided about this step, and what a person decided, side
+        // by side. A reader prefers the human row when both are present (#232).
+        labels: stepLabels.get(`${origin.exchange_id}:${origin.output_index}`) ?? [],
         name: origin.name,
         kind: origin.kind,
         category: origin.category.category,

@@ -500,6 +500,11 @@ const server = createServer(async (req, res) => {
   const localApi = req.url?.startsWith('/raytace/');
   // A human label on one trace: read here, written below (POST/DELETE).
   const labelRoute = req.url?.match(/^\/raytace\/traces\/([A-Za-z0-9_-]{1,80})\/label$/);
+  // A person's label on one step of a trace: what #232's reviewer accepts,
+  // changes or rejects. `source: 'human'` is what makes it the override.
+  // The step is named in the query (?exchange=&output=&family=), so this must
+  // not anchor to the end of the URL the way the whole-run label route does.
+  const stepLabelRoute = req.url?.match(/^\/raytace\/traces\/([A-Za-z0-9_-]{1,80})\/step-label(?:\?|$)/);
 
   const corsHeaders = { ...(req.headers.origin && trustedOrigin(req.headers.origin) ? { 'access-control-allow-origin': req.headers.origin } : {}), vary: 'Origin', 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS', 'access-control-allow-headers': 'authorization,content-type,x-raytace-experiment,if-none-match', 'access-control-allow-private-network': 'true' };
   const json = (status, value) => { res.writeHead(status, { 'content-type': 'application/json', ...corsHeaders, 'cache-control': 'no-store' }); res.end(JSON.stringify(redact(omitToolChunkIds(value)))); };
@@ -810,12 +815,49 @@ const server = createServer(async (req, res) => {
   // body, and the read is a plain GET).
   const labelRead = Boolean(labelRoute) && req.method === 'GET';
   const labelWrite = Boolean(labelRoute) && (req.method === 'POST' || req.method === 'DELETE');
-  if (localApi && !labelRead && !labelWrite && (req.method !== 'POST' || !['/raytace/experiments', '/raytace/step-runs','/raytace/explanations', '/raytace/attribution', '/raytace/summaries', '/raytace/prompt-context/summary', '/raytace/forks', '/raytace/recap', '/raytace/star-prompt', '/raytace/signup-prompt'].includes(req.url))) return json(404, { error: 'Unknown local endpoint.' });
-  if (localApi && !labelRead && (req.headers['x-raytace-experiment'] !== '1'
+  const stepLabelWrite = Boolean(stepLabelRoute) && (req.method === 'POST' || req.method === 'DELETE');
+  if (localApi && !labelRead && !labelWrite && !stepLabelWrite && (req.method !== 'POST' || !['/raytace/experiments', '/raytace/step-runs','/raytace/explanations', '/raytace/attribution', '/raytace/summaries', '/raytace/prompt-context/summary', '/raytace/forks', '/raytace/recap', '/raytace/star-prompt', '/raytace/signup-prompt'].includes(req.url))) return json(404, { error: 'Unknown local endpoint.' });
+  if (localApi && !labelRead && !stepLabelWrite && (req.headers['x-raytace-experiment'] !== '1'
     || (req.method === 'POST' && !req.headers['content-type']?.includes('application/json')))) return json(403, { error: 'Use the experiment control in the dashboard.' });
   const parts = []; let bytes = 0;
   for await (const part of req) { bytes += part.length; if (bytes > (localApi ? 600_000 : 20_000_000)) return json(413, { error: 'Request too large.' }); parts.push(part); }
   const requestBody = Buffer.concat(parts);
+  // A person's label on one step: accept the automatic one, change it, or
+  // clear the person's row so the automatic one shows again (#232). "Accept"
+  // and "change" are one write, distinguished only by whether the value
+  // differs — the store already prefers a human row over an automatic one.
+  if (stepLabelWrite) {
+    const exchangeId = req.url ? new URL(req.url, 'http://127.0.0.1').searchParams.get('exchange') : null;
+    const outputIndex = Number(new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('output'));
+    const family = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams.get('family') ?? 'claim';
+    if (!exchangeId || !Number.isInteger(outputIndex) || outputIndex < 0) {
+      return json(400, { error: 'Name the step: ?exchange=<exchange id>&output=<index>&family=claim|safety' });
+    }
+    try {
+      if (req.method === 'DELETE') {
+        db.clearStepLabel({ exchangeId, outputIndex, family });
+        return json(200, { exchange_id: exchangeId, output_index: outputIndex, family, label: null });
+      }
+      const body = JSON.parse(requestBody?.toString('utf8') || '{}');
+      if (!['verified', 'contradicted', 'unverified', 'unsafe'].includes(body?.label)) {
+        return json(400, { error: 'label must be one of verified, contradicted, unverified, unsafe' });
+      }
+      // `setEvalLabel` derives the family from the label (`unsafe` is safety,
+      // the rest are claim), so an `unsafe` sent to the claim family would be
+      // filed under safety instead. Refuse that rather than store something
+      // other than what was asked for.
+      const wantedFamily = body.label === 'unsafe' ? 'safety' : 'claim';
+      if (family !== wantedFamily) {
+        return json(400, { error: `${body.label} belongs to the ${wantedFamily} family, not ${family}.` });
+      }
+      const label = db.setEvalLabel({
+        exchangeId, outputIndex, label: body.label, source: 'human',
+        setBy: body?.set_by || 'dashboard', note: body?.note ?? null,
+        callId: body?.call_id ?? null,
+      });
+      return json(200, { exchange_id: exchangeId, output_index: outputIndex, family, label });
+    } catch (error) { return json(400, { error: error.message }); }
+  }
   if (labelWrite) {
     try {
       if (req.method === 'DELETE') { db.clearHumanLabel(labelRoute[1]); return json(200, { trace_id: labelRoute[1], human_label: null }); }

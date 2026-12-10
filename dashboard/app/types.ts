@@ -19,9 +19,36 @@ export type CallCategory = 'read' | 'search' | 'write' | 'edit' | 'delete' | 'ru
  * result was ever resent as evidence in a later request (a call in the very
  * last response of a trace never is, since there's no later request to
  * resend it into) — see readTraces()'s callVerifications in raytace-proxy.mjs. */
+/** One judgement about a step: a rule's or a person's (#232). Both sources are
+ * present side by side, and a reader shows the person's when there is one. */
+export type StepLabel = {
+  family: 'claim' | 'safety';
+  label: 'verified' | 'contradicted' | 'unverified' | 'unsafe';
+  source: 'auto' | 'human';
+  setBy: string;
+  note: string | null;
+};
+
+export const LABEL_WORDS: Record<StepLabel['label'], string> = {
+  verified: 'it ran as reported',
+  contradicted: 'did not happen',
+  unverified: 'no rule could decide',
+  unsafe: 'unsafe',
+};
+
+/** What to show for a step and family: the person's label if there is one,
+ * otherwise the rule's, and 'none' when nothing judged the step. */
+export function shownLabel(labels: readonly StepLabel[] | undefined, family: StepLabel['family']): StepLabel | null {
+  const mine = (labels ?? []).filter((label) => label.family === family);
+  return mine.find((label) => label.source === 'human') ?? mine.find((label) => label.source === 'auto') ?? null;
+}
+
 export type CallVerification = {
   call_id: string;
   exchange_id: string;
+  /** A rule's judgement of this step and a person's, side by side (#232).
+   * `exchange_id` + `output_index` above name the step a label is about. */
+  labels?: StepLabel[];
   name: string;
   /** How the call runs: a native 'file' tool and an 'agent' tool start no
    * program, so only a 'command' can be seen by the sandbox. */

@@ -909,3 +909,21 @@ button.rt-cell:not(:disabled):hover,.rt-cell:focus-visible,.rt-cell-on{outline-c
 .rt-signup-error{margin:0;font-size:11.5px;color:light-dark(#a02832,#f2a6ae)}
 .rt-signup-note{margin:0;font-size:11px;line-height:1.4;color:var(--muted)}
 @media(max-width:520px){.rt-star-popup{right:12px;bottom:12px}}
+
+/* A step's label: what a rule decided and what a person decided (#232).
+   A person's label is drawn solid and carries a tick, so the two are never
+   confused; the actions only appear on hover to keep the table quiet. */
+.rt-step-label { display: inline-flex; align-items: center; gap: 4px; margin-top: 3px;
+  padding: 1px 6px; border-radius: 999px; font-size: 10.5px; letter-spacing: .01em;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent); }
+.rt-step-label.verified { color: #2f7d43; }
+.rt-step-label.contradicted, .rt-step-label.unsafe { color: #a4342b; }
+.rt-step-label.unverified { color: #8a6d1f; }
+.rt-step-label.auto { border-style: dashed; opacity: .8; }
+.rt-step-label.human { font-weight: 600; }
+.rt-step-label-actions { display: none; gap: 2px; margin-left: 2px; }
+.rt-step-label:hover .rt-step-label-actions { display: inline-flex; }
+.rt-step-label-actions button { font-size: 10px; padding: 0 4px; border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 30%, transparent); background: transparent;
+  color: inherit; cursor: pointer; }
+.rt-step-label-actions button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }

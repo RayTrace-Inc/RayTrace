@@ -7,7 +7,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ArrowRight, Brain, ChevronRight, GitFork, Info, Layers, Workflow } from 'lucide-react';
-import { type CallVerification, type EgressSummary, type EgressViolation, type FileViolation, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
+import { LABEL_WORDS, shownLabel, type CallVerification, type EgressSummary, type EgressViolation, type FileViolation, type StepLabel, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
 import { callArgs, groupSteps, groupSummary, type StepGroup } from './step-groups';
 import { CATEGORY_LABEL, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
 import { money, duration, count as tokenCount } from './request-metrics';
@@ -233,7 +233,29 @@ function ToolName({ call }: { call: CallVerification }) {
   return <>{category}<span className="rt-tool-name"> · {call.name}</span></>;
 }
 
-export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenContext, onOpenThought, onOpenPlayground }: {
+/** A step's label and the three things a reviewer can do with it (#232):
+ * accept the rule's label, change it, or clear a person's own so the rule's
+ * shows again. A step with no label shows nothing — silence, not a guess. */
+function StepLabelChip({ call, onLabel }: {
+  call: CallVerification;
+  onLabel?: (call: CallVerification, family: StepLabel['family'], label: StepLabel['label'] | null) => void;
+}) {
+  const claim = shownLabel(call.labels, 'claim');
+  const shown = claim ?? shownLabel(call.labels, 'safety');
+  if (!shown) return null;
+  const family = shown.family;
+  return <span className={`rt-step-label ${shown.label} ${shown.source}`}
+    title={`${shown.source === 'human' ? `Your label (${shown.setBy})` : 'A rule'} — ${LABEL_WORDS[shown.label]}${shown.note ? `: ${shown.note}` : ''}`}>
+    {shown.label}{shown.source === 'human' && ' ✓'}
+    {onLabel && <span className="rt-step-label-actions" onClick={(event) => event.stopPropagation()}>
+      <button type="button" title={`Accept ${shown.label}`} onClick={() => onLabel(call, family, shown.label)}>accept</button>
+      <button type="button" title={family === 'safety' ? 'Mark unsafe' : 'Mark unverified'} onClick={() => onLabel(call, family, family === 'safety' ? 'unsafe' : 'unverified')}>change</button>
+      <button type="button" title="Clear your label" onClick={() => onLabel(call, family, null)}>reject</button>
+    </span>}
+  </span>;
+}
+
+export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenContext, onOpenThought, onOpenPlayground, onLabel }: {
   trace: Trace;
   traces: Trace[];
   focusCall: string | null;
@@ -243,6 +265,8 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
   onOpenThought?: (callId: string) => void;
   /** Fork from a model call, optionally with one earlier call's output removed. */
   onOpenPlayground?: (exchangeId: string, removeCall?: string) => void;
+  /** Writes a person's label on one step, or clears it when the value is null (#232). */
+  onLabel?: (call: CallVerification, family: StepLabel['family'], label: StepLabel['label'] | null) => void;
 }) {
   const [graph, setGraph] = useState(false);
   const [focusState, setFocusState] = useState(() => createCallFocusState(focusCall));
@@ -361,7 +385,8 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                   <tr id={`call-${call.call_id}`} className={`rt-row${expanded ? ' open' : ''}${focusCall === call.call_id ? ' rt-focus' : ''}${group ? ' rt-in-group' : ''}`}
                     onClick={() => setOpen(expanded ? null : call.call_id)}>
                     <td className="rt-num"><ChevronRight size={12} className="rt-caret" />{number.get(call.call_id)}</td>
-                    <td className="rt-tool"><ToolName call={call} />{call.snapshot?.changed && <small className="rt-changed" title="Files this call changed">{call.snapshot.changes.length} file{call.snapshot.changes.length === 1 ? '' : 's'}</small>}</td>
+                    <td className="rt-tool"><ToolName call={call} />{call.snapshot?.changed && <small className="rt-changed" title="Files this call changed">{call.snapshot.changes.length} file{call.snapshot.changes.length === 1 ? '' : 's'}</small>}
+                      <StepLabelChip call={call} onLabel={onLabel} /></td>
                     <td className="rt-cmd">{call.description
                       ? <><span className="rt-plain">{call.description}</span><span className="rt-cmd-raw" title={call.proposed ?? undefined}><CommandText text={call.proposed || call.name} /></span></>
                       : <CommandText text={call.proposed || call.name} />}</td>

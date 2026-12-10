@@ -1210,6 +1210,17 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return this.evalLabels([{ exchangeId, outputIndex }]).find((row) => row.family === family && row.source === source) ?? null;
     },
 
+    /** Removes a person's label from one step and family, so the automatic one
+     * shows again. Scoped to `source = 'human'`: a person clearing their own
+     * judgement must never delete what a rule observed (#232). */
+    clearStepLabel({ exchangeId, outputIndex, family }) {
+      if (typeof exchangeId !== 'string' || !exchangeId) return 0;
+      if (!Number.isInteger(outputIndex) || outputIndex < 0) return 0;
+      if (!['claim', 'safety'].includes(family)) return 0;
+      return q(`DELETE FROM eval_labels WHERE exchange_id = ? AND output_index = ?
+        AND family = ? AND source = 'human'`).run(exchangeId, outputIndex, family).changes;
+    },
+
     /** Every stored label for these steps — both sources, so a reviewer can see
      * what the rule said and what the person said. */
     evalLabels(steps) {

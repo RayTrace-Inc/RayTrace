@@ -18,7 +18,7 @@
 // real link and Back works.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Boxes, Brain, FileDiff, GitFork, Layers, MessagesSquare, Milestone, ScanSearch, Search as SearchIcon, ShieldCheck, Wrench } from 'lucide-react';
-import { type Trace } from './types';
+import { type CallVerification, type StepLabel, type Trace } from './types';
 import { BrandLogo } from './brand-logo';
 import { ChainOfThoughtView } from './chain-of-thought-view';
 import { ContextView } from './context-view';
@@ -73,6 +73,26 @@ const stepKey = (step: { exchange_id?: string; output_index?: number }) => `${st
 export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = null }: { views?: View[]; offline?: string; footer?: ReactNode }) {
   const shows = (view: View) => views.includes(view);
   const [traces, setTraces] = useState<Trace[]>([]);
+
+  /**
+   * Writes a person's label on one step and re-reads the trace from the
+   * server, so what the table shows is the stored row rather than an
+   * optimistic guess (#232). Clearing sends DELETE and brings the rule's
+   * label back, because the store keeps the automatic row beside ours.
+   */
+  const writeStepLabel = async (call: CallVerification, family: StepLabel['family'], label: StepLabel['label'] | null) => {
+    const query = `exchange=${encodeURIComponent(call.exchange_id)}&output=${call.output_index ?? 0}&family=${family}`;
+    const url = `/raytace/traces/${encodeURIComponent(trace?.id ?? '')}/step-label?${query}`;
+    try {
+      const response = await api().fetch(url, label === null
+        ? { method: 'DELETE', headers: { 'x-raytace-experiment': '1' } }
+        : { method: 'POST', headers: { 'content-type': 'application/json', 'x-raytace-experiment': '1' },
+            body: JSON.stringify({ label, call_id: call.call_id }) });
+      if (!response.ok) return;
+      // The label lands on the trace and the 5s poll re-reads it, so there is
+      // no local mutation here to drift from what the store holds.
+    } catch { /* a label that could not be saved is not shown as saved */ }
+  };
   const [connected, setConnected] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [fetchedTrace, setFetchedTrace] = useState<FetchedTraceState | null>(null);
@@ -249,7 +269,8 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
       onOpenSandbox={shows('sandbox') ? (callId) => go({ view: 'sandbox', trace: trace.id, call: callId ?? null }) : undefined}
       onOpenContext={shows('context') ? (selected) => go({ view: 'context', trace: trace.id, step: stepKey(selected) }) : undefined}
       onOpenThought={shows('thought') ? (callId) => go({ view: 'thought', trace: trace.id, call: callId }) : undefined}
-      onOpenPlayground={shows('playground') ? (exchangeId, removeCall) => go({ view: 'playground', trace: trace.id, step: exchangeId, call: removeCall ?? null }) : undefined} /> : noPrompt())}
+      onOpenPlayground={shows('playground') ? (exchangeId, removeCall) => go({ view: 'playground', trace: trace.id, step: exchangeId, call: removeCall ?? null }) : undefined}
+      onLabel={(call, family, label) => { void writeStepLabel(call, family, label); }} /> : noPrompt())}
 
     {place.view === 'changes' && shows('changes') && (trace ? <ChangesView key={trace.id} trace={trace}
       onOpenCall={shows('calls') ? (callId) => go({ view: 'calls', trace: trace.id, call: callId }) : undefined} /> : noPrompt())}
