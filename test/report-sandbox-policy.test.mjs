@@ -103,3 +103,29 @@ test('each registered sandbox is judged by its own project; anything else by the
   assert.equal(firstPattern(await resolve(null)), '/opt/**');
   assert.equal(firstPattern(await resolve(`rtf-${'5'.repeat(32)}`)), '/opt/**');
 });
+
+test('raytrace report evaluates non-sandbox host traces against the project cwd policy instead of /workspace', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-host-report-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const project = join(home, 'hostproj');
+  mkdirSync(join(project, '.raytrace'), { recursive: true });
+  writeFileSync(join(project, '.raytrace', 'files.yaml'), 'version: 1\nrules:\n  - pattern: "secrets/**"\n    action: deny\n');
+  const store = openEvidenceStore(join(home, 'evidence.db'), { redaction: { enabled: false } });
+  try {
+    const at = 1_796_000_000_000;
+    store.recordExchange({
+      event_type: 'model.exchange', span_id: 'host1', trace_id: 'host1', session_id: 'host-session-1',
+      session_started_at: new Date(at).toISOString(), provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      timestamp: new Date(at + 1000).toISOString(), completed_at: new Date(at + 1200).toISOString(), metrics: {},
+      request: { headers: {}, bytes: 10, sha256: 'req-h1', payload: { model: 'm', input: [{ role: 'user', type: 'message', content: 'Read secret' }] } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: 'res-h1', payload: { output: [{ type: 'function_call', call_id: 'call_h', name: 'Read', arguments: JSON.stringify({ file_path: join(project, 'secrets/prod.env') }) }] } },
+    });
+  } finally { store.close(); }
+
+  const id = JSON.parse(run(home, project, ['traces', '--json']).stdout).traces[0].id;
+  const res = run(home, project, ['report', id]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /1 denied/);
+  assert.match(res.stdout, /deny .*secrets\/prod\.env.*matched <code>secrets\/&#42;&#42;<\/code>/);
+  assert.doesNotMatch(res.stdout, /outside_workspace/);
+});

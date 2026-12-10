@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { exportCommand } from '../src/export.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { formatTraceMarkdown } from '../src/export.mjs';
 import { escapeHtml, formatTraceHtml, traceTotals } from '../src/export-html.mjs';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'raytrace-export-html-test-'));
@@ -232,4 +233,25 @@ test('HTML export renders Anthropic tool_result content, Chat role:tool content,
   assert.match(html, /Call ID <code>call_h2<\/code>/);
   assert.match(html, /All 12 tests passed\./);
   assert.match(html, /README text/);
+});
+
+test('HTML and Markdown exports omit Call ID badges on non-tool Reasoning phase and Model answer events', () => {
+  const trace = {
+    id: 'trace-non-tool-ids',
+    provider: 'openai',
+    model: 'gpt-5',
+    events: [
+      { kind: 'model', title: 'Reasoning phase', detail: 'thinking', raw: JSON.stringify({ id: 'rs_123', type: 'reasoning', summary: [] }) },
+      { kind: 'test', title: 'Tool call: Bash', raw: JSON.stringify({ id: 'fc_123', call_id: 'call_bash_1', type: 'function_call', name: 'Bash', arguments: '{"command":"ls"}' }) },
+      { kind: 'model', title: 'Model answer', detail: 'done', raw: JSON.stringify({ id: 'msg_123', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }) },
+    ],
+  };
+  const html = formatTraceHtml(trace);
+  const md = formatTraceMarkdown(trace);
+  assert.match(html, /Call ID <code>call_bash_1<\/code>/);
+  assert.doesNotMatch(html, /Call ID <code>rs_123<\/code>/);
+  assert.doesNotMatch(html, /Call ID <code>msg_123<\/code>/);
+  assert.match(md, /\*\*Call ID:\*\* `call_bash_1`/);
+  assert.doesNotMatch(md, /\*\*Call ID:\*\* `rs_123`/);
+  assert.doesNotMatch(md, /\*\*Call ID:\*\* `msg_123`/);
 });

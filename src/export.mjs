@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { formatTraceHtml } from './export-html.mjs';
+import { formatTraceHtml, timelineEventDetails } from './export-html.mjs';
 import { netFileChanges } from './report.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
@@ -183,13 +183,10 @@ export function formatTraceMarkdown(trace) {
           return `${label}: ${escapeHtml(sign.excerpt).replace(/[\\`*_\[\]]/g, '\\$&')}`;
         }).join('; ')}`);
       }
-      const callId = rawObj?.call_id ?? rawObj?.tool_use_id ?? rawObj?.tool_call_id ?? rawObj?.id;
+      const { callId, resultBody, argBody } = timelineEventDetails(ev, rawObj);
       if (callId) {
         lines.push(`- **Call ID:** ${inlineCode(callId)}`);
       }
-      const isResult = ev.title?.startsWith('Tool result') || rawObj?.type === 'tool_result' || rawObj?.role === 'tool' || rawObj?.output !== undefined;
-      const resultBody = isResult ? (rawObj?.output ?? rawObj?.content) : undefined;
-      const argBody = rawObj?.arguments ?? rawObj?.input ?? rawObj?.function?.arguments;
       if (resultBody !== undefined) {
         lines.push('');
         lines.push('**Output:**');

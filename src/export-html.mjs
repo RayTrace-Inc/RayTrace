@@ -87,21 +87,43 @@ function badge(text, status = text) {
   return `<span class="badge ${statusClass(status)}">${escapeHtml(text || 'unknown')}</span>`;
 }
 
+const TOOL_EVENT_TYPES = new Set([
+  'tool_use',
+  'tool_result',
+  'function_call',
+  'function_call_output',
+  'custom_tool_call',
+  'custom_tool_call_output',
+]);
+
+/** Extracts Call ID and body payload for timeline events, avoiding non-tool `raw.id` leakage (`rs_*`, `msg_*`). */
+export function timelineEventDetails(ev, raw) {
+  if (!raw || typeof raw !== 'object') return { callId: null, isResult: false, resultBody: undefined, argBody: undefined };
+  const isResult = Boolean(
+    ev?.title?.startsWith('Tool result')
+    || raw.type === 'tool_result'
+    || raw.type === 'function_call_output'
+    || raw.type === 'custom_tool_call_output'
+    || raw.role === 'tool'
+    || raw.output !== undefined,
+  );
+  const isTool = Boolean(isResult || ev?.title?.startsWith('Tool call') || TOOL_EVENT_TYPES.has(raw.type));
+  const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? (isTool ? raw.id : null) ?? null;
+  const resultBody = isResult ? (raw.output ?? raw.content) : undefined;
+  const argBody = raw.arguments ?? raw.input ?? raw.function?.arguments;
+  return { callId, isResult, resultBody, argBody };
+}
+
 function timelineSection(trace) {
   const events = trace.events ?? [];
   if (!events.length) return '<p class="muted">No events were recorded.</p>';
   const items = events.map((ev) => {
     const raw = parseRaw(ev.raw);
     let body = '';
-    if (raw && typeof raw === 'object') {
-      const isResult = ev.title?.startsWith('Tool result') || raw.type === 'tool_result' || raw.role === 'tool' || raw.output !== undefined;
-      const resultBody = isResult ? (raw.output ?? raw.content) : undefined;
-      const argBody = raw.arguments ?? raw.input ?? raw.function?.arguments;
-      const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
-      if (resultBody !== undefined) body = `<h4>Result</h4>${block(resultBody)}`;
-      else if (argBody !== undefined) body = `<h4>Arguments</h4>${block(argBody)}`;
-      if (callId) body = `<p class="muted">Call ID <code>${escapeHtml(callId)}</code></p>${body}`;
-    }
+    const { callId, resultBody, argBody } = timelineEventDetails(ev, raw);
+    if (resultBody !== undefined) body = `<h4>Result</h4>${block(resultBody)}`;
+    else if (argBody !== undefined) body = `<h4>Arguments</h4>${block(argBody)}`;
+    if (callId) body = `<p class="muted">Call ID <code>${escapeHtml(callId)}</code></p>${body}`;
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
     const injection = Array.isArray(ev.injection) && ev.injection.length
       ? `<div class="warn"><strong>Possible prompt injection.</strong> This result ${ev.injection.map((sign) => `${escapeHtml(sign.label)}${sign.count > 1 ? ` (${escapeHtml(String(sign.count))}×)` : ''}: <code>${escapeHtml(sign.excerpt)}</code>`).join('; ')}</div>` : '';
