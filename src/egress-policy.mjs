@@ -120,7 +120,24 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
   let inRules = false;
   let current = null;
   let currentLine = 0;
-  const flush = () => { if (current) { doc.rules.push(validateRule(current, currentLine)); current = null; } };
+  let listKey = null;
+  let listIndent = -1;
+  const flush = () => {
+    if (current) { doc.rules.push(validateRule(current, currentLine)); current = null; }
+    listKey = null;
+    listIndent = -1;
+  };
+  const assignRuleField = (k, v, indent) => {
+    if (v === '' && (k === 'ports' || k === 'port')) {
+      current[k] = [];
+      listKey = k;
+      listIndent = indent;
+    } else {
+      listKey = null;
+      listIndent = -1;
+      current[k] = parseValue(v);
+    }
+  };
 
   for (const [idx, rawLine] of String(text ?? '').split(/\r?\n/).entries()) {
     const lineNo = idx + 1;
@@ -146,18 +163,23 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
     } else if (!inRules) {
       throw new Error(`egress policy line ${lineNo}: unexpected indentation outside "rules"`);
     } else if (trimmed.startsWith('-')) {
+      const afterDash = trimmed.slice(1).trim();
+      if (current && listKey && (indent > listIndent || (indent === listIndent && !afterDash.includes(':')))) {
+        if (!afterDash) throw new Error(`egress policy line ${lineNo}: expected list item value`);
+        current[listKey].push(parseScalar(afterDash));
+        continue;
+      }
       flush();
       current = {};
       currentLine = lineNo;
-      const afterDash = trimmed.slice(1).trim();
       if (afterDash) {
         const [k, v] = parseKv(afterDash);
-        current[k] = parseValue(v);
+        assignRuleField(k, v, indent);
       }
     } else {
       if (!current) throw new Error(`egress policy line ${lineNo}: expected "-" for rule item`);
       const [k, v] = parseKv(trimmed);
-      current[k] = parseValue(v);
+      assignRuleField(k, v, indent);
     }
   }
   flush();

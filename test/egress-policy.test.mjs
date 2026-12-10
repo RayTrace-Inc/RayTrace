@@ -197,3 +197,34 @@ test('evaluateCallEgressViolations enforces CIDR denies with DNS hostnames, IPv6
     assert.equal(evaluateEgress(policy, { host: trick, port: 80 }).would_block, true, trick);
   }
 });
+
+test('parseEgressPolicy supports multi-line YAML ports lists across indented and flat sequences', () => {
+  const policy = parseEgressPolicy([
+    'mode: audit',
+    'default: deny',
+    'rules:',
+    '  - action: allow',
+    '    domain: "*.github.com"',
+    '    ports: # web ports',
+    '      - 80',
+    '      - 443',
+    '    reason: github web',
+    '  - action: allow',
+    '    domain: registry.npmjs.org',
+    '    ports:',
+    '    - 443',
+    '  - action: deny',
+    '    cidr: 10.0.0.0/8',
+  ].join('\n'));
+
+  assert.equal(policy.rules.length, 3);
+  assert.deepEqual(policy.rules[0].ports, [80, 443]);
+  assert.equal(policy.rules[0].reason, 'github web');
+  assert.deepEqual(policy.rules[1].ports, [443]);
+  assert.equal(policy.rules[2].cidr.raw, '10.0.0.0/8');
+  assert.equal(evaluateEgress(policy, { host: 'api.github.com', port: 443 }).action, 'allow');
+  assert.equal(evaluateEgress(policy, { host: 'api.github.com', port: 22 }).action, 'deny');
+  assert.equal(evaluateEgress(policy, { host: 'registry.npmjs.org', port: 443 }).action, 'allow');
+
+  assert.throws(() => parseEgressPolicy('rules:\n  - action: allow\n    domain: a.com\n    ports:\n'), /port list cannot be empty/);
+});
