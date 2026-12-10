@@ -4,14 +4,13 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setupFiles } from '../src/local-sandbox.mjs';
+import { PYTHON_BIN, pythonSkip } from './helpers.mjs';
 
 // The sandbox core (worker/sandbox/) runs on a Linux host under Python; its tests are Python too.
 const root = fileURLToPath(new URL('..', import.meta.url));
 const core = fileURLToPath(new URL('../worker/sandbox/', import.meta.url));
-const python = spawnSync('python3', ['--version']);
-
-test('the sandbox core\'s Python tests pass', { skip: process.platform === 'win32' ? 'sandbox core runs on Linux; covered by the sandbox-core CI job' : (python.error ? 'python3 not installed' : false) }, () => {
-  const run = spawnSync('python3', ['-B', '-m', 'unittest', 'discover', '-s', core, '-p', 'test_*.py'], { cwd: core, encoding: 'utf8' });
+test('the sandbox core\'s Python tests pass', { skip: process.platform === 'win32' ? 'sandbox core runs on Linux; covered by the sandbox-core CI job' : pythonSkip() }, () => {
+  const run = spawnSync(PYTHON_BIN, ['-B', '-m', 'unittest', 'discover', '-s', core, '-p', 'test_*.py'], { cwd: core, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
 });
 

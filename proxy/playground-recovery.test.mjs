@@ -4,9 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startPlayground } from './playground.mjs';
-
-// The fake limactl below is a POSIX shebang script Windows cannot spawn; Lima is unavailable on native Windows.
-const skipFakeLimactl = process.platform === 'win32' ? 'fake limactl is a POSIX script; Lima is not available on native Windows' : false;
+import { skipFakeLimactl } from '../test/helpers.mjs';
 
 const id = (letter) => `rtf-${letter.repeat(32)}`;
 const job = (letter, status, extra = {}) => ({ id: id(letter), kind: 'fork', status,

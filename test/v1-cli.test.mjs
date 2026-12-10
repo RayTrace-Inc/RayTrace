@@ -220,7 +220,7 @@ test('v1.0.0 CLI: sandbox create --from, master group, env-profile update, and o
   assert.deepEqual(repos, [{ repo: 'acme/docs', mode: 'read' }]);
 });
 
-test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, and lineage in list/status', async (t) => {
+test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, and lineage in list/status', { timeout: 30000 }, async (t) => {
   const calls = [];
   const server = createServer((req, res) => {
     let raw = '';
@@ -271,6 +271,7 @@ test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, an
     stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-key', RAYTRACE_API_URL: url, RAYTRACE_NO_UPDATE_CHECK: '1' },
   });
+  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', (d) => { stdout += d; });

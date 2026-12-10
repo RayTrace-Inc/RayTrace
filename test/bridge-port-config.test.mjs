@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { skipFakeLimactl } from './helpers.mjs';
 
 const REPO = process.cwd();
 
@@ -27,9 +28,10 @@ async function withIsolatedHome(t, configText) {
   await mkdir(dashboardDir, { recursive: true });
   await writeFile(join(dataDir, 'config.env'), configText, { mode: 0o600 });
   await writeFile(join(dashboardDir, 'index.html'), '<!doctype html>\n');
-  t.after(async () => rm(dir, { recursive: true, force: true }));
+  // No remove hook here: tests register stop-then-remove as one hook (hooks
+  // run in registration order; removing first is EBUSY on win32 while proxy runs).
   const cli = (args, extraEnv = {}) => spawnSync(process.execPath, [join(REPO, 'bin/raytrace.mjs'), ...args], {
-    env: { ...process.env, HOME: dir, RAYTACE_DATA_DIR: dataDir, RAYTACE_DASHBOARD_DIR: dashboardDir, RAYTACE_GVISOR_FORWARDER: '0', ...extraEnv },
+    env: { ...process.env, HOME: dir, USERPROFILE: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, RAYTACE_DASHBOARD_DIR: dashboardDir, RAYTACE_GVISOR_FORWARDER: '0', ...extraEnv },
     encoding: 'utf8',
     timeout: 10000,
   });
@@ -39,8 +41,8 @@ async function withIsolatedHome(t, configText) {
 test('doctor probes RAYTRACE_BRIDGE_PORT from config.env when proxy is running', async (t) => {
   const proxyPort = await freePort();
   const bridgePort = await freePort();
-  const { cli } = await withIsolatedHome(t, `RAYTACE_PORT=${proxyPort}\nRAYTRACE_BRIDGE_PORT=${bridgePort}\nRAYTACE_PROVIDER=native\n`);
-  t.after(() => { cli(['stop']); });
+  const { dir, cli } = await withIsolatedHome(t, `RAYTACE_PORT=${proxyPort}\nRAYTRACE_BRIDGE_PORT=${bridgePort}\nRAYTACE_PROVIDER=native\n`);
+  t.after(async () => { cli(['stop']); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
   const started = cli(['start']);
   assert.equal(started.status, 0, started.stderr);
@@ -52,11 +54,11 @@ test('doctor probes RAYTRACE_BRIDGE_PORT from config.env when proxy is running',
   assert.match(bridge.detail, new RegExp(`:${bridgePort}\\b`));
 });
 
-test('sandbox start ensureBridge honors RAYTRACE_BRIDGE_PORT from process.env', async (t) => {
+test('sandbox start ensureBridge honors RAYTRACE_BRIDGE_PORT from process.env', { skip: skipFakeLimactl }, async (t) => {
   const proxyPort = await freePort();
   const bridgePort = await freePort();
   const { dir, dataDir, cli } = await withIsolatedHome(t, `RAYTACE_PORT=${proxyPort}\nRAYTACE_PROVIDER=native\n`);
-  t.after(() => { cli(['stop']); });
+  t.after(async () => { cli(['stop']); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
   const PARENT_ID = `rtp-${'b'.repeat(32)}`;
   await writeFile(join(dataDir, 'sandboxes.json'), JSON.stringify({
@@ -93,8 +95,8 @@ console.log('{}');
 
 test('malformed RAYTRACE_BRIDGE_PORT is reported clearly in doctor and fails fast on start', async (t) => {
   const proxyPort = await freePort();
-  const { cli } = await withIsolatedHome(t, `RAYTACE_PORT=${proxyPort}\nRAYTRACE_BRIDGE_PORT=notaport\nRAYTACE_PROVIDER=native\n`);
-  t.after(() => { cli(['stop']); });
+  const { dir, cli } = await withIsolatedHome(t, `RAYTACE_PORT=${proxyPort}\nRAYTRACE_BRIDGE_PORT=notaport\nRAYTACE_PROVIDER=native\n`);
+  t.after(async () => { cli(['stop']); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
   const doc = cli(['doctor', '--json']);
   const parsed = JSON.parse(doc.stdout);

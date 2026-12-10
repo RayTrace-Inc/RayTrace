@@ -4,8 +4,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { connectScript, githubRepo, workBranch } from '../src/client.mjs';
 import { RayTrace, RayTraceError, Sandbox } from '../src/index.mjs';
+import { PYTHON_BIN, pythonSkip } from '../../../test/helpers.mjs';
 
 const SID = 'rtp-' + '0123456789abcdef'.repeat(2);
 
@@ -60,7 +62,7 @@ function fakeGithub(t) {
   const bare = join(root, 'app.git');
   git(root, 'clone', '-q', '--bare', work, bare);
   git(bare, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
-  writeFileSync(env.GIT_CONFIG_GLOBAL, `[url "file://${bare}"]\n\tinsteadOf = https://github.com/acme/app.git\n[protocol "file"]\n\tallow = always\n`);
+  writeFileSync(env.GIT_CONFIG_GLOBAL, `[url "${pathToFileURL(bare).href}"]\n\tinsteadOf = https://github.com/acme/app.git\n[protocol "file"]\n\tallow = always\n`);
   // The sandbox's uploaded files: the project without .git and without .env.example (a secret-looking name).
   const sandbox = join(root, 'workspace');
   mkdirSync(sandbox);
@@ -204,17 +206,15 @@ test('a failed connect says the sandbox exists and hands it over', async () => {
   assert.ok(!refused.calls.some((call) => call.path.endsWith('/commands')));
 });
 
-const hasPython = spawnSync('python3', ['--version']).status === 0;
-
-test('the Python SDK runs the same setup script, byte for byte', { skip: !hasPython && 'python3 not installed' }, () => {
+test('the Python SDK runs the same setup script, byte for byte', { skip: pythonSkip() }, () => {
   const cases = [{ repo: 'acme/app' }, { repo: 'https://github.com/acme/app.git', ref: 'release/1.2' },
     { repo: 'git@github.com:acme/app', commit: 'a'.repeat(40), ref: 'v2' }, { repo: 'acme/app', dir: "/tmp/it's here" }];
-  const python = spawnSync('python3', ['-I', '-c', `
+  const python = spawnSync(PYTHON_BIN, ['-I', '-c', `
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from raytrace_sdk.client import connect_script
 print(json.dumps([connect_script(c['repo'], c['sandboxId'], ref=c.get('ref'), commit=c.get('commit'), directory=c.get('dir', '/workspace'))
-                  for c in json.loads(sys.argv[2])]))`, new URL('../../python', import.meta.url).pathname,
+                  for c in json.loads(sys.argv[2])]))`, fileURLToPath(new URL('../../python', import.meta.url)),
   JSON.stringify(cases.map((c) => ({ ...c, sandboxId: SID })))], { encoding: 'utf8' });
   assert.equal(python.status, 0, python.stderr);
   assert.deepEqual(JSON.parse(python.stdout), cases.map((c) => connectScript({ ...c, sandboxId: SID })));

@@ -4,7 +4,9 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { localSandboxes } from '../proxy/local-sandboxes.mjs';
+import { skipFakeLimactl } from './helpers.mjs';
 
 const REPO = process.cwd();
 const PARENT_ID = `rtp-${'a'.repeat(32)}`;
@@ -132,7 +134,7 @@ console.log('{}');
   const createWithoutPreflight = (flags, cwd = projDir) => spawnSync(process.execPath, [
     '--input-type=module',
     '-e',
-    `import { create } from ${JSON.stringify(join(REPO, 'src/sandbox.mjs'))}; await create(${JSON.stringify(flags)}, { preflight: async () => {} });`,
+    `import { create } from ${JSON.stringify(pathToFileURL(join(REPO, 'src/sandbox.mjs')).href)}; await create(${JSON.stringify(flags)}, { preflight: async () => {} });`,
   ], {
     cwd,
     env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}:${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
@@ -143,7 +145,7 @@ console.log('{}');
   return { dataDir, projDir, boxes: localSandboxes({ dataDir }), vmState, saveVmState, reg, cli, createWithoutPreflight };
 }
 
-test('localSandboxes.branch rolls back container and registry when post-branch setup fails', async (t) => {
+test('localSandboxes.branch rolls back container and registry when post-branch setup fails', { skip: skipFakeLimactl }, async (t) => {
   const { boxes, vmState, saveVmState, reg } = await setupHarness(t, { failAction: 'set-token' });
 
   await assert.rejects(
@@ -165,7 +167,7 @@ test('localSandboxes.branch rolls back container and registry when post-branch s
   assert.equal((await vmState()).containers.length, 2);
 });
 
-test('localSandboxes.branch retains registry entry if rollback delete fails', async (t) => {
+test('localSandboxes.branch retains registry entry if rollback delete fails', { skip: skipFakeLimactl }, async (t) => {
   const { boxes, vmState, saveVmState, reg } = await setupHarness(t, { failAction: 'enable-claude' });
   await saveVmState({ ...(await vmState()), failDelete: true });
 
@@ -179,7 +181,7 @@ test('localSandboxes.branch retains registry entry if rollback delete fails', as
   assert.equal(childIds.length, 1, 'entry kept in registry when VM delete fails so destroy can still clean it');
 });
 
-test('CLI local sandbox create rolls back container and registry on setup failure and allows name reuse', async (t) => {
+test('CLI local sandbox create rolls back container and registry on setup failure and allows name reuse', { skip: skipFakeLimactl }, async (t) => {
   const { vmState, saveVmState, reg, cli, createWithoutPreflight } = await setupHarness(t, { failAction: 'set-token' });
 
   const failed = createWithoutPreflight({ local: true, name: 'retry-box' });
@@ -200,7 +202,7 @@ test('CLI local sandbox create rolls back container and registry on setup failur
   assert.equal((await vmState()).containers.length, 2);
 });
 
-test('CLI local sandbox branch rolls back container and registry when post-branch setup fails', async (t) => {
+test('CLI local sandbox branch rolls back container and registry when post-branch setup fails', { skip: skipFakeLimactl }, async (t) => {
   const { vmState, reg, createWithoutPreflight } = await setupHarness(t, { failAction: 'enable-claude' });
 
   const failed = createWithoutPreflight({ local: true, from: 'parent-box', name: 'retry-branch' });
@@ -214,7 +216,7 @@ test('CLI local sandbox branch rolls back container and registry when post-branc
   assert.ok(deleteCall && deleteCall.includes('--forget-evidence'));
 });
 
-test('CLI local sandbox create --connect removes the new sandbox when the clone fails, so the same command can be rerun', async (t) => {
+test('CLI local sandbox create --connect removes the new sandbox when the clone fails, so the same command can be rerun', { skip: skipFakeLimactl }, async (t) => {
   const { vmState, saveVmState, reg, cli, createWithoutPreflight } = await setupHarness(t, { failAction: null });
   await saveVmState({ ...(await vmState()), execResult: { exit_code: 128, timed_out: false, output: "fatal: repository 'https://github.com/owner/missing.git/' not found\n" } });
   const flags = { local: true, name: 'connect-box', connect: true, repo: 'owner/missing' };
@@ -237,7 +239,7 @@ test('CLI local sandbox create --connect removes the new sandbox when the clone 
   assert.equal((await vmState()).containers.length, 2);
 });
 
-test('CLI local sandbox create --connect names the sandbox to destroy when the rollback itself fails', async (t) => {
+test('CLI local sandbox create --connect names the sandbox to destroy when the rollback itself fails', { skip: skipFakeLimactl }, async (t) => {
   const { vmState, saveVmState, reg, createWithoutPreflight } = await setupHarness(t, { failAction: null });
   await saveVmState({ ...(await vmState()), failDelete: true, execResult: { exit_code: 128, timed_out: false, output: 'fatal: could not read Username' } });
 

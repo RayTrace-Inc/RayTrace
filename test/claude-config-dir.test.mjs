@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cli = join(root, 'bin', 'raytrace.mjs');
@@ -19,14 +19,13 @@ const freePort = () => new Promise((resolve) => {
 // the variable (another terminal, after a reboot, an editor's MCP server).
 test('a proxy started without CLAUDE_CONFIG_DIR accepts transcripts from the folder setup hooked', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-claude-dir-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, 'raytrace');
   const claudeDir = join(dir, 'claude-work');
   mkdirSync(join(claudeDir, 'projects', '-demo'), { recursive: true });
   mkdirSync(home);
   const port = await freePort();
   writeFileSync(join(home, 'config.env'), `RAYTACE_PORT=${port}\n`);
-  const base = { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const base = { ...process.env, HOME: dir, USERPROFILE: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
   delete base.CLAUDE_CONFIG_DIR;
 
   const setup = spawnSync(process.execPath, [cli, 'setup', '--yes', '--no-start'], { env: { ...base, CLAUDE_CONFIG_DIR: claudeDir }, encoding: 'utf8' });
@@ -34,12 +33,18 @@ test('a proxy started without CLAUDE_CONFIG_DIR accepts transcripts from the fol
   assert.match(readFileSync(join(claudeDir, 'settings.json'), 'utf8'), /raytrace hook claude-code/);
 
   // The proxy as `raytrace start` runs it, from an environment without the variable.
-  const env = JSON.parse(spawnSync(process.execPath, ['--input-type=module', '-e',
+  const envRun = spawnSync(process.execPath, ['--input-type=module', '-e',
     "const { proxyEnv } = await import(process.argv[1]); process.stdout.write(JSON.stringify(proxyEnv()));",
-    join(root, 'src', 'config.mjs')], { env: base, encoding: 'utf8' }).stdout);
+    pathToFileURL(join(root, 'src', 'config.mjs')).href], { env: base, encoding: 'utf8' });
+  assert.equal(envRun.status, 0, envRun.stderr);
+  const env = JSON.parse(envRun.stdout);
   const proxy = spawn(process.execPath, [join(root, 'proxy', 'raytace-proxy.mjs')], {
     cwd: home, env: { ...env, RAYTRACE_BRIDGE_PORT: String(await freePort()), RAYTACE_GVISOR_FORWARDER: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  t.after(() => proxy.kill('SIGKILL'));
+  t.after(async () => {
+    proxy.kill('SIGKILL');
+    await Promise.race([new Promise((resolve) => proxy.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5000))]);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
   await new Promise((resolve, reject) => {
     proxy.stdout.on('data', (chunk) => { if (String(chunk).includes('listening')) resolve(); });
     proxy.once('exit', (code) => reject(new Error(`proxy exited ${code}`)));
@@ -65,7 +70,7 @@ test('status and uninstall without CLAUDE_CONFIG_DIR find the hook in the folder
   mkdirSync(home);
   writeFileSync(join(home, 'config.env'), 'RAYTACE_PORT=1\n');
   // A home of its own: uninstall also cleans ~/.claude, never the real one.
-  const base = { ...process.env, HOME: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const base = { ...process.env, HOME: dir, USERPROFILE: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
   delete base.CLAUDE_CONFIG_DIR;
   const run = (args, env = base) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
 
@@ -90,7 +95,7 @@ test('setup again without CLAUDE_CONFIG_DIR keeps the hook and the saved folder'
   mkdirSync(join(dir, '.claude'));
   mkdirSync(home);
   writeFileSync(join(home, 'config.env'), 'RAYTACE_PORT=1\n');
-  const base = { ...process.env, HOME: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const base = { ...process.env, HOME: dir, USERPROFILE: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
   delete base.CLAUDE_CONFIG_DIR;
   const run = (args, env = base) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
 
@@ -111,7 +116,7 @@ test('uninstall removes the hook from the saved folder and from ~/.claude', (t) 
   mkdirSync(join(dir, '.claude'));
   mkdirSync(home);
   writeFileSync(join(home, 'config.env'), 'RAYTACE_PORT=1\n');
-  const base = { ...process.env, HOME: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const base = { ...process.env, HOME: dir, USERPROFILE: dir, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' };
   delete base.CLAUDE_CONFIG_DIR;
   const run = (args, env = base) => spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
 

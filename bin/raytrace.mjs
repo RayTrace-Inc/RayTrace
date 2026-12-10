@@ -188,7 +188,9 @@ if (command === 'mcp') {
   if (rest.length) { console.error('Usage: raytrace mcp'); process.exit(2); }
   const { serve } = await import('../src/mcp.mjs');
   await serve();
-  process.exit(0);
+  // Win32: fall through and drain (dispatch below skips 'mcp') — exiting
+  // here with handles still closing aborts in libuv (UV_HANDLE_CLOSING).
+  if (process.platform !== 'win32') process.exit(0);
 }
 
 // A newer published version: one line on stderr, from what the registry last said (src/update-check.mjs).
@@ -761,13 +763,13 @@ const commandUsage = {
   doctor: 'Usage: raytrace doctor [--json]',
   uninstall: 'Usage: raytrace uninstall [--purge] [--yes]',
 };
-// On win32 the sandbox branch above drains instead of process.exit()
+// On win32 the sandbox and mcp branches above drain instead of exit()
 // (success and failure alike): exiting with fetch handles still closing
 // aborts in libuv (UV_HANDLE_CLOSING). On other platforms it exits
 // explicitly as before and never reaches here, so reaching here with
-// command === 'sandbox' means the win32 sandbox branch already ran —
+// command === 'sandbox' or 'mcp' means a win32 branch above already ran —
 // skip the fallthrough dispatch for it.
-if (command !== 'sandbox') {
+if (command !== 'sandbox' && command !== 'mcp') {
   let flags;
   try {
     ({ values: flags } = parseArgs({ args: rest, strict: true, options: commandOptions[command] ?? {} }));

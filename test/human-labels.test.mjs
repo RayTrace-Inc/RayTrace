@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { exportDatasetCommand } from '../src/dataset-export.mjs';
 
@@ -34,10 +34,10 @@ function seed(dbPath, { callId = 'c_one' } = {}) {
 
 test('a label is one row per trace, replaces on relabel, and only accepts a call of that trace as the first bad step', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-label-store-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let store;
+  t.after(() => { try { store?.close(); } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } });
   const dbPath = join(dir, 'evidence.db'), turnId = seed(dbPath);
-  const store = openEvidenceStore(dbPath);
-  t.after(() => store.close());
+  store = openEvidenceStore(dbPath);
 
   assert.equal(store.humanLabelForTrace(turnId), null);
   const first = store.recordHumanLabel(turnId, { correct: false, firstBadStep: 'c_one', reason: 'ran the wrong suite' });
@@ -91,20 +91,27 @@ test('the exported dataset carries the human labels instead of nulls, and still 
 // runs it (RAYTACE_DATA_DIR, then its own port from config.env).
 test('GET/POST/DELETE /raytace/traces/:id/label round-trip through the running proxy', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-label-api-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let proxy;
+  t.after(async () => {
+    try {
+      proxy?.kill('SIGKILL');
+      if (proxy) await Promise.race([new Promise((resolve) => proxy.once('exit', resolve)), new Promise((resolve) => setTimeout(resolve, 5000))]);
+    } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  });
   const turnId = seed(join(dir, 'evidence.db'));
   writeFileSync(join(dir, 'events.jsonl'), '');
   const port = await freePort();
   // The environment `raytrace start` gives the proxy (config.env included).
-  const env = JSON.parse(spawnSync(process.execPath, ['--input-type=module', '-e',
+  const envRun = spawnSync(process.execPath, ['--input-type=module', '-e',
     "const { proxyEnv } = await import(process.argv[1]); process.stdout.write(JSON.stringify(proxyEnv()));",
-    join(root, 'src', 'config.mjs')], { env: { ...process.env, RAYTRACE_HOME: dir }, encoding: 'utf8' }).stdout);
-  const proxy = spawn(process.execPath, [join(root, 'proxy', 'raytace-proxy.mjs')], {
+    pathToFileURL(join(root, 'src', 'config.mjs')).href], { env: { ...process.env, RAYTRACE_HOME: dir }, encoding: 'utf8' });
+  assert.equal(envRun.status, 0, envRun.stderr);
+  const env = JSON.parse(envRun.stdout);
+  proxy = spawn(process.execPath, [join(root, 'proxy', 'raytace-proxy.mjs')], {
     cwd: dir,
     env: { ...env, RAYTRACE_PORT: String(port), RAYTRACE_DATA_DIR: dir, RAYTRACE_STORE: join(dir, 'events.jsonl') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  t.after(() => proxy.kill('SIGKILL'));
 
   const ready = await new Promise((resolve, reject) => {
     let log = '';
