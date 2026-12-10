@@ -163,6 +163,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
   // Forks of a batch waiting their turn, with what they are run from. Only
   // in memory: a restart interrupts them (recover), like a running one.
   const queue = [];
+  let creatingFork = false;
   const save = (job) => { job.updated_at = new Date().toISOString(); db.saveExperiment(job); };
 
   /** Which sandboxed session a recorded step belongs to, cut at that step. */
@@ -230,51 +231,57 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     if (message.length > 4000) throw new Error('The message must be under 4000 characters.');
     const command = typeof config.check === 'string' ? config.check.trim() : '';
     if (command.length > 2000) throw new Error('The check command must be under 2000 characters.');
-    if (controllers.size || queue.length) throw new Error('A fork is already running. Wait for it or delete it first.');
+    if (creatingFork || controllers.size || queue.length) throw new Error('A fork is already running. Wait for it or delete it first.');
     if ([...forks.values()].some((job) => job.recovery_stop_pending && !job.deleted_at)) {
       throw new Error('A previous fork could not be stopped after a restart. Retry recovery or delete that fork before starting another.');
     }
-    const repeat = Math.min(maxRepeat, Math.max(1, Math.trunc(Number(config.repeat)) || 1));
-    const found = await locate(config.exchange_id, results);
-    if (!found) throw new Error('That step is not from a sandboxed Claude Code session, so it cannot be forked.');
-    if (found.missing.length) throw new Error(`No result to edit for call(s) before this step: ${found.missing.join(', ')}`);
-    const snapshots = await db.snapshotsForAgentSession({ sessionId: found.sandbox, agentSessionId: found.session });
-    const start = snapshotBefore(snapshots, found);
-    if (!start) throw new Error('No snapshot of the project before this step: the run was recorded before snapshots existed.');
-    const minutes = Math.min(maxMinutes, Math.max(1, Number(config.minutes) || DEFAULT_MINUTES));
-    const model = typeof config.model === 'string' && config.model ? config.model : found.model;
-    const unchanged = !Object.keys(results).length && !Object.keys(files).length && !exclude.length && !message && model === found.model;
-    const created_at = new Date().toISOString();
-    const batch = ({ transcript, prompt, edits, model: batchModel, unchanged: isUnchanged, baseline = null }) => {
-      const group = `rtg-${randomBytes(16).toString('hex')}`;
-      return Array.from({ length: repeat }, (_, index) => ({ id: `rtf-${randomBytes(16).toString('hex')}`, kind: 'fork',
-        status: 'queued', created_at, group, attempt: index + 1, attempts: repeat, unchanged: isUnchanged, baseline, exchange_id: config.exchange_id,
-        parent: found.sandbox, session: found.session, model: batchModel, prompt: prompt || RESUME_PROMPT, message: prompt || null, minutes,
-        start_snapshot: start.commit, original_final: snapshots.at(-1)?.commit ?? start.commit, edits, keep: false,
-        progress: { tool_calls: 0 }, events: [], result: null, comparison: null, error: null,
-        check: command ? { command, status: 'pending', exit_code: null, output: '', duration_ms: null } : null, _input: { transcript } }));
-    };
-    let base = [];
-    let baseline = null;
-    if (config.baseline === true && !unchanged) {
-      baseline = reusableBaseline({ exchangeId: config.exchange_id, model: found.model, command, runs: repeat });
-      if (!baseline) {
-        // The unchanged transcript: no tool result edited.
-        const plain = await locate(config.exchange_id, {});
-        base = batch({ transcript: plain.text, prompt: '', edits: { results: [], files: [], excluded: [] }, model: found.model, unchanged: true });
-        baseline = base[0].group;
+    // Hold the concurrency slot across async locate/snapshot lookups so overlapping create() calls cannot pass together.
+    creatingFork = true;
+    try {
+      const repeat = Math.min(maxRepeat, Math.max(1, Math.trunc(Number(config.repeat)) || 1));
+      const found = await locate(config.exchange_id, results);
+      if (!found) throw new Error('That step is not from a sandboxed Claude Code session, so it cannot be forked.');
+      if (found.missing.length) throw new Error(`No result to edit for call(s) before this step: ${found.missing.join(', ')}`);
+      const snapshots = await db.snapshotsForAgentSession({ sessionId: found.sandbox, agentSessionId: found.session });
+      const start = snapshotBefore(snapshots, found);
+      if (!start) throw new Error('No snapshot of the project before this step: the run was recorded before snapshots existed.');
+      const minutes = Math.min(maxMinutes, Math.max(1, Number(config.minutes) || DEFAULT_MINUTES));
+      const model = typeof config.model === 'string' && config.model ? config.model : found.model;
+      const unchanged = !Object.keys(results).length && !Object.keys(files).length && !exclude.length && !message && model === found.model;
+      const created_at = new Date().toISOString();
+      const batch = ({ transcript, prompt, edits, model: batchModel, unchanged: isUnchanged, baseline = null }) => {
+        const group = `rtg-${randomBytes(16).toString('hex')}`;
+        return Array.from({ length: repeat }, (_, index) => ({ id: `rtf-${randomBytes(16).toString('hex')}`, kind: 'fork',
+          status: 'queued', created_at, group, attempt: index + 1, attempts: repeat, unchanged: isUnchanged, baseline, exchange_id: config.exchange_id,
+          parent: found.sandbox, session: found.session, model: batchModel, prompt: prompt || RESUME_PROMPT, message: prompt || null, minutes,
+          start_snapshot: start.commit, original_final: snapshots.at(-1)?.commit ?? start.commit, edits, keep: false,
+          progress: { tool_calls: 0 }, events: [], result: null, comparison: null, error: null,
+          check: command ? { command, status: 'pending', exit_code: null, output: '', duration_ms: null } : null, _input: { transcript } }));
+      };
+      let base = [];
+      let baseline = null;
+      if (config.baseline === true && !unchanged) {
+        baseline = reusableBaseline({ exchangeId: config.exchange_id, model: found.model, command, runs: repeat });
+        if (!baseline) {
+          // The unchanged transcript: no tool result edited.
+          const plain = await locate(config.exchange_id, {});
+          base = batch({ transcript: plain.text, prompt: '', edits: { results: [], files: [], excluded: [] }, model: found.model, unchanged: true });
+          baseline = base[0].group;
+        }
       }
+      const jobs = batch({ transcript: found.text, prompt: message, edits: { results: Object.keys(results), files: Object.keys(files), excluded: exclude },
+        model, unchanged, baseline });
+      // Change and baseline alternate, so neither gets all the early (or late) runs.
+      for (const [index, job] of jobs.entries()) for (const item of [job, base[index]].filter(Boolean)) {
+        const { _input, ...record } = item;
+        forks.set(record.id, record); save(record);
+        queue.push({ job: record, input: { ..._input, files: record.unchanged ? {} : files, exclude: record.unchanged ? [] : exclude } });
+      }
+      next();
+      return forks.get(jobs[0].id);
+    } finally {
+      creatingFork = false;
     }
-    const jobs = batch({ transcript: found.text, prompt: message, edits: { results: Object.keys(results), files: Object.keys(files), excluded: exclude },
-      model, unchanged, baseline });
-    // Change and baseline alternate, so neither gets all the early (or late) runs.
-    for (const [index, job] of jobs.entries()) for (const item of [job, base[index]].filter(Boolean)) {
-      const { _input, ...record } = item;
-      forks.set(record.id, record); save(record);
-      queue.push({ job: record, input: { ..._input, files: record.unchanged ? {} : files, exclude: record.unchanged ? [] : exclude } });
-    }
-    next();
-    return forks.get(jobs[0].id);
   }
 
   /** An unchanged batch from this step, with this model and check, that

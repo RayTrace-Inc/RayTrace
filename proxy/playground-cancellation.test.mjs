@@ -29,7 +29,7 @@ async function waitFor(predicate, label, timeoutMs = 4000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function setupHarness(t, { hold = {}, checkCommand = 'npm test', exclusive = null } = {}) {
+async function setupHarness(t, { hold = {}, checkCommand = 'npm test', exclusive = null, snapshotsForAgentSession = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-pg-cancel-'));
   const sandboxDir = join(dir, 'transcripts', SANDBOX_ID);
   await mkdir(sandboxDir, { recursive: true });
@@ -150,9 +150,9 @@ if (config.hold[holdAction]) {
         experiments.set(job.id, structuredClone(job));
         saves.push(structuredClone(job));
       },
-      snapshotsForAgentSession: async () => [
-        { commit: COMMIT_A, parent: null, taken_on: 'prompt', taken_at_ms: Date.parse(t0), changed: true },
-      ],
+      snapshotsForAgentSession: async (query) => (snapshotsForAgentSession
+        ? snapshotsForAgentSession(query, COMMIT_A, t0)
+        : [{ commit: COMMIT_A, parent: null, taken_on: 'prompt', taken_at_ms: Date.parse(t0), changed: true }]),
     },
     transcriptsDir: join(dir, 'transcripts'),
     hookSource: () => '// hook',
@@ -354,4 +354,45 @@ test('cancelling a fork blocked on exclusive lock and concurrent remove() calls 
   assert.equal(d1.check?.status, 'skipped');
   const starts = h.events().filter((e) => e.kind === 'start').map((e) => e.action);
   assert.deepEqual(starts, ['stop', 'delete']);
+});
+
+test('overlapping create() calls reject the concurrent fork while the first is still resolving snapshots', { skip: skipFakeLimactl }, async (t) => {
+  let releaseSnapshots;
+  const snapshotsGate = new Promise((resolve) => { releaseSnapshots = resolve; });
+  const h = await setupHarness(t, {
+    snapshotsForAgentSession: async (_query, commitA, t0) => {
+      await snapshotsGate;
+      return [{ commit: commitA, parent: null, taken_on: 'prompt', taken_at_ms: Date.parse(t0), changed: true }];
+    },
+  });
+
+  const first = h.createFork({ message: 'first run' });
+  const second = h.createFork({ message: 'concurrent run' });
+  releaseSnapshots();
+
+  const [firstResult, secondResult] = await Promise.allSettled([first, second]);
+  assert.equal(firstResult.status, 'fulfilled');
+  assert.equal(secondResult.status, 'rejected');
+  assert.match(secondResult.reason.message, /A fork is already running/);
+  assert.equal(h.playground.list().length, 1);
+
+  await waitFor(() => ['completed', 'failed'].includes(h.playground.get(firstResult.value.id)?.status), 'first fork finished', 6000);
+});
+
+test('failed create() releases the in-flight lock so a subsequent create() can start', { skip: skipFakeLimactl }, async (t) => {
+  let failOnce = true;
+  const h = await setupHarness(t, {
+    snapshotsForAgentSession: async (_query, commitA, t0) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('snapshot store temporarily unavailable');
+      }
+      return [{ commit: commitA, parent: null, taken_on: 'prompt', taken_at_ms: Date.parse(t0), changed: true }];
+    },
+  });
+
+  await assert.rejects(h.createFork({ message: 'fails' }), /snapshot store temporarily unavailable/);
+  const job = await h.createFork({ message: 'recovers' });
+  assert.ok(job.id);
+  await waitFor(() => ['completed', 'failed'].includes(h.playground.get(job.id)?.status), 'recovery fork finished', 6000);
 });
