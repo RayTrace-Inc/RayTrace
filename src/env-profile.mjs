@@ -20,8 +20,16 @@ export function parseEnvFile(text) {
     if (eq <= 0) throw new Error(`Invalid env line (expected KEY=VALUE): ${line.slice(0, 60)}`);
     const key = stripped.slice(0, eq).trim();
     let value = stripped.slice(eq + 1);
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+    // Unquote a *pair*. On a single character `startsWith` and `endsWith` are
+    // both true, so `KEY="` used to become an empty value instead of a
+    // visible mistake — the worst outcome for a secret, which then silently
+    // ran empty.
+    const quote = value.charAt(0);
+    if (value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)) {
       value = value.slice(1, -1);
+    } else if (quote === '"' || quote === "'" || value.endsWith('"') || value.endsWith("'")) {
+      // Name the key only. The value is a secret and this message is printed.
+      throw new Error(`Invalid env line (unbalanced quote around the value of ${key}): line ${rawLine.length} characters long`);
     }
     vars[key] = value;
   }
