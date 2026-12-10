@@ -68,7 +68,7 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\
 // `$VAR` is a reference, so both stay readable. Only curl and wget take a
 // password there: `docker run -u 1000:1000` names a user and a group.
 const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|--user|--proxy-user)(?:\s*=\s*|\s+)(?:[\\]?["'])?[^\s:"'`:\\]{1,128}:)(?![\\]?["']?\$)(?![\\]?["']?\[REDACTED\])[^\s"'`]{1,256}/g;
-const AUTH_COMMAND = /(?:^|[|;&(]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
+const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {

@@ -231,7 +231,9 @@ function redactBasicAuth(text, bump) {
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
   const FLAGS = ['-u', '--user', '--proxy-user'];
-  const AUTH_PROGRAMS = /(?:^|[|;&(]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
+  // A quote before the program covers a tool call whose arguments are a JSON
+  // string: `{\"command\":\"curl -u u:p https://x\"}`.
+  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
   let out = '';
   let outCursor = 0;
 

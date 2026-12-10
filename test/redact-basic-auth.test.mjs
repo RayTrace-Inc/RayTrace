@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { redact } from '../proxy/redact.mjs';
+import { redact, redactValue } from '../proxy/redact.mjs';
 import { redactSecrets } from '../src/report.mjs';
 
 // Dummy passwords built from parts, like the other redaction tests.
@@ -53,3 +53,19 @@ for (const [name, command, readable] of KEEPS) {
     assert.equal(count, 0, 'counted a secret');
   });
 }
+
+// Chat Completions and Responses tool calls (Codex, OpenCode, Aider) carry the
+// command inside a JSON string, so the whole string is redacted at once and the
+// program name follows a quote rather than a space.
+test('a tool call whose arguments are a JSON string is masked too', () => {
+  const args = JSON.stringify({ command: `curl -u deploy:${PASSWORD} https://api.internal/x` });
+  const { value, count } = redactValue({ type: 'function_call', name: 'exec_command', arguments: args });
+  assert.ok(!value.arguments.includes(PASSWORD), 'leaked: ' + value.arguments);
+  assert.equal(JSON.parse(value.arguments).command, 'curl -u deploy:[REDACTED:authorization] https://api.internal/x');
+  assert.equal(count, 1, 'counted once');
+  // The docker cases stay readable inside a JSON string as well.
+  for (const command of ['docker run -u 1000:1000 node:22', 'docker exec -u root:root app sh']) {
+    const arg = JSON.stringify({ command });
+    assert.equal(redactValue({ type: 'function_call', arguments: arg }).value.arguments, arg, command);
+  }
+});
