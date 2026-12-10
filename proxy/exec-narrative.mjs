@@ -652,8 +652,7 @@ export const DESCRIBE_INSTRUCTIONS = [
 /** Request for a batch of unknown commands. Shape mirrors summaryRequest() in
  * summaries.mjs so both go through the same provider path. */
 export function describeRequest(commands, model) {
-  const batch = [...new Set(commands)].slice(0, MAX_BATCH)
-    .map((command) => String(command).slice(0, MAX_COMMAND_CHARS));
+  const batch = [...new Set((Array.isArray(commands) ? commands : []).map((command) => String(command)))].slice(0, MAX_BATCH);
   return {
     commands: batch,
     payload: {
@@ -663,7 +662,7 @@ export function describeRequest(commands, model) {
       // with the output budget, which is what broke summaries at v3.
       reasoning: { effort: 'low' },
       instructions: DESCRIBE_INSTRUCTIONS,
-      input: batch.map((command, index) => `${index + 1}. ${command}`).join('\n'),
+      input: batch.map((command, index) => `${index + 1}. ${command.slice(0, MAX_COMMAND_CHARS)}`).join('\n'),
     },
   };
 }

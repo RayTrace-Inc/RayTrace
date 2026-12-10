@@ -319,3 +319,32 @@ test('a redirect into a quoted name describes the whole name, not the opening qu
   assert.equal(run('/bin/bash', '-c', 'echo hi >> log.txt'), 'wrote log.txt');
   assert.equal(run('/bin/bash', '-c', 'echo hi > plain.txt'), 'wrote plain.txt');
 });
+
+test('commands longer than 600 chars truncate in prompt input while keeping full keys for cache lookup', () => {
+  const prefix = 'custom-runner --flag=' + 'a'.repeat(590);
+  const longA = `${prefix} --target=alpha`;
+  const longB = `${prefix} --target=beta`;
+  assert.ok(longA.length > 600 && longB.length > 600);
+
+  const entryA = { command: longA, description: null, description_source: 'raw' };
+  const entryB = { command: longB, description: null, description_source: 'raw' };
+  const missing = undescribed([entryA, entryB]);
+  const request = describeRequest(missing, 'test-model');
+
+  assert.deepEqual(request.commands, [longA, longB]);
+  assert.deepEqual(request.payload.input.split('\n'), [
+    `1. ${longA.slice(0, 600)}`,
+    `2. ${longB.slice(0, 600)}`,
+  ]);
+
+  const cache = new Map();
+  const parsed = parseDescriptions('1. ran alpha job\n2. ran beta job', request.commands);
+  for (const [command, description] of parsed) cache.set(command, description);
+
+  describeAll([entryA, entryB], (command) => cache.get(command) ?? null);
+  assert.equal(entryA.description, 'ran alpha job');
+  assert.equal(entryA.description_source, 'model');
+  assert.equal(entryB.description, 'ran beta job');
+  assert.equal(entryB.description_source, 'model');
+  assert.deepEqual(undescribed([entryA, entryB]), []);
+});
