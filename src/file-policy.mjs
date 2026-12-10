@@ -475,6 +475,17 @@ function resolveDangling(pathValue) {
   }
 }
 
+/** Strips a Win32 device-namespace prefix: `\\?\C:\a` and `\\.\C:\a` name the
+ * same file as `C:\a`, and `\\?\UNC\server\share` the same as `\\server\share`.
+ * Left in place, `resolve()` keeps the prefix, so the path matches neither the
+ * workspace nor `~`, and a denied file only gets the outside-workspace action. */
+export function stripWin32DevicePrefix(value) {
+  if (typeof value !== 'string') return value;
+  const unc = /^[\\/]{2}[?.][\\/]UNC[\\/]/i.exec(value);
+  if (unc) return `\\\\${value.slice(unc[0].length)}`;
+  return value.replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:(?:[\\/]|$))/, '');
+}
+
 /** Whether `target` is `root` or below it, by path segment (lexically). */
 export function insideLexical(root, target) {
   if (!root || !target) return false;
@@ -498,7 +509,8 @@ export function canonicalizePath(candidatePath, {
   virtualRoots = [],
 } = {}) {
   const home = homeDir || process.env.HOME || homedir();
-  const expanded = expandHomeTokens(candidatePath, home);
+  const withHome = expandHomeTokens(candidatePath, home);
+  const expanded = process.platform === 'win32' ? stripWin32DevicePrefix(withHome) : withHome;
   if (!expanded) return '';
   const base = cwd || workspaceRoot || process.cwd();
   // Guest (POSIX) paths on a Windows host are canonicalized lexically:

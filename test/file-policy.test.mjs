@@ -14,6 +14,7 @@ import {
   loadFilePolicy,
   operationFromSyscall,
   parseFilePolicy,
+  stripWin32DevicePrefix,
 } from '../src/file-policy.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
 import { formatReport, summarize } from '../src/report.mjs';
@@ -348,6 +349,41 @@ test('guest POSIX paths evaluate lexically under win32 host semantics', () => {
   } finally {
     Object.defineProperty(process, 'platform', { value: originalPlatform });
   }
+});
+
+test('Win32 device-namespace prefixes are stripped to the plain path they name', () => {
+  assert.equal(stripWin32DevicePrefix('\\\\?\\C:\\ws\\secrets\\k.pem'), 'C:\\ws\\secrets\\k.pem');
+  assert.equal(stripWin32DevicePrefix('\\\\.\\C:\\ws\\secrets\\k.pem'), 'C:\\ws\\secrets\\k.pem');
+  assert.equal(stripWin32DevicePrefix('//?/C:/ws/secrets/k.pem'), 'C:/ws/secrets/k.pem');
+  assert.equal(stripWin32DevicePrefix('\\\\?\\d:'), 'd:');
+  assert.equal(stripWin32DevicePrefix('\\\\?\\UNC\\server\\share\\k.pem'), '\\\\server\\share\\k.pem');
+  assert.equal(stripWin32DevicePrefix('\\\\?\\unc\\server\\share'), '\\\\server\\share');
+  // Anything else is left alone: device names, volume GUIDs, plain and POSIX paths.
+  for (const value of ['\\\\.\\PhysicalDrive0', '\\\\?\\Volume{1b3b1146-4076-11e1-84aa-806e6f6e6963}\\k',
+    '\\\\server\\share\\k', 'C:\\ws\\k', '/workspace/.env', '~/.ssh/id_rsa', '', null]) {
+    assert.equal(stripWin32DevicePrefix(value), value);
+  }
+});
+
+test('a \\\\?\\ or \\\\.\\ path cannot dodge a deny rule on Windows', { skip: process.platform !== 'win32' && 'Win32 paths only resolve on Windows' }, t => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-device-path-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = join(root, 'ws');
+  const home = join(root, 'home');
+  mkdirSync(join(workspace, 'secrets'), { recursive: true });
+  writeFileSync(join(workspace, 'secrets', 'key.pem'), 'x');
+  const parsed = policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n');
+  const opts = { workspaceRoot: workspace, homeDir: home };
+  const plain = join(workspace, 'secrets', 'key.pem');
+  for (const candidate of [plain, `\\\\?\\${plain}`, `\\\\.\\${plain}`, `//?/${plain.replaceAll('\\', '/')}`]) {
+    const decision = evaluateFileAccess(parsed, candidate, opts);
+    assert.equal(decision.action, 'deny', candidate);
+    assert.equal(decision.rule, 'secrets/**', candidate);
+    assert.equal(decision.inside_workspace, true, candidate);
+  }
+  const ssh = evaluateFileAccess(parsed, `\\\\?\\${join(home, '.ssh', 'id_rsa')}`, opts);
+  assert.equal(ssh.action, 'deny');
+  assert.equal(ssh.rule, '~/.ssh/**');
 });
 
 // ---------------------------------------------------------------------------
