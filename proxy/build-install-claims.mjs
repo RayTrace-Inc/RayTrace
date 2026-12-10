@@ -25,10 +25,19 @@ const BUILD_CLAIM_PATTERNS = [
   /\b(?:npm\s+run\s+build|yarn\s+build|pnpm\s+build|bun\s+run\s+build|tsc|vite\s+build|next\s+build|cargo\s+build|go\s+build)\s+(?:succeeded|passed|completed(?:\s+(?:successfully|cleanly))?)\b/i,
 ];
 
+const INSTALL_MODIFIERS = [
+  'missing', 'required', 'needed', 'necessary', 'new', 'updated', 'latest',
+  'remaining', 'additional', 'extra', 'dev', 'peer', 'optional', 'project',
+  'python', 'node', 'npm', 'yarn', 'pnpm', 'bun', 'pip', 'uv', 'cargo', 'go',
+  'poetry', 'some', 'several', 'various', 'those', 'these', 'other',
+];
+
+const MODIFIER_RE = `(?:(?:${INSTALL_MODIFIERS.join('|')})\\s+)*`;
+
 const GENERIC_INSTALL_CLAIM_PATTERNS = [
-  /\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+)?(?:installed|added)\s+(?:all\s+)?(?:the\s+)?(?:dependencies|packages|deps|modules|requirements)\b/i,
-  /\b(?:successfully\s+)?installed\s+(?:all\s+)?(?:the\s+)?(?:dependencies|packages|deps|modules|requirements)\b/i,
-  /\b(?:dependencies|packages|requirements)\s+(?:have\s+been|were|are\s+now)\s+installed\b/i,
+  new RegExp(`\\b(?:i(?:'ve|\\s+have)?|we(?:'ve|\\s+have)?)\\s+(?:just\\s+)?(?:installed|added)\\s+(?:all\\s+)?(?:the\\s+)?${MODIFIER_RE}(?:dependencies|packages|deps|modules|requirements)\\b`, 'i'),
+  new RegExp(`\\b(?:successfully\\s+)?installed\\s+(?:all\\s+)?(?:the\\s+)?${MODIFIER_RE}(?:dependencies|packages|deps|modules|requirements)\\b`, 'i'),
+  new RegExp(`\\b${MODIFIER_RE}(?:dependencies|packages|requirements)\\s+(?:have\\s+been|were|are\\s+now)\\s+installed\\b`, 'i'),
 ];
 
 const SPECIFIC_INSTALL_CLAIM_PATTERNS = [
@@ -43,6 +52,11 @@ const INSTALL_STOPWORDS = new Set([
   'everything', 'here', 'there', 'already', 'globally', 'locally', 'correctly',
   'properly', 'successfully', 'cleanly', 'now', 'then', 'first', 'dependencies',
   'dependency', 'packages', 'package', 'deps', 'modules', 'module', 'requirements',
+  ...INSTALL_MODIFIERS,
+]);
+
+const PKG_MANAGER_VALUE_FLAGS = new Set([
+  '--filter', '-F', '--filter-prod', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace', '--config',
 ]);
 
 const VALUE_TAKING_INSTALL_FLAGS = new Set([
@@ -249,6 +263,24 @@ function extractInstallPackages(args) {
   return { packages, isBulk: bulkManifest || packages.length === 0 };
 }
 
+function unwrapPackageManagerArgs(prog, args) {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (PKG_MANAGER_VALUE_FLAGS.has(arg)) { i += 2; continue; }
+    if (arg.startsWith('-')) { i += 1; continue; }
+    break;
+  }
+  if (prog === 'yarn' && args[i] === 'workspace' && i + 1 < args.length) {
+    i += 2;
+    while (i < args.length && args[i].startsWith('-')) {
+      if (PKG_MANAGER_VALUE_FLAGS.has(args[i])) i += 2;
+      else i += 1;
+    }
+  }
+  return args[i] === 'run' ? [args[i + 1], args.slice(i + 2)] : [args[i], args.slice(i + 1)];
+}
+
 /**
  * Classifies one command string into observed build/install operations.
  */
@@ -274,8 +306,7 @@ export function classifyCommandActions(command) {
 
     // Build commands
     if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
-      const sub = args[0] === 'run' ? args[1] : args[0];
-      const subArgs = args[0] === 'run' ? args.slice(2) : args.slice(1);
+      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
       if (sub && /^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) {
         actions.push({ kind: 'build' });
       } else if (!sub && prog === 'yarn') {

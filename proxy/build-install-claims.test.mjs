@@ -355,3 +355,39 @@ test('extracts install claims that name a version specifier or extras', () => {
   assert.deepEqual(names("I've installed `uvicorn[standard]`."), ['uvicorn']);
   assert.deepEqual(names('Package `numpy~=1.26` was installed.'), ['numpy']);
 });
+
+test('treats descriptor modifiers as generic install claims rather than package names', () => {
+  for (const text of [
+    'I installed the missing dependencies.',
+    'Installed required packages.',
+    'I installed new dependencies cleanly.',
+    'Successfully installed npm packages.',
+  ]) {
+    const extracted = extractBuildInstallClaims(text);
+    assert.deepEqual(extracted.map((c) => [c.kind, c.package_name]), [['install', null]], text);
+  }
+
+  const okTrace = makeTrace({
+    events: [modelAnswerEvent('I installed the missing dependencies and verified everything.')],
+    callVerifications: [{
+      call_id: 'call-npm',
+      exchange_id: 'ex-1',
+      name: 'Bash',
+      verified: true,
+      kernel_confirmed: true,
+      status: 'completed',
+      exit_code: 0,
+      argv: ['/bin/bash', '-c', 'npm install lodash'],
+    }],
+  });
+  assert.deepEqual(detectBuildInstallClaims(okTrace), []);
+});
+
+test('classifyCommandActions handles workspace and filter flags on package managers', () => {
+  assert.deepEqual(classifyCommandActions('pnpm --filter web build'), [{ kind: 'build' }]);
+  assert.deepEqual(classifyCommandActions('pnpm -F @app/ui run typecheck'), [{ kind: 'build' }]);
+  assert.deepEqual(classifyCommandActions('npm --prefix frontend run build'), [{ kind: 'build' }]);
+  assert.deepEqual(classifyCommandActions('yarn workspace web add zod'), [
+    { kind: 'install', packages: ['zod'], isBulk: false },
+  ]);
+});
