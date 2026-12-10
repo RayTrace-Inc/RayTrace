@@ -35,19 +35,35 @@ test('parseEnvFile: unquotes a matching pair, including an empty one', () => {
   assert.deepEqual(parseEnvFile('D="a\'b"'), { D: "a'b" });
 });
 
-test('parseEnvFile: an unbalanced quote is an error, not an empty secret', () => {
-  // The bug: `startsWith` and `endsWith` are both true on one character, so
-  // `KEY="` became ''. A secret silently running empty is worse than a stop.
-  for (const line of ['TOKEN="', "TOKEN='", 'TOKEN=abc"', 'TOKEN="abc', "TOKEN=abc'"]) {
+test('parseEnvFile: a quote that is not at the start is ordinary text', () => {
+  // These are valid values, and an earlier version of this check rejected
+  // them: a quote only delimits when the value opens with it.
+  assert.deepEqual(parseEnvFile('GREETING=say "hi"'), { GREETING: 'say "hi"' });
+  assert.deepEqual(parseEnvFile('STRIPE_KEY=sk_live_abc"'), { STRIPE_KEY: 'sk_live_abc"' });
+  assert.deepEqual(parseEnvFile("QUOTED=it's"), { QUOTED: "it's" });
+  // Generated tokens and passwords end in a quote character often enough.
+  assert.deepEqual(parseEnvFile('PW=k9"Qz2'), { PW: 'k9"Qz2' });
+});
+
+test('parseEnvFile: a value that opens with a quote must close it', () => {
+  // `KEY="` is the reported case: one character, where startsWith and endsWith
+  // are both true, so it used to become '' and the secret ran empty.
+  for (const line of ['TOKEN="', "TOKEN='", 'TOKEN="abc', "TOKEN='abc", 'TOKEN="abc\'']) {
     assert.throws(() => parseEnvFile(line), /unbalanced quote/i, line);
   }
 });
 
-test('parseEnvFile: a broken line names the line, never the value', () => {
+test('parseEnvFile: the error names the line, never the value', () => {
+  const secret = 'sk-live-abcdef123456';
   // The message is shown at a terminal and can end up in a log, so it must not
   // echo what came after the `=`.
-  const secret = 'sk-live-abcdef123456';
-  assert.throws(() => parseEnvFile(`TOKEN="${secret}`), (err) => !err.message.includes(secret));
+  assert.throws(() => parseEnvFile(`TOKEN="${secret}`), (err) => {
+    assert.match(err.message, /line 1 of the file/);
+    assert.ok(!err.message.includes(secret), 'the value leaked into the message');
+    return true;
+  });
+  // The line number is the one in the file, not the offset in some buffer.
+  assert.throws(() => parseEnvFile('A=1\n\nB=2\nTOKEN="oops'), /line 4 of the file/);
 });
 
 test('parseEnvFile: a line without `=` is rejected', () => {
