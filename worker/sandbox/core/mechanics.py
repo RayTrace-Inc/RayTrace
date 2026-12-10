@@ -240,6 +240,31 @@ def _read_sandbox_token(container):
         return ''
     return tok if TOKEN.fullmatch(tok) else ''
 
+# Managed Hermes config (/etc/hermes/config.yaml, copied into an isolated
+# HERMES_HOME at launch): pins main and every auxiliary task to the sandbox
+# bridge so env-profile keys or ~/.hermes config/auth cannot bypass recording.
+HERMES_AUXILIARY_TASKS = (
+    'vision', 'compression', 'approval', 'review', 'mcp', 'title_generation',
+    'memory_query_rewrite', 'tts_audio_tags', 'voice_chat', 'triage_specifier',
+    'kanban_decomposer', 'profile_describer', 'goal_judge', 'group_router',
+    'curator', 'monitor', 'background_review', 'moa_reference', 'moa_aggregator',
+    'web_extract', 'session_search',
+)
+
+def hermes_config(bridge_url, token=''):
+    base = f"{bridge_url.rstrip('/')}/raytace/hermes/{token}/v1" if token else f"{bridge_url.rstrip('/')}/raytace/hermes/v1"
+    lines = [
+        '# Managed by RayTrace so main and auxiliary model calls route through the sandbox bridge.',
+        'model:',
+        '  provider: custom',
+        f'  base_url: {json.dumps(base)}',
+        '  api_mode: chat_completions',
+        'auxiliary:',
+    ]
+    for task in HERMES_AUXILIARY_TASKS:
+        lines.extend((f'  {task}:', '    provider: "main"', '    model: ""'))
+    return ('\n'.join(lines) + '\n').encode()
+
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
     user and project settings cannot override, and Codex's managed config: the
@@ -263,11 +288,12 @@ def install_claude_hooks(container, hook):
     # Needs the container running. Files an older install left node-owned
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
-        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
+        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/* /etc/hermes/*'], stderr=subprocess.DEVNULL)
     tok = _read_sandbox_token(container)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
-                          ('/etc/opencode/opencode.json', opencode_config(bridge(), tok))):
+                          ('/etc/opencode/opencode.json', opencode_config(bridge(), tok)),
+                          ('/etc/hermes/config.yaml', hermes_config(bridge(), tok))):
         write_as_root(container, path, content)
 
 def write_as_root(container, path, content):
@@ -1277,6 +1303,7 @@ def set_token(sid, token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
     write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge(), token))
+    write_as_root(sid, '/etc/hermes/config.yaml', hermes_config(bridge(), token))
     relay = bridge().rstrip('/')
     gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
                  f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
@@ -1331,9 +1358,24 @@ def shell(sid, agent=None, env_file=None):
     if agent == 'opencode':
         line += f'if [ -f /home/node/.raytace/sandbox-token ]; then OC_URL="{bridge()}/raytace/opencode/$(cat /home/node/.raytace/sandbox-token)/v1"; export OPENAI_BASE_URL="$OC_URL" ANTHROPIC_BASE_URL="$OC_URL"; fi; '
     if agent == 'hermes':
-        line += f'if [ -f /home/node/.raytace/sandbox-token ]; then export OPENAI_BASE_URL="{bridge()}/raytace/hermes/$(cat /home/node/.raytace/sandbox-token)/v1"; fi; '
+        line += (
+            f'if [ -f /home/node/.raytace/sandbox-token ]; then '
+            f'HERMES_TOK="$(cat /home/node/.raytace/sandbox-token)"; '
+            f'HERMES_URL="{bridge()}/raytace/hermes/${{HERMES_TOK}}/v1"; '
+            f'export OPENAI_BASE_URL="$HERMES_URL" OPENAI_API_KEY="${{OPENAI_API_KEY:-$HERMES_TOK}}"; '
+            f'if [ -f /etc/hermes/config.yaml ]; then '
+            f'mkdir -p -m 700 /home/node/.raytace-hermes && cp /etc/hermes/config.yaml /home/node/.raytace-hermes/config.yaml && chmod 600 /home/node/.raytace-hermes/config.yaml && export HERMES_HOME=/home/node/.raytace-hermes; fi; '
+            f'fi; '
+        )
     if agent:
         name, command = AGENTS[agent]
+        if agent == 'hermes':
+            command = (
+                'if [ -n "$HERMES_URL" ]; then '
+                'env -u OPENROUTER_API_KEY -u RAYTRACE_API_KEY -u ANTHROPIC_API_KEY -u GEMINI_API_KEY -u GOOGLE_API_KEY -u NOUS_API_KEY '
+                'hermes chat --provider custom --base-url "$HERMES_URL"; '
+                'else hermes chat; fi'
+            )
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '
     env_args = ['--env-file', str(env_file)] if env_file else []
     return subprocess.run(['docker', 'exec', '-it', *env_args, sid, '/bin/bash', '-c', line+'exec /bin/bash'], check=False).returncode

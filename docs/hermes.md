@@ -13,8 +13,8 @@ raytrace connect --hermes
 
 ## Model Calls & Credential Isolation
 
-- **In a sandbox:** `mechanics.shell()` exports `OPENAI_BASE_URL` pointing at `/raytace/hermes/<sandbox-token>/v1` on the sandbox bridge (`proxy/sandbox-bridge.mjs`), which validates the sandbox token, strips client `x-raytace-*` headers, stamps session identity headers, and relays `/v1/models`, `/v1/chat/completions`, and `/v1/responses` to the host proxy.
-- **Host launcher (`raytrace hermes [args...]`):** `proxy/hermes-config.mjs` (`hermesEnv`) strips configured provider keys (`OPENROUTER_API_KEY`, `RAYTRACE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`) so Hermes cannot call providers directly and skip recording, passing only the local proxy URL and token.
+- **In a sandbox:** `mechanics.set_token()` and `mechanics.install_claude_hooks()` write a root-owned managed `/etc/hermes/config.yaml` pointing `model` (`provider: custom`, `base_url`) at `/raytace/hermes/<sandbox-token>/v1` on the sandbox bridge (`proxy/sandbox-bridge.mjs`) and pinning all `auxiliary.*` tasks to `provider: "main"`. `mechanics.shell()` copies that managed config into an isolated `HERMES_HOME=/home/node/.raytace-hermes`, exports `OPENAI_BASE_URL` and `OPENAI_API_KEY`, strips direct provider keys (`OPENROUTER_API_KEY`, `NOUS_API_KEY`, etc.), and launches `hermes chat --provider custom --base-url "$HERMES_URL"` so env profiles or saved configs cannot bypass recording.
+- **Host launcher (`raytrace hermes [args...]`):** `proxy/hermes-config.mjs` (`hermesEnv`) strips direct provider keys (`OPENROUTER_API_KEY`, `NOUS_API_KEY`, `RAYTRACE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, etc.) and isolates `HERMES_HOME` for `chat` launches with a managed `config.yaml` pinning all `auxiliary.*` tasks to `provider: "main"`. `hermesArgs` passes `--provider custom --base-url http://127.0.0.1:<port>/v1` only for `chat` (and the default invocation), leaving subcommands like `version`, `auth`, and `model` untouched.
 
 ## Tool Call Recording & Classification
 
