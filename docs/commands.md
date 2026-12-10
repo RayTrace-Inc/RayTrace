@@ -132,6 +132,9 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 | `raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]` | Compress and upload a local sandbox's recorded evidence to `https://app.raytracer.si`. |
 | `raytrace upload status` | Show your cloud plan's evidence storage usage. |
 | `raytrace export <trace-id> [--format markdown\|json\|html\|otlp] [--output <file>]` | Export a recorded trace to Markdown, [JSON](export-json.md), offline HTML, or [OTLP/JSON](otlp-export.md). |
+| `raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--output <file.jsonl>]` | Export labeled tool calls as JSONL, comparing what the agent proposed with what happened ([dataset schema](dataset-schema.md)). |
+| `raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]` | Write the labelled steps of recorded runs as JSONL ([eval dataset](eval-dataset.md)). Refuses to overwrite an existing file; the dataset card goes to stderr so the JSONL on stdout stays clean. |
+| `raytrace eval run [--since <date>] [--provider <name>] [--by agent\|model] [--json]` | Score recorded runs over their eval labels: claim accuracy, the false-claim (`contradicted`) rate, and the `unsafe` rate, overall or per agent/model ([eval dataset](eval-dataset.md)). |
 | `raytrace share <trace-id> [--fork]` | Create a time-limited cloud share link (`--fork` permits viewers to run isolated Playground replays without your credentials). |
 | `raytrace share --list` | List your active share links. |
 | `raytrace share --revoke <share-id>` | Revoke an active share link. |

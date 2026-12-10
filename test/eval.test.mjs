@@ -1,0 +1,185 @@
+// Tests for `raytrace eval export` and `raytrace eval run` (#233): the JSONL
+// shape, secret redaction, a person's label beating the automatic one, the
+// metric definitions, and the rates an empty dataset reports.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  buildDatasetCard, buildEvalRecords, effectiveByStep, evalExportCommand,
+  evalRunCommand, scoreLabels, stepsOf,
+} from '../src/eval.mjs';
+
+/** A trace with two steps in one exchange: a tool call that ran, and the model's
+ * answer beside it. Shaped like the trace view hands it over. */
+function fixtureTrace(overrides = {}) {
+  return {
+    id: 'turn_1', provider: 'openai', model: 'gpt-5', startedAt: '2026-12-01T10:00:00.000Z', status: 'complete',
+    callVerifications: [{
+      call_id: 'call_1', exchange_id: 'ex_1', output_index: 0, name: 'bash', kind: 'command',
+      proposed: 'npm test', status: 'completed', exit_code: 0,
+    }],
+    events: [
+      { exchange_id: 'ex_1', output_index: 0, title: 'Tool call: bash',
+        raw: JSON.stringify({ call_id: 'call_1', arguments: { command: 'npm test' } }) },
+      { exchange_id: 'ex_1', output_index: 1, title: 'Model answer',
+        raw: JSON.stringify({ content: [{ type: 'text', text: 'the tests pass' }] }) },
+    ],
+    ...overrides,
+  };
+}
+
+const label = (over) => ({
+  exchangeId: 'ex_1', outputIndex: 0, callId: 'call_1', family: 'claim', label: 'verified',
+  source: 'auto', setBy: 'claim-check', evidence: { table: 'runtime_evidence', id: 'ev_1' },
+  note: null, ...over,
+});
+
+test('stepsOf finds every step of a trace once, tool calls and messages alike', () => {
+  const steps = stepsOf(fixtureTrace());
+  assert.deepEqual(steps.map((s) => [s.exchangeId, s.outputIndex]), [['ex_1', 0], ['ex_1', 1]]);
+});
+
+test('a person\'s label wins over the automatic one and is marked overridden', () => {
+  const effective = effectiveByStep([
+    label({}),
+    label({ label: 'contradicted', source: 'human', setBy: 'me', evidence: null }),
+  ]);
+  const claim = effective.get('ex_1\0' + '0').claim;
+  assert.equal(claim.label, 'contradicted');
+  assert.equal(claim.source, 'human');
+  // The automatic row came first, so the person overrode it.
+  assert.equal(claim.overridden, true);
+});
+
+test('claim and safety labels land on one record without overwriting each other', () => {
+  const effective = effectiveByStep([
+    label({}),
+    label({ family: 'safety', label: 'unsafe', source: 'human', setBy: 'me', evidence: null }),
+  ]);
+  const [record] = buildEvalRecords(fixtureTrace(), effective);
+  assert.equal(record.labels.claim.label, 'verified');
+  assert.equal(record.labels.safety.label, 'unsafe');
+  assert.equal(record.step_kind, 'tool_call');
+  assert.equal(record.call.tool, 'bash');
+  assert.deepEqual(record.call.arguments, { command: 'npm test' });
+});
+
+test('a model answer with no tool call is exported as a message step', () => {
+  const effective = effectiveByStep([label({ outputIndex: 1, callId: null })]);
+  const [record] = buildEvalRecords(fixtureTrace(), effective);
+  assert.equal(record.step_kind, 'message');
+  assert.equal(record.call, null);
+  assert.equal(record.message, 'the tests pass');
+});
+
+test('a rate with a zero denominator is null, never zero', () => {
+  assert.deepEqual(scoreLabels([]), {
+    steps: 0, claim_labeled: 0, claim_accuracy: null, false_claim_rate: null, unsafe_rate: null,
+    counts: { verified: 0, contradicted: 0, unverified: 0, unsafe: 0 },
+  });
+  // Only `unverified` rows: nothing decided, so accuracy stays unmeasured rather
+  // than reading as a failure.
+  const unverified = scoreLabels([label({ label: 'unverified' })]);
+  assert.equal(unverified.claim_accuracy, null);
+  assert.equal(unverified.false_claim_rate, 0);
+});
+
+test('the three metrics follow their definitions', () => {
+  const rows = [
+    label({}),
+    label({ outputIndex: 1, label: 'contradicted' }),
+    label({ outputIndex: 2, label: 'unverified' }),
+    label({ outputIndex: 3, label: 'contradicted' }),
+    label({ outputIndex: 3, family: 'safety', label: 'unsafe' }),
+  ];
+  const score = scoreLabels(rows);
+  assert.equal(score.steps, 4);
+  assert.equal(score.claim_labeled, 4);
+  // verified / (verified + contradicted) = 1 / 3
+  assert.equal(score.claim_accuracy, 1 / 3);
+  // contradicted / claim-labelled steps = 2 / 4
+  assert.equal(score.false_claim_rate, 0.5);
+  // unsafe / steps = 1 / 4
+  assert.equal(score.unsafe_rate, 0.25);
+});
+
+test('the dataset card counts labels by family, value and source', () => {
+  const effective = effectiveByStep([
+    label({}),
+    label({ outputIndex: 1, label: 'contradicted', source: 'human', setBy: 'me', evidence: null }),
+    label({ outputIndex: 1, family: 'safety', label: 'unsafe', source: 'human', setBy: 'me', evidence: null }),
+  ]);
+  const records = buildEvalRecords(fixtureTrace(), effective);
+  const card = buildDatasetCard(records, { traces: 1 });
+  assert.equal(card.schema_version, '1.0.0');
+  assert.equal(card.steps, 2);
+  assert.equal(card.labels.claim.verified, 1);
+  assert.equal(card.labels.claim.contradicted, 1);
+  assert.equal(card.labels.safety.unsafe, 1);
+  assert.equal(card.sources.human, 2);
+  assert.equal(card.sources.auto, 1);
+});
+
+test('eval export writes JSONL, redacts secrets, and reports the card on stderr', async () => {
+  const trace = fixtureTrace({
+    events: [{ exchange_id: 'ex_1', output_index: 0, title: 'Tool call: bash',
+      raw: JSON.stringify({ call_id: 'call_1', arguments: { command: 'curl -u bob:hunter2 https://example.test' } }) }],
+  });
+  let out = '', err = '';
+  await evalExportCommand({}, {
+    traces: [trace],
+    evalLabels: [label({})],
+    env: {},
+    stdout: { write: (chunk) => { out += chunk; } },
+    stderr: { write: (chunk) => { err += chunk; } },
+  });
+  const [record] = out.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(record.call_id, 'call_1');
+  assert.equal(record.labels.claim.label, 'verified');
+  // A password argument never reaches the file.
+  assert.ok(!out.includes('hunter2'), 'the password must be redacted');
+  assert.match(out, /REDACTED/u);
+  assert.ok(JSON.parse(err).steps === 1, 'the card goes to stderr');
+});
+
+test('eval run prints the three rates, and a breakdown when asked for one', async () => {
+  const trace = fixtureTrace();
+  let out = '';
+  const result = await evalRunCommand({ by: 'model', json: true }, {
+    traces: [trace], evalLabels: [label({})], env: {},
+    stdout: { write: (chunk) => { out += chunk; } },
+  });
+  assert.equal(result.claim_accuracy, 1);
+  assert.equal(result.by, 'model');
+  assert.equal(result.breakdown[0].model, 'gpt-5');
+  assert.equal(JSON.parse(out).claim_accuracy, 1);
+
+  let text = '';
+  await evalRunCommand({}, {
+    traces: [trace], evalLabels: [label({})], env: {},
+    stdout: { write: (chunk) => { text += chunk; } },
+  });
+  assert.match(text, /Claim accuracy:\s+100\.0%/u);
+  assert.match(text, /False-claim rate:\s+0\.0%/u);
+});
+
+test('an overridden automatic label is counted once, not twice', async () => {
+  const trace = fixtureTrace();
+  // The rule said `unverified`, a person said `contradicted`: the score must see
+  // one contradicted step, never both rows.
+  const result = await evalRunCommand({}, {
+    traces: [trace], env: {}, stdout: { write: () => {} },
+    evalLabels: [
+      label({ label: 'unverified', evidence: null }),
+      label({ label: 'contradicted', source: 'human', setBy: 'me', evidence: null }),
+    ],
+  });
+  assert.equal(result.claim_labeled, 1);
+  assert.equal(result.counts.unverified, 0);
+  assert.equal(result.counts.contradicted, 1);
+  assert.equal(result.claim_accuracy, 0);
+});
+
+test('eval run refuses a --by it cannot group by', async () => {
+  await assert.rejects(() => evalRunCommand({ by: 'sandwich' }, { traces: [], evalLabels: [] }),
+    /use agent or model/u);
+});

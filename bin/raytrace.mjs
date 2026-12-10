@@ -120,6 +120,10 @@ Traces, sharing & PR reports:
   raytrace export <trace-id> [--format markdown|json|html|otlp] [--output <file>]
                                             export a recorded trace to Markdown, JSON, HTML or OTLP/JSON
   raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--output <file.jsonl>]
+  raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]
+                                            write labelled steps as JSONL, with a dataset card
+  raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]
+                                            score runs: claim accuracy, false-claim rate, unsafe rate
                                             export labeled tool-call dataset as JSONL
   raytrace share <trace-id> [--fork]        create a time-limited cloud share link
   raytrace share --list | --revoke <id>     list or revoke active share links
@@ -569,6 +573,66 @@ if (command === 'report') {
       link: Boolean(parsed.values.link), dryRun: Boolean(parsed.values['dry-run']) });
     process.exit(0);
   } catch (error) { console.error(`raytrace report: ${error.message}`); process.exit(1); }
+}
+
+if (command === 'eval') {
+  const evalUsage = 'Usage: raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]\n'
+    + '       raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]';
+  const [sub, ...subRest] = rest;
+  if (!sub) { console.error(evalUsage); process.exit(2); }
+  const evalMod = await import('../src/eval.mjs');
+  if (sub === 'export') {
+    let parsed;
+    try {
+      parsed = parseArgs({ args: subRest, strict: true, allowPositionals: false, options: {
+        since: { type: 'string' },
+        provider: { type: 'string' },
+        output: { type: 'string' },
+        card: { type: 'boolean' },
+      } });
+    } catch (error) { console.error(`${error.message}\n\nUsage: raytrace eval export [--since <date>] [--provider <name>] [--output <file.jsonl>] [--card]`); process.exit(2); }
+    if (parsed.values.output !== undefined && !parsed.values.output.trim()) {
+      console.error('Invalid --output path: value must not be empty.');
+      process.exit(2);
+    }
+    try {
+      await evalMod.evalExportCommand({
+        since: parsed.values.since ?? null,
+        provider: parsed.values.provider ?? null,
+        output: parsed.values.output ?? null,
+        card: Boolean(parsed.values.card),
+      });
+      process.exit(0);
+    } catch (error) {
+      console.error(`raytrace eval export: ${error.message}`);
+      process.exit(1);
+    }
+  }
+  if (sub === 'run') {
+    let parsed;
+    try {
+      parsed = parseArgs({ args: subRest, strict: true, allowPositionals: false, options: {
+        since: { type: 'string' },
+        provider: { type: 'string' },
+        by: { type: 'string' },
+        json: { type: 'boolean' },
+      } });
+    } catch (error) { console.error(`${error.message}\n\nUsage: raytrace eval run [--since <date>] [--provider <name>] [--by agent|model] [--json]`); process.exit(2); }
+    try {
+      await evalMod.evalRunCommand({
+        since: parsed.values.since ?? null,
+        provider: parsed.values.provider ?? null,
+        by: parsed.values.by ?? null,
+        json: Boolean(parsed.values.json),
+      });
+      process.exit(0);
+    } catch (error) {
+      console.error(`raytrace eval run: ${error.message}`);
+      process.exit(1);
+    }
+  }
+  console.error(unknownCommand(sub, ['export', 'run'], 'eval'));
+  process.exit(2);
 }
 
 if (command === 'traces') {
