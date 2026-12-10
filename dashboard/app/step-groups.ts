@@ -85,20 +85,29 @@ function mainCommand(command: string): string[] {
   return [];
 }
 
+const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'grep', 'glob', 'search_files', 'grep_files']);
+const GLOB_TOOLS = new Set(['Glob', 'glob']);
+const READ_TOOLS = new Set(['Read', 'NotebookRead', 'read', 'read_file']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit', 'write', 'patch', 'write_file', 'edit_file']);
+const SHELL_TOOLS = /^(?:bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
+
 export function classify(call: CallVerification, args: Record<string, unknown> | null): Classified {
   const none: Classified = { kind: 'other', targets: [], display: [], wide: false };
+  const name = call.name ?? '';
   const str = (key: string) => (typeof args?.[key] === 'string' ? args[key] as string : '');
   const isWide = (path: string) => /^(\/|~\/?|\$HOME\/?)$/.test(path.trim());
-  if (call.name === 'Grep' || call.name === 'Glob') {
-    const found = terms(call.name === 'Glob' ? basename(str('pattern')) || str('pattern') : str('pattern'));
-    return found.targets.length ? { kind: 'search', ...found, wide: isWide(str('path')) } : none;
+  if (SEARCH_TOOLS.has(name)) {
+    const pattern = str('pattern') || str('query');
+    const found = terms(GLOB_TOOLS.has(name) ? basename(pattern) || pattern : pattern);
+    const dir = str('path') || str('dir_path') || str('absolute_path');
+    return found.targets.length ? { kind: 'search', ...found, wide: isWide(dir) } : none;
   }
-  if (['Read', 'NotebookRead'].includes(call.name) || ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(call.name)) {
-    const file = basename(str('file_path') || str('notebook_path'));
+  if (READ_TOOLS.has(name) || EDIT_TOOLS.has(name)) {
+    const file = basename(str('file_path') || str('filePath') || str('absolute_path') || str('notebook_path') || str('path'));
     if (!file) return none;
-    return { kind: call.name.includes('Read') ? 'read' : 'edit', targets: [file.toLowerCase()], display: [file], wide: false };
+    return { kind: READ_TOOLS.has(name) ? 'read' : 'edit', targets: [file.toLowerCase()], display: [file], wide: false };
   }
-  const command = str('command') || str('cmd') || (call.name === 'Bash' ? call.proposed ?? '' : '');
+  const command = str('command') || str('cmd') || (SHELL_TOOLS.test(name) ? call.proposed ?? '' : '');
   if (!command) return none;
   const words = mainCommand(command);
   const program = words[0]?.split('/').pop() ?? '';
