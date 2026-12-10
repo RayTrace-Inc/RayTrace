@@ -346,3 +346,65 @@ rules:
   assert.deepEqual(result.lockFiles, ['secrets/prod.env']);
   assert.deepEqual(result.excludedFiles, []);
 });
+
+test('glob allow above a directory deny keeps matched files packed, unlocked, and in guardrails.allowed', (t) => {
+  const root = project(t);
+  write(root, 'secrets/README.md');
+  write(root, 'secrets/prod.env');
+  const result = plan(root, `
+rules:
+  - pattern: "secrets/*.md"
+    action: allow
+  - pattern: "secrets/**"
+    action: deny
+`, ['secrets/README.md', 'secrets/prod.env']);
+
+  assert.deepEqual(result.excludedFiles, ['secrets/prod.env']);
+  assert.deepEqual(result.lockFiles, ['secrets/prod.env']);
+  assert.deepEqual(guardrailsForPlan(result).allowed, ['secrets/README.md']);
+});
+
+test('higher-precedence glob and literal denies inside a literal allow are excluded, locked, and denied', (t) => {
+  const root = project(t);
+  write(root, 'secrets/public/readme.md');
+  write(root, 'secrets/public/api.key');
+  write(root, 'secrets/public/private.txt');
+  write(root, 'secrets/prod.env');
+  const result = plan(root, `
+rules:
+  - pattern: "**/*.key"
+    action: deny
+  - pattern: "secrets/public/private.txt"
+    action: deny
+  - pattern: "secrets/public/**"
+    action: allow
+  - pattern: "secrets/**"
+    action: deny
+`, ['secrets/public/readme.md', 'secrets/public/api.key', 'secrets/public/private.txt', 'secrets/prod.env']);
+
+  assert.deepEqual(result.excludedFiles.sort(), ['secrets/prod.env', 'secrets/public/api.key', 'secrets/public/private.txt']);
+  assert.deepEqual(result.lockFiles.sort(), ['secrets/prod.env', 'secrets/public/api.key', 'secrets/public/private.txt']);
+  const deniedPaths = workspaceDenied(result).map((entry) => entry.path);
+  assert.ok(deniedPaths.includes('secrets/public/api.key'));
+  assert.ok(deniedPaths.includes('secrets/public/private.txt'));
+});
+
+test('operation-scoped directory deny prefixes do not suppress narrower glob denies', (t) => {
+  const root = project(t);
+  write(root, 'migrations/001.sql');
+  write(root, 'migrations/.env');
+  const result = plan(root, `
+rules:
+  - pattern: "**/.env*"
+    action: deny
+  - pattern: "migrations/**"
+    action: deny
+    operations: [write, delete]
+`, ['migrations/001.sql', 'migrations/.env']);
+
+  assert.deepEqual(result.excludedFiles, ['migrations/.env']);
+  assert.deepEqual(result.lockFiles, ['migrations/.env']);
+  assert.deepEqual(workspaceDenied(result).map((entry) => entry.path), ['migrations/.env']);
+  assert.deepEqual(result.deniedOperations.map((entry) => entry.path), ['migrations']);
+});
+
