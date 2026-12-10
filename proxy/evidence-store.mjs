@@ -1122,32 +1122,6 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     },
 
     /** Total number of recorded prompt turns across all agents. */
-    /** How many exchanges the store has for the agent session a transcript names.
-     *
-     * A transcript is keyed by the agent's own session id (`external_session_id`);
-     * the store's `agent_sessions.id` is its own uuid. Looking a transcript up by
-     * the wrong one finds nothing and would make a recovery skip every transcript,
-     * so this join is the whole point (#381). */
-    exchangeCountForAgentSession(externalSessionId) {
-      if (!externalSessionId) return 0;
-      return q(`SELECT COUNT(*) AS n FROM agent_exchanges e
-        JOIN agent_sessions s ON s.id = e.session_id
-        WHERE s.external_session_id = ?`).get(externalSessionId)?.n ?? 0;
-    },
-
-    /**
-     * Every sandbox the store knows, with its end time (#381).
-     *
-     * `ended_at_ms` is set when the sandbox's container is stopped or removed
-     * (`loseOpenProcesses({ ended: true })`), which is what makes a stopped
-     * container evidence that its agent can no longer write. A null end time
-     * means the sandbox may still be running, so a transcript in it may still
-     * be mid-call.
-     */
-    sandboxStates() {
-      return q('SELECT id, project_id AS projectId, ended_at_ms AS endedAtMs FROM runtime_sandboxes').all();
-    },
-
     /**
      * Sandboxes grouped by project, with the one fact recovery needs (#381):
      * whether the project's agent can still write.

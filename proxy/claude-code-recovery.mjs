@@ -22,7 +22,7 @@
  *   another terminal can be mid-call when `raytrace start` runs again, and a
  *   local sandbox runs in its own VM independent of the host proxy. Finalizing
  *   such a group stores a truncated call permanently. The caller passes in only
- *   the sandboxes that are actually stopped (see `stoppedSandboxIds`).
+ *   the sandboxes that are actually stopped (see `stoppedSandboxProjects`).
  *
  * - **It does not offer an idle timeout.** A timeout cannot tell "the group is
  *   still being written" from "the group is finished", so it would record calls
@@ -74,9 +74,15 @@ export function writtenCalls(lines, sessionId) {
  * those totals, which let a stranded call look already-recorded and skip it
  * silently — the one outcome this exists to prevent.
  *
- * `transcripts` is `[{ path, sessionId }]`, the copies the store already owns a
- * turn for. `recordedSpanIdsFor(sessionId)` returns the `span_id`s recorded for
- * that session. `parse(path)` returns the parsed transcript lines.
+ * `transcripts` is `[{ path, sessionId, storeSession }]`, the copies the store
+ * already owns a turn for. The two ids are not the same value: `sessionId` is
+ * the transcript's own uuid, which the adapter files each call's `span_id`
+ * under, while `storeSession` is the id the store keys the session by — for a
+ * sandbox copy that is its `rtp-` project, because the live path ingests with
+ * `session: { id: filedUnder }` and `exchangesFromTranscript` then files every
+ * row under `filedUnder`. `storeSession` defaults to `sessionId` for a host
+ * transcript. `recordedSpanIdsFor(storeSession)` returns the `span_id`s
+ * recorded for that session. `parse(path)` returns the parsed transcript lines.
  *
  * Returns the paths worth re-reading as final. An empty list means nothing was
  * left open — which, for a session whose calls are all present, is the whole
@@ -86,11 +92,14 @@ export function transcriptsToFinalize({ transcripts = [], recordedSpanIdsFor = (
   const out = [];
   for (const entry of transcripts) {
     if (!entry?.path || !entry.sessionId) continue;
+    const storeSession = entry.storeSession ?? entry.sessionId;
     let lines;
     try { lines = parse(entry.path); } catch { continue; }
+    // The span ids are filed under the transcript's own uuid, never the store
+    // key: the adapter derives them from the session the lines carry.
     const written = callIdsIn(lines, entry.sessionId);
     if (!written.size) continue;
-    const recorded = recordedSpanIdsFor(entry.sessionId) ?? new Set();
+    const recorded = recordedSpanIdsFor(storeSession) ?? new Set();
     // Any call the transcript holds that the store does not is a call lost to
     // the termination. An intact transcript has none, and records nothing.
     for (const id of written) {
@@ -113,10 +122,11 @@ export function transcriptsToFinalize({ transcripts = [], recordedSpanIdsFor = (
  *   restart inserts a new container row for the same project, so an ended row
  *   beside a running one is a sandbox that came back — finalizing it would
  *   truncate the call the restarted container is writing.
- * - **The key is the project, not the container.** Transcript copies live in a
- *   directory named for the container (`rtp-…`), but the exchanges inside belong
- *   to a session keyed by the project. Recovery has to join the two, or it looks
- *   up a session that never recorded anything and finds nothing.
+ * - **The key is the project, not the container.** `runtime_sandboxes.id` is the
+ *   64-hex container id, but the transcripts live in a directory named for the
+ *   project (`rtp-…`) and the exchanges inside belong to a session keyed by that
+ *   same project. Recovery has to join on the project, or it looks up a session
+ *   that never recorded anything and finds nothing.
  */
 export function stoppedSandboxProjects({ projects = [] } = {}) {
   return new Set((projects ?? [])
@@ -135,6 +145,10 @@ export function stoppedSandboxProjects({ projects = [] } = {}) {
  * and this file has no such signal to offer.
  */
 export function sandboxCopiesToFinalize({ copies = [], stopped = new Set(), ...rest } = {}) {
-  const eligible = (copies ?? []).filter((copy) => copy?.projectId && stopped.has(copy.projectId));
+  const eligible = (copies ?? []).filter((copy) => copy?.projectId && stopped.has(copy.projectId))
+    // The store keys a sandbox session by its `rtp-` project, because the live
+    // path ingests with `session: { id: filedUnder }`. `sessionId` stays the
+    // transcript's own uuid, which is what the span ids are filed under.
+    .map((copy) => ({ ...copy, storeSession: copy.projectId }));
   return transcriptsToFinalize({ transcripts: eligible, ...rest });
 }

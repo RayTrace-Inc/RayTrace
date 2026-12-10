@@ -1199,24 +1199,26 @@ async function recoverStrandedSandboxTurns() {
   // off the event loop: the projects directory can hold thousands of
   // transcripts, and a full parse of all of them at every start is what the
   // first version did.
+  //
+  // The store keys a sandbox session by its `rtp-` project, not by the
+  // transcript's uuid: the live path calls
+  // `ingestClaudeCode(path, { session: { id: filedUnder } })` and
+  // `exchangesFromTranscript` then files every row under `filedUnder`, which is
+  // the `sandboxes.json` key — the project. Matching this set against the
+  // filename's uuid was never true, so the pass returned before opening a file.
   const wantedSessions = new Set(db.sessionsWithUnfinishedTurns().map((row) => row.sessionId));
   if (!wantedSessions.size) return;
-  // The transcript directory is named for the `rtp-` project, not the 64-hex
-  // container: the bridge files copies under the `sandboxes.json` key, which is
-  // the project id (`appendSandboxTranscript(filedUnder)`), while
-  // `runtime_sandboxes.id` is the container id (`ensureSandbox` stores it that
-  // way, and the forwarder only accepts a 64-hex container beside an `rtp-`
-  // project). Reading `join(sandboxTranscripts, box.id)` asked for a 64-hex
-  // directory that never exists.
+  // Each copy carries two ids. The directory is named for the `rtp-` project,
+  // and each file inside is named for the transcript's own uuid; the store
+  // lookups want the project, the span ids are filed under the uuid.
   const copies = [];
   for (const projectId of stopped) {
+    if (!wantedSessions.has(projectId)) continue;
     const dir = join(sandboxTranscripts, projectId);
     if (!existsSync(dir)) continue;
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (!item.isFile() || !item.name.endsWith('.jsonl')) continue;
-      const sessionId = item.name.slice(0, -'.jsonl'.length);
-      if (!wantedSessions.has(sessionId)) continue;
-      copies.push({ path: join(dir, item.name), sessionId, projectId });
+      copies.push({ path: join(dir, item.name), sessionId: item.name.slice(0, -'.jsonl'.length), projectId });
     }
   }
   if (!copies.length) return;
@@ -1226,10 +1228,16 @@ async function recoverStrandedSandboxTurns() {
     // Per span_id, not per count: the store's exchange total includes calls the
     // proxy captured from the wire, so a count comparison can skip a stranded
     // call as though it were already recorded.
-    recordedSpanIdsFor: (sessionId) => db.recordedSpanIdsForSession(sessionId),
+    recordedSpanIdsFor: (storeSession) => db.recordedSpanIdsForSession(storeSession),
     parse: (path) => parseTranscript(readFileSync(path, 'utf8')),
   });
-  for (const path of wanted) ingestClaudeCode(path, { final: true });
+  for (const path of wanted) {
+    // The same session the live path would have used, so the recovered call
+    // lands in the sandbox's run instead of a new session named after the uuid,
+    // and `attributeLateProcesses` runs for it.
+    const copy = copies.find((entry) => entry.path === path);
+    ingestClaudeCode(path, { final: true, session: { id: copy.projectId, startedAt: await sandboxes.createdAt(copy.projectId) } });
+  }
   if (wanted.length) console.log(`Recovered ${wanted.length} sandbox transcript(s) left open by an agent that stopped without finishing.`);
 }
 

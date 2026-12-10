@@ -228,35 +228,56 @@ test('the store reports unfinished turns and per-session span ids', () => withSt
   assert.ok(unfinished.some((row) => row.sessionId === session), 'the killed turn is unfinished');
 }));
 
-test('a real stopped sandbox is found under the rtp- project the bridge filed it by', () => withStore(async (store) => {
-  // Nothing is stubbed. A real row is what `gvisor-forwarder` records:
-  // `SANDBOX_ID = /^rt[pf]-[a-f0-9]{32}$/` is the project, and
-  // `CONTAINER_ID = /^[a-f0-9]{64}$/` is the container, so `ensureSandbox` stores
-  // `id = <64 hex>` and `project_id = <rtp-…>`. The transcript directory is named
-  // for the project, because the bridge files copies under the `sandboxes.json`
-  // key. Keying recovery by the container id asked for a 64-hex directory that
-  // never exists, so it never found a transcript at all.
+test('a stranded sandbox call is recovered under the rtp- session the bridge filed it by', () => withStore(async (store) => {
+  // Nothing here is stubbed but the clock of the parse: the rows are filed the
+  // way the live sandbox path files them, and the transcript is read from a
+  // real file. The two ids are different values on purpose.
+  //
+  // `gvisor-forwarder` accepts only an `rtp-` project beside a 64-hex
+  // container, so `ensureSandbox` stores `id = <64 hex>`, `project_id = <rtp>`.
+  // The bridge names the directory for the `sandboxes.json` key (the project)
+  // and ingests with `session: { id: filedUnder }`, so every row's
+  // `session_id` — and the store's `external_session_id` — is the project,
+  // while the transcript's own uuid only reaches `span_id`/`trace_id`.
   const PROJECT = 'rtp-4b1c8e2a9f7d3c5b6a8e0d2f4c7b9a13';
   const CONTAINER = 'a3f1c9d2e8b746508c2a1f9e3d7b4a6c8e0f2b5d9a1c3e7f6b4d8a0c2e5f9b1d';
-  assert.match(CONTAINER, /^[a-f0-9]{64}$/, 'the container must be 64 hex, as the forwarder requires');
-  assert.match(PROJECT, /^rt[pf]-[a-f0-9]{32}$/, 'the project must be an rtp- id');
+  const UUID = '9f2c7a4e-1b3d-4c8a-9e5f-7a2b6c8d4e10';
+  assert.match(CONTAINER, /^[a-f0-9]{64}$/, 'the forwarder requires a 64-hex container');
+  assert.match(PROJECT, /^rt[pf]-[a-f0-9]{32}$/, 'the forwarder requires an rtp- project');
+
+  const lines = killedMidTurn().map((line) => ({ ...line, sessionId: UUID }));
+  // The live path: `exchangesFromTranscript(lines, { sessionId: filedUnder })`.
+  for (const row of exchangesFromTranscript(lines, { sessionId: PROJECT })) store.recordExchange(row);
 
   store.recordProcessStart({ containerId: CONTAINER, projectId: PROJECT, raw: { pid: 1, process_start_ns: '1' } });
   store.loseOpenProcesses({ containerId: CONTAINER, reason: 'sandbox destroyed', ended: true });
 
-  const states = store.sandboxStates();
-  assert.equal(states.length, 1);
-  assert.equal(states[0].id, CONTAINER, 'the row id is the 64-hex container');
-  assert.equal(states[0].projectId, PROJECT, 'the project is the rtp- id the directory is named for');
-
   const stopped = stoppedSandboxProjects({ projects: store.sandboxProjects() });
-  assert.deepEqual([...stopped], [PROJECT], 'recovery must key on the rtp- project, not the container');
+  assert.deepEqual([...stopped], [PROJECT], 'recovery keys on the rtp- project, not the container');
 
-  // The directory the bridge writes is named for the project, not the
-  // container: `appendSandboxTranscript` is called with the `sandboxes.json`
-  // key. A 64-hex directory never exists, which is why the old join found
-  // nothing.
-  assert.ok(!PROJECT.includes(CONTAINER), 'the transcript directory is named for the project');
+  // 1. The store's unfinished-turn lookup answers with the project, never the
+  //    uuid. Matching the uuid was never true, so the pass returned early.
+  const wanted = new Set(store.sessionsWithUnfinishedTurns().map((row) => row.sessionId));
+  assert.ok(wanted.has(PROJECT), 'the sandbox session is keyed by its rtp- project');
+  assert.ok(!wanted.has(UUID), 'the transcript uuid is not a store session id');
+
+  // 2. The copy carries both ids, and only the project is used for lookups.
+  const copy = { path: '/t/box/s.jsonl', sessionId: UUID, projectId: PROJECT };
+  const picked = sandboxCopiesToFinalize({
+    copies: [copy],
+    stopped,
+    recordedSpanIdsFor: (storeSession) => {
+      assert.equal(storeSession, PROJECT, 'recorded span ids are looked up by the project');
+      return store.recordedSpanIdsForSession(storeSession);
+    },
+    parse: () => lines,
+  });
+  assert.deepEqual(picked, ['/t/box/s.jsonl'], 'the trailing call is stranded, so the copy is re-read');
+
+  // 3. Re-read as final under the project, the way the live path would have.
+  for (const row of exchangesFromTranscript(lines, { final: true, sessionId: PROJECT })) store.recordExchange(row);
+  const stranded = [...callIdsIn(lines, UUID)].find((id) => !store.recordedSpanIdsForSession(PROJECT).has(id));
+  assert.equal(stranded, undefined, 'the interrupted call is now on file under the rtp- session');
 }));
 
 test('a restarted sandbox is not recovered while a container under its project still runs', () => withStore(async (store) => {
