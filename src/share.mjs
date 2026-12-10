@@ -7,12 +7,15 @@ const DASHBOARD = process.env.RAYTRACE_DASHBOARD_URL || 'https://app.raytracer.s
 const say = (line = '') => console.log(line);
 
 export function formatTimeLeft(expiresEpoch) {
-  const leftSec = Math.round(expiresEpoch - Date.now() / 1000);
+  // Floor, not round: a link with 40 seconds left has not been alive for a
+  // minute yet, and rounding it up to "1 min" reads as a link that was just
+  // created. Flooring also keeps "0 min" from appearing at all.
+  const leftSec = Math.floor(expiresEpoch - Date.now() / 1000);
   if (leftSec <= 0) return 'expired';
-  const min = Math.round(leftSec / 60);
+  if (leftSec < 60) return `${leftSec} s`;
+  const min = Math.floor(leftSec / 60);
   if (min < 60) return `${min} min`;
-  const hr = Math.round(min / 60);
-  return `${hr} h`;
+  return `${Math.floor(min / 60)} h`;
 }
 
 export async function sharePrompt(traceId, { sandboxId, allowFork = false } = {}) {

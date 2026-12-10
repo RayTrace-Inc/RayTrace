@@ -22,6 +22,7 @@ import { accessToken, account, openUrl, startDeviceLogin } from './auth.mjs';
 import { call, hasApiKeyOverride } from './api.mjs';
 import { betaEnds, formatCreditDeadline } from './beta.mjs';
 import { findLima, LIMA_VERSION } from './lima.mjs';
+import { formatAge } from './text-safe.mjs';
 import { windowsWslAdvice } from './windows-wsl.mjs';
 import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './local-sandbox.mjs';
 import { install, paths } from './paths.mjs';
@@ -321,8 +322,7 @@ async function login() {
 
 function describe(box) {
   const created = typeof box.created === 'number' ? box.created * 1000 : Date.parse(box.created);
-  const minutes = Number.isFinite(created) ? Math.round((Date.now() - created) / 60000) : null;
-  const age = minutes === null ? '' : `, ${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} old`;
+  const age = Number.isFinite(created) ? `, ${formatAge(Date.now() - created)} old` : '';
   const tags = [];
   if (box.parent_sandbox_id) tags.push(`from ${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}`);
   if (box.master_name) tags.push(`master ${box.master_name}${box.master_version ? ` v${box.master_version}` : ''}`);
@@ -334,10 +334,9 @@ function describe(box) {
 }
 
 function describeLocal(box) {
-  const minutes = Math.round((Date.now() - Date.parse(box.created)) / 60000);
   const lineage = box.parent_sandbox_id ? `, branched from ${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
   const origin = box.root ? `, from ${box.root}` : '';
-  return `${box.name}  ${box.status}  local, ${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} old  (${box.id}${origin}${lineage})`;
+  return `${box.name}  ${box.status}  local, ${formatAge(Date.now() - Date.parse(box.created))} old  (${box.id}${origin}${lineage})`;
 }
 
 async function listSandboxes() {

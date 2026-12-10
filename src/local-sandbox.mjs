@@ -17,6 +17,7 @@ import { basename, join, posix } from 'node:path';
 import { AGENTS } from './agents.mjs';
 import { paths } from './paths.mjs';
 import { portInUse, runningPid, start as startProxy, stop as stopProxy } from './proxy-process.mjs';
+import { formatAge } from './text-safe.mjs';
 import { bridgePortOf, portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
@@ -539,9 +540,8 @@ export async function list() {
   const { vmRunning: running, sandboxes } = localSandboxes();
   if (!sandboxes.length) { say('No local sandboxes. Create one from a Git repository: raytrace sandbox create --local'); return; }
   for (const box of sandboxes) {
-    const age = Math.round((Date.now() - Date.parse(box.created)) / 60000);
     const parentTag = box.parent_sandbox_id ? `  from:${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
-    say(`${box.name.padEnd(20)}  ${box.status.padEnd(8)}  ${box.id}${parentTag}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old, local)`);
+    say(`${box.name.padEnd(20)}  ${box.status.padEnd(8)}  ${box.id}${parentTag}  (${formatAge(Date.now() - Date.parse(box.created))} old, local)`);
   }
   if (!running) say(`\nThe RayTrace VM is stopped; \`raytrace sandbox start <name>\` starts it.`);
 }
