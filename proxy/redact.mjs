@@ -212,6 +212,91 @@ function redactAssignments(text, bump) {
   return outCursor > 0 ? out + text.slice(outCursor) : text;
 }
 
+/**
+ * Secrets behind a named flag of a program that means it, where the generic
+ * assignment rule does not reach: `redis-cli -a`/`--pass`, `az --account-key`,
+ * `gh auth login --with-token`, `openssl -pass pass:`, and `curl -H "Cookie:"`.
+ * Long flags are matched by name; short ones only for the program they belong
+ * to. Values, not flag names, are replaced. Scanned linearly.
+ */
+function redactFlaggedSecrets(text, bump) {
+  const n = text.length;
+  const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+  const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
+  const FLAGS = [
+    { flag: '-a', programs: /^redis-cli$/ },
+    { flag: '--pass', programs: /^redis-cli$/ },
+    { flag: '--account-key', programs: /^az$/ },
+    { flag: '--with-token', programs: /^gh$/, rest: /^\s*</ },
+    { flag: '-pass', programs: /^openssl$/, prefix: /^(?:pass:)?/ },
+    { flag: '-H', programs: /^curl$/, header: 'cookie' },
+  ];
+  const found = [];
+  for (let i = 0; i < n; i += 1) {
+    if (text.charCodeAt(i) !== 45) continue; // '-'
+    if (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1))) continue;
+    const rule = FLAGS.find((r) => text.startsWith(r.flag, i) && !text.startsWith(`${r.flag}-`, i));
+    if (!rule) continue;
+    let valueStart = i + rule.flag.length;
+    if (valueStart < n && text.charCodeAt(valueStart) === 61) valueStart += 1; // '='
+    while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
+    if (valueStart >= n) continue;
+    const lineStart = text.lastIndexOf('\n', i) + 1;
+    const words = text.slice(lineStart, i).trim().split(/\s+/);
+    const at = words.findIndex((w) => rule.programs.test(w.split('/').pop()));
+    if (at < 0) continue;
+    if (rule.rest) continue; // the secret comes from a file, not the command line
+    // `gh auth login --with-token` only reads stdin; a value after it is not a token.
+    // Inside an HTTP header the secret is the value of the named header.
+    if (rule.header) {
+      const quoted = text.charCodeAt(valueStart) === 34 || text.charCodeAt(valueStart) === 39;
+      if (quoted) valueStart += 1;
+      const header = new RegExp(`^${rule.header}\\s*:\\s*`, 'i');
+      const match = header.exec(text.slice(valueStart, valueStart + 32));
+      if (!match) continue;
+      valueStart += match[0].length;
+      // Stop at the end of the command, so a second header on the same line
+      // is not swallowed.
+      let valueEnd = valueStart;
+      while (valueEnd < n) {
+        const c = text.charCodeAt(valueEnd);
+        if (CODE_QUOTE(c) || c === 32 || c === 9) break;
+        valueEnd += 1;
+      }
+      if (valueEnd - valueStart < 8) continue;
+      found.push([valueStart, valueEnd]);
+      i = valueEnd;
+      continue;
+    }
+    if (rule.prefix) {
+      const prefix = rule.prefix.exec(text.slice(valueStart, valueStart + 8));
+      if (prefix) valueStart += prefix[0].length;
+      else if (rule.prefix.source !== '^(?:)?') continue;
+    }
+    if (CODE_QUOTE(text.charCodeAt(valueStart))) valueStart += 1;
+    let valueEnd = valueStart;
+    while (valueEnd < n) {
+      const c = text.charCodeAt(valueEnd);
+      if (CODE_SPACE(c) || CODE_QUOTE(c)) break;
+      valueEnd += 1;
+    }
+    if (valueEnd - valueStart < 6) continue;
+    const value = text.slice(valueStart, valueEnd);
+    if (value[0] === '$' || value.startsWith('[REDACTED')) continue;
+    found.push([valueStart, valueEnd]);
+    i = valueEnd;
+  }
+  if (!found.length) return text;
+  let out = '';
+  let outCursor = 0;
+  for (const [start, end] of found) {
+    bump('secret');
+    out += text.slice(outCursor, start) + marker('secret');
+    outCursor = end;
+  }
+  return out + text.slice(outCursor);
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
@@ -388,6 +473,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       envPattern.lastIndex = 0;
       text = text.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
     }
+    text = redactFlaggedSecrets(text, bump);
     if (assignments) text = redactAssignments(text, bump);
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
