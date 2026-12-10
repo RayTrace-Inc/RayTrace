@@ -29,8 +29,13 @@ export function formatCreditDeadline(iso, now = Date.now()) {
   const label = when.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const ms = when.getTime() - now;
   if (ms <= 0) return `${label} (expired)`;
-  const hours = Math.round(ms / 3_600_000);
-  return `${label} (about ${hours <= 1 ? '1 hour' : `${hours} hours`} left)`;
+  // Floor, and say minutes under an hour: a free sandbox granted for 3 days
+  // was reported as "about 1 hour left" even with 5 minutes on it, because the
+  // rounding floored nothing and anything under an hour collapsed to "1 hour".
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 60) return `${label} (about ${minutes <= 1 ? '1 minute' : `${minutes} minutes`} left)`;
+  const hours = Math.floor(minutes / 60);
+  return `${label} (about ${hours === 1 ? '1 hour' : `${hours} hours`} left)`;
 }
 
 /** Signed-in check that never starts a login flow and never touches a code. */

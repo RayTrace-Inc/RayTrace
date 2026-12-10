@@ -217,3 +217,26 @@ test('the end of a free beta sandbox is beta_ends_at, or credit_expires_at from 
   assert.equal(betaEnds({}), null);
   assert.equal(betaEnds(null), null);
 });
+
+test('formatCreditDeadline: minutes under an hour are minutes, not "1 hour"', () => {
+  // A free sandbox granted for 3 days was reported as "about 1 hour left" even
+  // with 5 minutes on it, because everything under an hour collapsed.
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const at = (min) => new Date(now + min * 60_000).toISOString();
+  assert.match(formatCreditDeadline(at(5), now), /about 5 minutes left/);
+  assert.match(formatCreditDeadline(at(40), now), /about 40 minutes left/);
+  assert.match(formatCreditDeadline(at(59), now), /about 59 minutes left/);
+  assert.match(formatCreditDeadline(at(0.5), now), /about 1 minute left/);
+  // An hour and up floors, so 90 min is not 2 hours.
+  assert.match(formatCreditDeadline(at(60), now), /about 1 hour left/);
+  assert.match(formatCreditDeadline(at(90), now), /about 1 hour left/);
+  assert.match(formatCreditDeadline(at(150), now), /about 2 hours left/);
+  assert.match(formatCreditDeadline(at(3 * 24 * 60), now), /about 72 hours left/);
+});
+
+test('formatCreditDeadline: a past deadline still says expired, with no negative', () => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  const past = new Date(now - 3_600_000).toISOString();
+  assert.match(formatCreditDeadline(past, now), /\(expired\)/);
+  assert.doesNotMatch(formatCreditDeadline(past, now), /-\d|about/);
+});
