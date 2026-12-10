@@ -558,7 +558,9 @@ function expandBraces(pattern) {
   for (const part of parts) {
     for (const expanded of expandBraces(`${pattern.slice(0, open)}${part}${pattern.slice(close + 1)}`)) {
       results.push(expanded);
-      if (results.length >= MAX_GLOB_EXPANSIONS) return results;
+      if (results.length > MAX_GLOB_EXPANSIONS) {
+        throw new Error(`brace expansion exceeds the ${MAX_GLOB_EXPANSIONS}-pattern limit`);
+      }
     }
   }
   return results;

@@ -26,6 +26,15 @@ function tempDir(t, prefix = 'raytrace-policy-') {
 
 const policy = (text) => parseFilePolicy(text);
 
+test('rejects a brace pattern that exceeds the expansion limit', () => {
+  const names = Array.from({ length: 65 }, (_, i) => `secret${i}`).join(',');
+  assert.throws(() => policy(`rules:\n  - pattern: "{${names}}/**"\n    action: deny\n`), /expansion.*64/i);
+  assert.throws(() => policy('rules:\n  - pattern: "{a,b,c}{a,b,c}{a,b,c}{a,b,c}/**"\n    action: deny\n'), /expansion.*64/i);
+  const allowed = Array.from({ length: 64 }, (_, i) => `secret${i}`).join(',');
+  const parsed = policy(`rules:\n  - pattern: "{${allowed}}/**"\n    action: deny\n`);
+  assert.equal(evaluateFileAccess(parsed, 'secret63/key', { workspaceRoot: '/workspace' }).action, 'deny');
+});
+
 // ---------------------------------------------------------------------------
 // Format and discovery
 // ---------------------------------------------------------------------------
