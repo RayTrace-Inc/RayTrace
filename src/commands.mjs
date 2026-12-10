@@ -9,6 +9,7 @@ import { checkRunningPid, dashboardLink, healthy, portInUse, PROXY_API, proxyApi
 import { HOOK_COMMAND, hookState, setHook } from './claude-code.mjs';
 import { ask, askSecret, confirm, interactive } from './prompt.mjs';
 import { normalizeLocalUrl } from '../proxy/providers.mjs';
+import { openExternalUrl } from './terminal.mjs';
 
 const say = (line = '') => console.log(line);
 const CLOUD_URL = 'https://app.raytracer.si';
@@ -21,11 +22,7 @@ function onPath(name) {
   }));
 }
 
-function openUrl(url) {
-  const [command, args] = process.platform === 'darwin' ? ['open', [url]]
-    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
-  spawn(command, args, { stdio: 'ignore', detached: true }).on('error', () => say(`Open ${url} in your browser.`)).unref();
-}
+const openUrl = (url) => openExternalUrl(url, { say });
 
 // Claude Code's folder, in one order for setup, status, doctor and uninstall:
 // CLAUDE_CONFIG_DIR, else the folder setup saved (a shell without the variable

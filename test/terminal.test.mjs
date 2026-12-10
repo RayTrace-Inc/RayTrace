@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shellQuote, terminalCandidates, winQuote } from '../src/terminal.mjs';
+import { browserCommand, openExternalUrl, shellQuote, terminalCandidates, winQuote } from '../src/terminal.mjs';
 
 test('shellQuote: leaves safe tokens unquoted', () => {
   for (const token of ['raytrace', './bin/raytrace.mjs', 'http://127.0.0.1:8797']) {
@@ -72,4 +72,37 @@ test('terminalCandidates on win32 passes args cleanly to wt and verbatim to cmd 
   assert.equal(cmdOnly[0][1], 'cmd');
   assert.equal(cmdOnly[0][3].windowsVerbatimArguments, true);
   assert.doesNotMatch(cmdOnly[0][2][2], /\\"/);
+});
+
+test('browserCommand and openExternalUrl avoid cmd.exe on win32 and reject non-http(s) URLs', () => {
+  const oauthUrl = 'https://auth.raytracer.si/device?user_code=ABCD-EFGH&token=x&cmd=calc.exe';
+  assert.deepEqual(browserCommand(oauthUrl, 'win32'), [
+    'rundll32',
+    ['url.dll,FileProtocolHandler', oauthUrl],
+  ]);
+  assert.deepEqual(browserCommand(oauthUrl, 'darwin'), ['open', [oauthUrl]]);
+  assert.deepEqual(browserCommand(oauthUrl, 'linux'), ['xdg-open', [oauthUrl]]);
+
+  for (const unsafe of ['file:///etc/passwd', 'javascript:alert(1)', 'ms-msdt:id', 'not a url', '']) {
+    assert.equal(browserCommand(unsafe, 'win32'), null, unsafe);
+  }
+
+  const calls = [];
+  const messages = [];
+  const ok = openExternalUrl(oauthUrl, {
+    platform: 'win32',
+    say: (line) => messages.push(line),
+    spawnImpl: (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      return { on() {}, unref() {} };
+    },
+  });
+  assert.equal(ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'rundll32');
+  assert.deepEqual(calls[0].args, ['url.dll,FileProtocolHandler', oauthUrl]);
+  assert.deepEqual(messages, []);
+
+  assert.equal(openExternalUrl('file:///etc/passwd', { platform: 'win32', say: (line) => messages.push(line) }), false);
+  assert.equal(messages[0], 'Open file:///etc/passwd in your browser.');
 });

@@ -12,8 +12,10 @@ import {
   STAR_PROMPT_THRESHOLD,
   STAR_URL,
   WEBSITE_URL,
+  openBrowser,
   starQuestion,
 } from '../src/star.mjs';
+import { openUrl as authOpenUrl } from '../src/auth.mjs';
 import { starPromptStatus } from '../proxy/star-prompt.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { setup } from '../src/commands.mjs';
@@ -316,4 +318,19 @@ describe('raytrace setup does not show the old star prompt', { concurrency: fals
       rmSync(claude, { recursive: true, force: true });
     }
   });
+});
+
+test('openBrowser and auth.openUrl delegate to shell-free win32 launcher without cmd.exe', () => {
+  const launched = [];
+  const url = 'https://app.raytracer.si/auth?a=1&b=2';
+  const stub = (cmd, args) => {
+    launched.push({ cmd, args });
+    return { on() {}, unref() {} };
+  };
+  assert.equal(openBrowser(url, () => {}, { platform: 'win32', spawnImpl: stub }), true);
+  assert.equal(authOpenUrl(url, { platform: 'win32', spawnImpl: stub }), true);
+  assert.deepEqual(launched, [
+    { cmd: 'rundll32', args: ['url.dll,FileProtocolHandler', url] },
+    { cmd: 'rundll32', args: ['url.dll,FileProtocolHandler', url] },
+  ]);
 });

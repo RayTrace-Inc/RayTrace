@@ -1,10 +1,10 @@
 // Interactive one-time GitHub star prompt shown once a user has recorded at
 // least STAR_PROMPT_THRESHOLD prompts across all agents. State lives in
 // ~/.raytrace/star-prompt.json and is shared with the local dashboard popup.
-import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { paths } from './paths.mjs';
 import { confirm as promptConfirm } from './prompt.mjs';
+import { openExternalUrl } from './terminal.mjs';
 import {
   STAR_ACTIONS,
   STAR_PROMPT_FILE,
@@ -63,16 +63,8 @@ export async function recordedPromptCount(dbFile = paths.database) {
 }
 
 /** Open `url` in the user's default browser, falling back to printing it. */
-export function openBrowser(url, say = console.log) {
-  const [command, args] = process.platform === 'darwin' ? ['open', [url]]
-    : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
-  try {
-    const child = spawn(command, args, { stdio: 'ignore', detached: true });
-    child.on('error', () => say(`Open ${url} in your browser.`));
-    child.unref();
-  } catch {
-    say(`Open ${url} in your browser.`);
-  }
+export function openBrowser(url, say = console.log, options = {}) {
+  return openExternalUrl(url, { say, ...options });
 }
 
 export const starQuestion = (prompts) =>
