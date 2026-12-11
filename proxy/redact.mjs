@@ -273,6 +273,9 @@ function redactSpacedFlags(text, bump) {
     const valStart = j;
     // Already masked: the marker's `]` would otherwise end the value early.
     if (text.slice(valStart, valStart + 9).toLowerCase() === '[redacted') continue;
+    // Another flag, not a value: `psql --password --username postgres` uses
+    // --password as a boolean. Same rule as FLAG_SECRET in src/report.mjs.
+    if (text.charCodeAt(valStart) === 45) continue;
     let valEnd = valStart;
     while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
     const value = text.slice(valStart, valEnd);

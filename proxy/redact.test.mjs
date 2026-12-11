@@ -569,6 +569,10 @@ test('a secret-named flag followed by a space is masked like its = form', () => 
     `cli --token\n${secret}`,
     'cli --password changeme',
     `cli --token ${marker('secret')}`,
+    // A boolean flag is followed by another flag, not a value.
+    'psql --password --username postgres',
+    'pg_dump --no-password --host-name db.internal',
+    'gcloud run deploy --token --allow-unauthenticated',
   ]) {
     assert.equal(redact(safe).text, safe, safe);
   }
