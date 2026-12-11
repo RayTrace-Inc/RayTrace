@@ -240,6 +240,36 @@ def _read_sandbox_token(container):
         return ''
     return tok if TOKEN.fullmatch(tok) else ''
 
+_STOP_AGENTS_SCRIPT = (
+    'import os, signal\n'
+    'for pid in os.listdir("/proc"):\n'
+    '    if not pid.isdigit():\n'
+    '        continue\n'
+    '    try:\n'
+    '        comm = open(f"/proc/{pid}/comm").read().strip()\n'
+    '    except OSError:\n'
+    '        continue\n'
+    '    if comm in ("opencode", "opencode.exe", "hermes"):\n'
+    '        try:\n'
+    '            os.kill(int(pid), signal.SIGTERM)\n'
+    '        except OSError:\n'
+    '            pass\n'
+)
+
+
+def _stop_agents(container):
+    """Stops agent processes already running in the sandbox. Agent servers
+    cache their config in memory, so a rewritten bridge/model config only
+    takes effect on the next launch; without this the old endpoint keeps
+    being used until someone notices. Best-effort: failing to stop a
+    process must never fail create/start. Runs as the node user, whose
+    processes these are (root cannot signal them under gVisor)."""
+    try:
+        subprocess.run(['docker', 'exec', '-u', '1000', container, '/usr/bin/python3', '-I', '-c',
+                        _STOP_AGENTS_SCRIPT], capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
 # Managed Hermes config (/etc/hermes/config.yaml, copied into an isolated
 # HERMES_HOME at launch): pins main and every auxiliary task to the sandbox
 # bridge so env-profile keys or ~/.hermes config/auth cannot bypass recording.
@@ -302,6 +332,7 @@ def install_claude_hooks(container, hook):
                           ('/etc/opencode/opencode.json', opencode_config(bridge(), tok)),
                           ('/etc/hermes/config.yaml', hermes_config(bridge(), tok))):
         write_as_root(container, path, content)
+    _stop_agents(container)
 
 def write_as_root(container, path, content):
     """A root-owned file inside a running sandbox, which its agent can read and not change."""
@@ -1319,6 +1350,7 @@ def set_token(sid, token):
             info = tarfile.TarInfo('.gitconfig'); info.uid = info.gid = 1000; info.mode = 0o600; info.size = len(gitconfig)
             tar.addfile(info, io.BytesIO(gitconfig))
         run('docker', 'cp', '-a', '-', sid + ':/home/node', input=buf.getvalue())
+    _stop_agents(sid)
 
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""

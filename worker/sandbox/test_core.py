@@ -820,5 +820,26 @@ class HermesSandboxTests(unittest.TestCase):
         self.assertNotIn('OPENAI_API_KEY', cmd)
 
 
+class StopAgentsTests(unittest.TestCase):
+    def test_stop_agents_kills_opencode_and_hermes_as_node_user(self):
+        with mock.patch('subprocess.run') as run:
+            mechanics._stop_agents(SID)
+        args = run.call_args[0][0]
+        self.assertEqual(args[:5], ['docker', 'exec', '-u', '1000', SID])
+        self.assertIn('opencode.exe', args[-1])
+        self.assertIn('hermes', args[-1])
+        self.assertIn('SIGTERM', args[-1])
+
+    def test_set_token_stops_agents_after_writing_configs(self):
+        calls = []
+        with mock.patch.object(mechanics, 'write_home_files'), \
+                mock.patch.object(mechanics, 'run'), \
+                mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799'), \
+                mock.patch.object(mechanics, 'write_as_root'), \
+                mock.patch('subprocess.run', side_effect=lambda cmd, **kw: calls.append(cmd)):
+            mechanics.set_token(SID, 'a' * 48)
+        self.assertTrue(any('-u' in cmd and '1000' in cmd and any('opencode' in str(part) for part in cmd) for cmd in calls))
+
+
 if __name__ == '__main__':
     unittest.main()
