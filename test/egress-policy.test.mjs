@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { discoverEgressPolicyPath, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
+import { discoverEgressPolicyPath, egressForSandbox, evaluateCallEgressViolations, evaluateEgress, loadEgressPolicy, parseEgressPolicy, refusedByPolicy } from '../src/egress-policy.mjs';
+import { applyEgressPolicy } from '../src/local-sandbox.mjs';
 
 test('egress reports apply CIDR rules to resolved addresses without dropping host context', () => {
   const policy = parseEgressPolicy('mode: audit\ndefault: allow\nrules:\n  - action: deny\n    cidr: 10.0.0.0/8\n');
@@ -39,7 +40,7 @@ test('parseEgressPolicy defaults to audit, warns on enforce, and rejects invalid
 
   const enf = parseEgressPolicy('mode: enforce\ndefault: deny\nrules: []\n');
   assert.equal(enf.warnings.length, 1);
-  assert.match(enf.warnings[0], /not active yet/);
+  assert.match(enf.warnings[0], /only in local sandboxes/);
 
   assert.throws(() => parseEgressPolicy('mode: invalid\n'), /mode must be/);
   assert.throws(() => parseEgressPolicy('default: maybe\n'), /default must be/);
@@ -399,4 +400,42 @@ test('RT-BUG-070: formatTraceMarkdown and exportCommand report egress_policy_err
   assert.equal(jsonOut.trace.egress_policy_error, errorMsg);
   const htmlOut = formatTraceHtml({ ...baseTrace, egress_policy_error: errorMsg });
   assert.match(htmlOut, /egress policy unreadable/);
+});
+
+test('a local sandbox is given the parsed rules in order, a CIDR as text', () => {
+  const policy = parseEgressPolicy([
+    'mode: enforce', 'default: deny', 'rules:',
+    '  - action: deny', '    cidr: 140.82.113.4',
+    '  - action: allow', '    cidr: 140.82.112.0/20', '    ports: [443, 22]',
+  ].join('\n'));
+  assert.deepEqual(egressForSandbox(policy), {
+    mode: 'enforce', default: 'deny', rules: [
+      { action: 'deny', domain: null, cidr: '140.82.113.4/32', ports: null, label: '140.82.113.4/32' },
+      { action: 'allow', domain: null, cidr: '140.82.112.0/20', ports: [443, 22], label: '140.82.112.0/20 :443,22' },
+    ],
+  });
+  assert.equal(egressForSandbox(null), null);
+});
+
+test('starting a local sandbox sends its project policy, or removes one that is gone', () => {
+  const root = mkdtempSync(join(tmpdir(), 'raytrace-egress-'));
+  try {
+    const sent = [];
+    const run = (args, options) => sent.push([args, JSON.parse(options.input)]);
+    assert.equal(applyEgressPolicy('rtp-x', root, { run }), null);
+    mkdirSync(join(root, '.raytrace'));
+    writeFileSync(join(root, '.raytrace', 'egress.yaml'), 'mode: enforce\ndefault: allow\nrules:\n  - action: deny\n    cidr: 1.2.3.0/24\n');
+    assert.equal(applyEgressPolicy('rtp-x', root, { run }).mode, 'enforce');
+    assert.deepEqual(sent[0], [['set-egress', 'rtp-x'], null]);
+    assert.deepEqual(sent[1][0], ['set-egress', 'rtp-x']);
+    assert.deepEqual(sent[1][1].rules, [{ action: 'deny', domain: null, cidr: '1.2.3.0/24', ports: null, label: '1.2.3.0/24' }]);
+    // A domain rule cannot be enforced in a firewall: refused before anything is sent.
+    writeFileSync(join(root, '.raytrace', 'egress.yaml'), 'mode: enforce\ndefault: deny\nrules:\n  - action: allow\n    domain: "*.github.com"\n');
+    assert.throws(() => applyEgressPolicy('rtp-x', root, { run }), /names a domain.*mode: audit/s);
+    assert.equal(sent.length, 2);
+    writeFileSync(join(root, '.raytrace', 'egress.yaml'), 'mode: audit\ndefault: deny\nrules:\n  - action: allow\n    domain: "*.github.com"\n');
+    assert.equal(applyEgressPolicy('rtp-x', root, { run }).mode, 'audit');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

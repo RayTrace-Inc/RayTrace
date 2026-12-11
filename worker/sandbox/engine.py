@@ -58,6 +58,7 @@ import threading
 import time
 
 import file_scan
+import egress
 import network
 
 CATALOG = Path(__file__).with_name('syscall_catalog.sql')
@@ -547,6 +548,7 @@ class Engine(threading.Thread):
         self.inbox = queue.Queue(maxsize=200_000)
         self.overflowed = float('-inf')
         self.bridge = (frozenset(), float('-inf'))   # RayTrace's own bridge as sandboxes reach it, and when that was read
+        self.egress = {}   # sandbox id -> (its policy file's mtime, the policy): egress.py
         self.boxes = {}
         self.facts = {}          # fact id -> the fact, while it may still grow
         self.dirty = {}          # fact ids to write
@@ -1325,6 +1327,20 @@ class Engine(threading.Thread):
             box.names.clear()
         return row[0] if row else None
 
+    def egress_blocks(self, box, ip, port):
+        """Whether the sandbox's own enforced egress policy rejects ip:port: what
+        its chain in the firewall decides (egress.evaluate), read again when changed."""
+        if not box.sid:
+            return False
+        try:
+            changed = (egress.POLICIES / (box.sid + '.json')).stat().st_mtime_ns
+        except OSError:
+            return False
+        kept = self.egress.get(box.sid)
+        if not kept or kept[0] != changed:
+            kept = self.egress[box.sid] = (changed, egress.load(box.sid))
+        return egress.evaluate(kept[1], ip, port)[0]
+
     def connected(self, box, event):
         if event.get('family') != 'inet':
             return   # a socket file inside the sandbox, or a family that leaves no machine
@@ -1364,6 +1380,8 @@ class Engine(threading.Thread):
             outcome = 'failed' if errno else 'listening'
         elif there.version == 4 and any(there in block for block in REJECTED):
             outcome = 'refused_by_policy'   # the firewall rejects it, whatever a non-blocking call returned
+        elif self.egress_blocks(box, ip, port):
+            outcome = 'refused_by_policy'   # the sandbox's own enforced egress policy (egress.py) rejects it
         else:
             outcome = 'connected' if not errno else 'attempted' if errno == EINPROGRESS else 'failed'
         name = None if listening else self.host_name(box, ip)
