@@ -64,3 +64,7 @@ test('a missing sandbox subcommand shows only sandbox usage', () => {
   assert.doesNotMatch(output, /raytrace setup|raytrace auth|Unknown sandbox command/);
   assert.ok(output.split('\n').length < 20);
 });
+
+test('a typo for eval suggests the eval command', () => {
+  assert.equal(run('evl'), 'Unknown command: evl. Did you mean: raytrace eval?\nRun raytrace help for all commands.');
+});
