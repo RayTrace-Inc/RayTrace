@@ -249,17 +249,33 @@ def activate():
     verify()
 
 
-def verify(seconds=20):
-    """The collector's socket is there and the resolver answers on the gateway, or SystemExit."""
+def verify(seconds=180):
+    """The collector's socket is there and the resolver answers on the gateway, or SystemExit naming what is missing.
+
+    The budget is generous because a first-ever activation on a cold VM can
+    take minutes to bring the units up (observed ~130s), while a warm
+    restart is ready in about a second; the deadline uses a monotonic clock
+    so a system-clock step cannot cut it short or stretch it forever.
+    """
     sys.path.insert(0, str(SOURCE))
     import network as net
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        active = all(subprocess.run(['systemctl', 'is-active', '--quiet', f'raytace-{name}']).returncode == 0 for name in UNITS)
-        if active and Path('/run/raytace/events.sock').exists() and resolves(net.GATEWAY):
+    deadline = time.monotonic() + seconds
+    states = {}
+    socket_ready = dns_ready = False
+    while time.monotonic() < deadline:
+        states = {name: subprocess.run(['systemctl', 'is-active', '--quiet', f'raytace-{name}']).returncode == 0
+                  for name in UNITS}
+        socket_ready = Path('/run/raytace/events.sock').exists()
+        dns_ready = all(states.values()) and socket_ready and resolves(net.GATEWAY)
+        if dns_ready:
             return
         time.sleep(1)
-    raise SystemExit('RayTrace: the collector or the sandbox resolver did not come up.')
+    missing = [f'raytace-{name} inactive' for name, active in states.items() if not active]
+    if not socket_ready:
+        missing.append('collector socket missing')
+    if not dns_ready:
+        missing.append(f'DNS not answering on {net.GATEWAY}')
+    raise SystemExit(f'RayTrace: services did not come up within {seconds}s: {", ".join(missing)}.')
 
 
 def resolves(server):

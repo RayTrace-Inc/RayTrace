@@ -3,10 +3,12 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import collector  # noqa: E402
@@ -693,6 +695,45 @@ class PackageLedger(unittest.TestCase):
         by_call = {f['call_id']: (f['prefix'], f['packages']) for f in self.engine.facts.values() if f['kind'] == 'package'}
         self.assertEqual(by_call['call_pylibs'], ('/tmp/pylibs', [{'name': 'pytest', 'version': '9.2.0'}]))
         self.assertEqual(by_call['call_tmpvenv'], ('/tmp/venv/lib/python3.11/site-packages', [{'name': 'pytest', 'version': '9.2.0'}]))
+
+
+class VerifyTests(unittest.TestCase):
+    """verify(): readiness polling against a monotonic deadline, with the
+    failing condition named on timeout. The clock is faked, so no test
+    waits in real time."""
+
+    def verify_with(self, active, socket_ready, dns_ready, seconds=5):
+        clock = [1000.0]
+
+        def fake_run(args, **kwargs):
+            name = args[-1].removeprefix('raytace-')
+            return subprocess.CompletedProcess(args, 0 if active.get(name, True) else 1)
+
+        def fake_exists(self):
+            return socket_ready if str(self) == '/run/raytace/events.sock' else True
+
+        with mock.patch.object(setup.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.object(setup, 'resolves', return_value=dns_ready), \
+                mock.patch.object(Path, 'exists', fake_exists), \
+                mock.patch.object(setup.time, 'monotonic', lambda: clock[0]), \
+                mock.patch.object(setup.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
+            setup.verify(seconds=seconds)
+        return clock[0]
+
+    def test_ready_immediately(self):
+        self.assertEqual(self.verify_with({}, True, True), 1000.0)
+
+    def test_inactive_unit_is_named_on_timeout(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.verify_with({'collector': False}, True, False)
+        message = str(caught.exception)
+        self.assertIn('raytace-collector inactive', message)
+        self.assertIn('within 5s', message)
+
+    def test_dead_dns_is_named_on_timeout(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.verify_with({}, True, False)
+        self.assertIn('DNS not answering on 172.30.60.1', str(caught.exception))
 
 
 if __name__ == '__main__':
