@@ -45,6 +45,11 @@ test('a sandbox typo suggests only a sandbox command', () => {
   assert.equal(run('sandbox', 'lst'), 'Unknown sandbox command: lst. Did you mean: raytrace sandbox list?\nRun raytrace help for all commands.');
 });
 
+test('typos for models and usage suggest those commands', () => {
+  assert.equal(run('model'), 'Unknown command: model. Did you mean: raytrace models?\nRun raytrace help for all commands.');
+  assert.equal(run('usge'), 'Unknown command: usge. Did you mean: raytrace usage?\nRun raytrace help for all commands.');
+});
+
 test('unrelated commands receive a short error without a suggestion', () => {
   assert.equal(run('unrelated-command'), 'Unknown command: unrelated-command.\nRun raytrace help for all commands.');
   assert.equal(run('sandbox', 'unrelated-command'), 'Unknown sandbox command: unrelated-command.\nRun raytrace help for all commands.');

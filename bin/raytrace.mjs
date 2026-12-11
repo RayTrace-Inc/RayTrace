@@ -797,7 +797,7 @@ if (command !== 'sandbox' && command !== 'mcp') {
   const run = Object.hasOwn(actions, command) ? actions[command] : null;
 
   if (!run) {
-    const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
+    const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'models', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload', 'usage'];
     console.error(unknownCommand(command, names)); process.exit(2);
   }
   try { await run(); }
