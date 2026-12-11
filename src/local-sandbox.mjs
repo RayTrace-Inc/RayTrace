@@ -458,7 +458,7 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
     }
   }
   say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
-  say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
+  say(`${agent ? AGENTS[agent].name : 'Agent'} sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.`);
   say(`Open it:  raytrace connect ${name}${agent ? ` --${agent}` : ''}`);
 }
 
