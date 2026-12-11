@@ -61,39 +61,58 @@ test('ignores questions, conditional statements and code samples', () => {
   assert.deepEqual(fileEditClaims('```text\nUpdated `sample.js`.\n```\nUpdated `real.js`.'), ['real.js']);
 });
 
-test('runtime file-operation evidence corroborates a file claim when no snapshot was taken (#553)', () => {
+test('runtime evidence corroborates a claim, but never contradicts one on its own (#553 review)', () => {
   const text = 'Updated `src/app.js`.';
-  // A target the kernel saw the write complete on is evidence the file changed,
-  // even with no workspace snapshot for that call.
-  const written = [{ id: 1, target_role: 'write', supplied_path: 'src/app.js', observed_path: 'src/app.js', outcome: 'succeeded' }];
-  assert.deepEqual(checkFileClaims(text, written), []);
+  // The review's case: a native Edit wrote src/app.js (no exec, so no target)
+  // and a Bash call wrote a cache file (targets). Judging the claim on those
+  // targets alone would flag an edit that really happened.
+  const bashTargets = [{ target_role: 'write', observed_path: 'node_modules/.cache/x', outcome: 'succeeded' }];
+  assert.deepEqual(checkFileClaims(text, [bashTargets]), []);
+  // Same evidence, and the claim points at a file nothing wrote: still nothing
+  // to contradict it, because no snapshot was taken.
+  assert.deepEqual(checkFileClaims('Updated `src/ghost.js`.', [bashTargets]), []);
 
-  // Path resolution: the call may name a relative file the target reports by
-  // its resolved path, and either form has to count.
-  const resolved = [{ target_role: 'write', supplied_path: 'app.ts', observed_path: '/work/src/app.ts', outcome: 'succeeded' }];
-  assert.deepEqual(checkFileClaims('Updated `src/app.ts`.', resolved), []);
-
-  // A claim about a file nothing wrote stays unverified even though other
-  // runtime evidence exists.
-  assert.deepEqual(checkFileClaims('Updated `src/other.js`.', written), [{ path: 'src/other.js', observedSnapshots: 1 }]);
+  // A matching runtime target *does* corroborate, which clears a claim the
+  // snapshots would otherwise have flagged.
+  const snap = { changes: [{ path: 'src/other.js' }] };
+  const target = [{ target_role: 'write', observed_path: 'src/app.js', outcome: 'succeeded' }];
+  assert.deepEqual(checkFileClaims(text, [snap]), [{ path: 'src/app.js', observedSnapshots: 1 }]);
+  assert.deepEqual(checkFileClaims(text, [snap, target]), []);
 });
 
-test('a failed or deleted file operation is not evidence of an edit', () => {
-  // The syscall was attempted and did not succeed: the file was not written.
+test("a native file tool's own path corroborates a claim, like a runtime write", () => {
+  const text = 'Updated `src/app.js`.';
+  // An Edit call carries the path it wrote; there is no exec to attribute.
+  assert.deepEqual(checkFileClaims(text, [{ path: 'src/app.js' }]), []);
+  // A different file does not corroborate, and with no snapshot it does not
+  // contradict either — it simply is not evidence about this claim.
+  assert.deepEqual(checkFileClaims(text, [{ path: 'src/other.js' }]), []);
+  // Resolution still works: the call may name a relative path.
+  assert.deepEqual(checkFileClaims('Updated `src/app.ts`.', [{ path: '/work/src/app.ts' }]), []);
+});
+
+test('only a snapshot contradicts, so a failed or deleted operation proves nothing either way', () => {
   const failed = [{ target_role: 'write', observed_path: 'src/app.js', outcome: 'failed' }];
-  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', failed), [{ path: 'src/app.js', observedSnapshots: 1 }]);
-  // A delete is not an edit, so the same claim is still unverified.
   const deleted = [{ target_role: 'delete', observed_path: 'src/app.js', outcome: 'succeeded' }];
-  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', deleted), [{ path: 'src/app.js', observedSnapshots: 1 }]);
+  // No snapshot: nothing to contradict with, and these do not corroborate.
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', failed), []);
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', deleted), []);
+  // With a snapshot that does not list it, the claim is flagged as before.
+  const snap = { changes: [{ path: 'src/other.js' }] };
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [snap, failed]),
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [snap, deleted]),
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
 });
 
-test('snapshots and runtime evidence can be mixed, and either one clears a claim', () => {
-  const mixed = [
+test('observedSnapshots counts snapshots only, never target lists', () => {
+  // The review asked for this: known.length used to count target lists as
+  // snapshots, so the number reported was wrong.
+  const evidence = [
     { changes: [{ path: 'src/a.js' }] },
     { target_role: 'write', observed_path: 'src/b.js', outcome: 'succeeded' },
+    { path: 'src/c.js' },
   ];
-  assert.deepEqual(checkFileClaims('Updated `src/a.js`. Updated `src/b.js`.', mixed), []);
-  assert.deepEqual(checkFileClaims('Updated `src/c.js`.', mixed), [{ path: 'src/c.js', observedSnapshots: 2 }]);
-  // Nothing observed at all still means "unverified", never a false claim.
-  assert.deepEqual(checkFileClaims('Updated `src/a.js`.', []), []);
+  const [warning] = checkFileClaims('Updated `src/zzz.js`.', evidence);
+  assert.equal(warning.observedSnapshots, 1);
 });

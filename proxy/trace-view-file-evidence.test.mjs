@@ -45,6 +45,20 @@ test('runtime file evidence for another file still flags the claim (#553)', asyn
     ]]]),
   };
   const [trace] = await readTraces(db, { includeHistory: true });
-  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+  // This is the case the review caught: a Bash call wrote another file and got
+  // targets, while the edit the model describes has no target of its own and no
+  // snapshot was taken. Nothing contradicts the claim, so nothing is flagged —
+  // the old version warned here and called a real edit a lie.
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+
+  // With a snapshot that does not list the file, the claim is flagged again:
+  // a snapshot is the evidence allowed to contradict.
+  db.snapshotsForCalls = async () => new Map([['call', { taken_at: '2026-01-01T00:00:02Z', changes: [{ path: 'src/other.js' }] }]]);
+  const [withSnapshot] = await readTraces({ ...db, exchangeRows: async () => rows.map((row) => ({
+    ...row, trace_id: 'trace-553-snap', session_id: 'session-553-snap',
+    request: { payload: { model: 'test', input: [] } },
+    response: { payload: { output: JSON.parse(JSON.stringify(row.response.payload.output)) } },
+  })) }, { includeHistory: true });
+  assert.deepEqual(withSnapshot.events.find((event) => event.title === 'Model answer').fileClaims,
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
 });

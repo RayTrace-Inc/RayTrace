@@ -49,6 +49,27 @@ export function executionFields(real) {
     window_end_ms: real?.window_end_ms ?? null,
   };
 }
+/** File tools that write from the agent's own process, so they have no exec and
+ * never get a runtime target. Their call carries the path instead. */
+const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|apply_patch|create_file|edit_file|write_file)$/i;
+
+/**
+ * The path a native file-write tool call wrote, or null.
+ *
+ * Only a call the trace already treats as successful counts: a failed `Write`
+ * is not evidence the file changed. The path comes from the call's own
+ * arguments, the only record a process-less write leaves behind.
+ */
+export function nativeWritePath(call) {
+  if (!call || call.succeeded !== true) return null;
+  if (!NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) return null;
+  let args = call.args;
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return null; } }
+  if (!args || typeof args !== 'object') return null;
+  const path = args.file_path ?? args.path ?? args.notebook_path ?? args.filePath ?? null;
+  return typeof path === 'string' && path.trim() ? path.trim() : null;
+}
+
 export function splitExchange(row, replayReason = () => undefined, redactPreview = (value) => value) {
   const request = row.request?.payload || {}; const response = row.response?.payload || {};
   // Preserve the date and UTC offset so each viewer can render their local time.
@@ -510,6 +531,9 @@ export async function readTraces(db, {
         // what the model asked for, and the process that actually ran.
         output_index: origin.output_index,
         proposed: origin.proposed ?? null,
+        // The call's own arguments, which is the only record a native file
+        // tool's write leaves: it has no exec to attribute.
+        args: callArgs,
         // The proposed command in plain English, from the same rules Sandbox
         // evidence uses (exec-narrative.mjs). Rule-only here: a model fallback
         // would spend on every trace fetch, and the raw command stays beside it.
@@ -539,9 +563,13 @@ export async function readTraces(db, {
         const call = trace.callVerifications.find((entry) => entry.exchange_id === step.exchange_id && entry.output_index === step.output_index);
         if (call) precedingCalls.push({ exchangeId: step.exchange_id, call });
         if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot, at: call.snapshot.taken_at });
-        // A call can be corroborated by runtime file-operation evidence even
-        // when no workspace snapshot was taken (#553). Without this, a trace
-        // recorded without snapshots could never verify a file-edit claim.
+        // A claim can also be corroborated by runtime file-operation evidence,
+        // or by a native file tool's own path, when no snapshot was taken
+        // (#553). These only ever clear a claim: `checkFileClaims` contradicts
+        // on snapshots alone, because a native `Edit` writes without a process
+        // and so has no runtime target to be judged against.
+        const nativePath = nativeWritePath(call);
+        if (nativePath) preceding.push({ exchangeId: step.exchange_id, path: nativePath, at: step.time });
         else if (call?.fileTargets?.length) preceding.push({ exchangeId: step.exchange_id, files: call.fileTargets, at: step.time });
       } else if (step.title === 'Model answer') {
         let raw; try { raw = JSON.parse(step.raw); } catch { continue; }

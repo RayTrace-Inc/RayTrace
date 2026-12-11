@@ -37,49 +37,87 @@ export function fileEditClaims(text) {
   return [...new Set(claims)];
 }
 
-/** The paths a piece of evidence says were written, from either a workspace
- * snapshot (`changes`) or a runtime file-operation target (`observed_path` /
- * `supplied_path`). `deleted` targets never count: a delete is not an edit, so
- * a claim about editing that path is still unverified. */
-function observedPaths(entry) {
+/** The paths one piece of evidence says were written, if it can prove a write. */
+function writtenPaths(entry) {
   if (!entry) return [];
-  // A trace-side entry wraps the targets it collected for one call under
-  // `files`; a bare list of targets is flattened so every shape reaches the
-  // same code.
-  if (Array.isArray(entry)) return entry.flatMap(observedPaths);
-  if (Array.isArray(entry.files)) return entry.files.flatMap(observedPaths);
+  // A trace-side entry wraps what it collected for one call under `files`.
+  if (Array.isArray(entry)) return entry.flatMap(writtenPaths);
   if (Array.isArray(entry.changes)) return entry.changes.map((change) => change?.path);
-  // A runtime target that failed never touched the file, and a delete is not
-  // an edit — either way the claim about that path is still unverified.
+  if (Array.isArray(entry.files)) return entry.files.flatMap(writtenPaths);
+  // A native file tool's own argument. `Edit`/`Write`/`MultiEdit` write from the
+  // agent's process, so they have no exec and therefore no runtime target —
+  // their call carries the path it wrote instead.
+  if (typeof entry.path === 'string') return [entry.path];
+  // A runtime target that failed never touched the file, and a delete is not an
+  // edit — neither one shows the file was written.
   if (entry.outcome && entry.outcome !== 'succeeded') return [];
   if (entry.target_role && entry.target_role !== 'write') return [];
   return [entry.observed_path, entry.supplied_path];
 }
 
+const normalise = (path) => String(path ?? '').replace(/^\.\//, '');
+
 /**
- * Paths a model said it edited but no evidence shows were written.
+ * Paths this evidence shows were written, for deciding whether an edit claim is
+ * corroborated. Runtime targets and native tool paths count here.
+ */
+function corroboratingPaths(evidence) {
+  return (evidence ?? []).flatMap(writtenPaths).filter((path) => typeof path === 'string' && path).map(normalise);
+}
+
+/**
+ * Paths a snapshot observed, which is the only evidence allowed to contradict a
+ * claim. A runtime target records what a *process* wrote, and a native file tool
+ * has no process: judging a claim on those alone would say an `Edit` that really
+ * happened was a lie (#553 review).
+ */
+function snapshotPaths(evidence) {
+  return (evidence ?? [])
+    .flatMap((entry) => (Array.isArray(entry) ? entry : [entry]))
+    // The trace view wraps a snapshot under `snapshot`; a bare snapshot is
+    // also accepted so callers can pass one directly.
+    .flatMap((entry) => [entry, entry?.snapshot])
+    .filter((entry) => entry && Array.isArray(entry.changes))
+    .flatMap((entry) => entry.changes.map((change) => change?.path))
+    .filter((path) => typeof path === 'string' && path)
+    .map(normalise);
+}
+
+/** Whether a claimed path is among these observed paths, matching whole path
+ * segments so `src/app.ts` matches the `/work/src/app.ts` the kernel resolved
+ * it to without letting `b.ts` match `lib/ab.ts`. */
+const isObserved = (claimed, observed) => observed.some((file) => file === claimed
+  || file.endsWith(`/${claimed}`) || claimed.endsWith(`/${file}`));
+
+/**
+ * Paths a model said it edited that the evidence does not support.
  *
- * `evidence` may mix workspace snapshots (`{ changes }`) and runtime
- * file-operation targets (`{ observed_path, supplied_path, outcome }`), which
- * is what the trace view holds. Snapshots were once the only accepted proof,
- * so a sandbox that recorded file operations but took no snapshot could never
- * corroborate — or contradict — a claim, and every edit claim went unchecked
- * (#553). Both are evidence of a write; neither is required.
+ * `evidence` may mix workspace snapshots (`{ changes }`), runtime
+ * file-operation targets (`{ observed_path, supplied_path, outcome }`) and a
+ * native file tool's own path (`{ path }`).
+ *
+ * Contradiction and corroboration are deliberately asymmetric:
+ *
+ * - **Only a snapshot can contradict.** A runtime target says what a process
+ *   wrote, and a native file tool writes without a process, so a trace with no
+ *   snapshots must not turn "I edited `src/app.js`" into a warning merely
+ *   because some other call's targets do not list it. That is the worst error
+ *   here: calling an agent a liar for an edit it really made.
+ * - **Anything that shows a write can corroborate.** A matching runtime target,
+ *   or an `Edit` call's own argument, clears a claim that the snapshots would
+ *   otherwise flag.
+ *
+ * With no evidence at all a claim stays unverified rather than false: a missing
+ * observation is not proof the file was unchanged.
  */
 export function checkFileClaims(text, evidence) {
   const known = (evidence ?? []).filter(Boolean);
-  // Without any evidence we have nothing to compare against, and a missing
-  // observation is not proof the file was unchanged.
   if (!known.length) return [];
-  const files = known.flatMap(observedPaths)
-    .filter((path) => typeof path === 'string' && path)
-    .map((path) => path.replace(/^\.\//, ''));
-  // A runtime target reports both the path the call supplied and the resolved
-  // path the kernel saw, and one can be absolute while the other is relative.
-  // A claimed path matches when it is either of those, or when it ends on a
-  // whole-segment suffix of them (`src/app.ts` vs `/work/src/app.ts`). Comparing
-  // the tails by whole segments keeps `b.ts` from matching `lib/ab.ts`.
-  const observed = (claimed) => files.some((file) => file === claimed
-    || file.endsWith(`/${claimed}`) || claimed.endsWith(`/${file}`));
-  return fileEditClaims(text).filter((path) => !observed(path)).map((path) => ({ path, observedSnapshots: known.length }));
+  const claims = fileEditClaims(text);
+  const corroborated = corroboratingPaths(known);
+  const snapshots = snapshotPaths(known);
+  return claims
+    .filter((path) => !isObserved(path, corroborated))
+    .filter((path) => snapshots.length > 0 && !isObserved(path, snapshots))
+    .map((path) => ({ path, observedSnapshots: snapshots.length }));
 }
