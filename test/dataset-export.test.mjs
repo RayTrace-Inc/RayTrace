@@ -253,3 +253,93 @@ test('buildDatasetRecords extracts output_text blocks, nested output messages, a
   assert.equal(responsesRecord.call.model_intent, 'Checking package scripts.\nThen running tests.');
   assert.equal(geminiRecord.call.model_intent, 'Reading schema via Gemini.');
 });
+
+test('a record carries the agent that ran the run, which is a different axis from the provider', () => {
+  // #174 asks for an export "filtered by date and agent". The agent (Claude
+  // Code, OpenCode, Aider) is not the API provider: one agent can run on
+  // several providers, and several agents can share one.
+  const trace = {
+    id: 'turn_agent', startedAt: '2026-12-05T10:00:00.000Z',
+    agent: 'Claude Code', provider: 'anthropic', model: 'claude-sonnet-4',
+    events: [], callVerifications: [
+      { call_id: 'c1', exchange_id: 'ex_1', output_index: 0, name: 'Bash', kind: 'command', status: 'succeeded', exit_code: 0 },
+    ],
+  };
+  const [record] = buildDatasetRecords(trace);
+  assert.equal(record.agent, 'Claude Code');
+  assert.equal(record.provider, 'anthropic', 'the provider is still reported separately');
+  // A trace with no agent recorded reports null rather than guessing one.
+  const [unknown] = buildDatasetRecords({ ...trace, agent: undefined });
+  assert.equal(unknown.agent, null);
+});
+
+test('--agent narrows the export, and is case-insensitive, separately from --provider', async (t) => {
+  const traces = [
+    { id: 'turn_a', startedAt: '2026-12-05T10:00:00.000Z', agent: 'Claude Code', provider: 'anthropic',
+      events: [], callVerifications: [{ call_id: 'a1', exchange_id: 'ex_a', output_index: 0, name: 'Bash', kind: 'command', status: 'succeeded', exit_code: 0 }] },
+    { id: 'turn_b', startedAt: '2026-12-05T11:00:00.000Z', agent: 'OpenCode', provider: 'anthropic',
+      events: [], callVerifications: [{ call_id: 'b1', exchange_id: 'ex_b', output_index: 0, name: 'Bash', kind: 'command', status: 'succeeded', exit_code: 0 }] },
+  ];
+  const out = [];
+  const write = { write: (chunk) => out.push(chunk) };
+
+  await exportDatasetCommand({ agent: 'opencode' }, { traces, env: {}, stdout: write });
+  const lines = out.join('').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(lines.length, 1, 'one record survived the --agent filter');
+  assert.equal(lines[0].agent, 'OpenCode');
+
+  // The same provider on both traces, so --provider must not narrow them.
+  out.length = 0;
+  await exportDatasetCommand({ provider: 'anthropic' }, { traces, env: {}, stdout: write });
+  assert.equal(out.join('').trim().split('\n').filter(Boolean).length, 2);
+
+  // An agent nobody ran yields nothing rather than everything.
+  out.length = 0;
+  await exportDatasetCommand({ agent: 'Aider' }, { traces, env: {}, stdout: write });
+  assert.equal(out.join('').trim(), '');
+
+  t.diagnostic('--agent and --provider filter independently');
+});
+
+test('a recorded run remembers which agent made it, so the export can slice by agent', async (t) => {
+  // Regression: agent_sessions.agent_name was inserted as null for every
+  // session, so `--agent` had nothing to match and the dataset could not be
+  // filtered by agent at all. The User-Agent on the captured request is the
+  // only place an agent names itself.
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-agent-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'evidence.db');
+  const store = openEvidenceStore(dbPath);
+  const ts = Date.now();
+  const call = { type: 'function_call', call_id: 'c_agent', name: 'Bash', arguments: JSON.stringify({ command: 'ls' }) };
+  for (const [sid, ua, traceId] of [
+    ['rtp-' + 'a'.repeat(32), 'claude-cli/1.0.17 (external, cli)', 'turn_cc'],
+    ['rtp-' + 'b'.repeat(32), 'opencode/0.4.2', 'turn_oc'],
+  ]) {
+    store.recordExchange({
+      event_type: 'model.exchange', span_id: `ex_${traceId}`, trace_id: traceId,
+      session_id: sid, session_started_at: new Date(ts - 1000).toISOString(),
+      provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      timestamp: new Date(ts).toISOString(), completed_at: new Date(ts + 400).toISOString(),
+      metrics: { cost: null, input_tokens: 5, output_tokens: 5 },
+      request: { headers: { 'user-agent': ua }, bytes: 10, sha256: `r_${traceId}`, payload: { model: 'claude-sonnet-4', input: [{ role: 'user', type: 'message', content: 'go' }] } },
+      response: { status: 200, headers: {}, bytes: 10, sha256: `s_${traceId}`, payload: { output: [call] } },
+    });
+  }
+  store.close();
+
+  const out = [];
+  await exportDatasetCommand({ agent: 'Claude Code' }, {
+    dbPath, env: {}, stdout: { write: (chunk) => out.push(chunk) },
+  });
+  const records = out.join('').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(records.length, 1, 'only the Claude Code run matched');
+  assert.equal(records[0].agent, 'Claude Code');
+  // The provider is still reported, and is not what the agent filter used.
+  assert.equal(records[0].provider, 'anthropic');
+
+  const all = [];
+  await exportDatasetCommand({}, { dbPath, env: {}, stdout: { write: (chunk) => all.push(chunk) } });
+  const agents = all.join('').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line).agent).sort();
+  assert.deepEqual(agents, ['Claude Code', 'OpenCode']);
+});

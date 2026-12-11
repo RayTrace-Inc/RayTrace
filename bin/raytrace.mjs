@@ -458,13 +458,14 @@ if (command === 'upload') {
 
 if (command === 'export') {
   const exportUsage = 'Usage: raytrace export <trace-id> [--format json|markdown|html|otlp] [--output <file>]\n'
-    + '       raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--output <file.jsonl>]';
+    + '       raytrace export --dataset [<trace-id>] [--since <date>] [--provider <name>] [--agent <name>] [--output <file.jsonl>]';
   let parsed;
   try {
     parsed = parseArgs({ args: rest, strict: true, allowPositionals: true, options: {
       dataset: { type: 'boolean' },
       since: { type: 'string' },
       provider: { type: 'string' },
+      agent: { type: 'string' },
       format: { type: 'string' },
       output: { type: 'string' },
     } });
@@ -492,6 +493,7 @@ if (command === 'export') {
         traceId: traceId ?? null,
         since: parsed.values.since ?? null,
         provider: parsed.values.provider ?? null,
+        agent: parsed.values.agent ?? null,
         output: parsed.values.output ?? null,
       });
       process.exit(0);
@@ -500,8 +502,8 @@ if (command === 'export') {
       process.exit(1);
     }
   }
-  if (parsed.values.since || parsed.values.provider) {
-    console.error('--since and --provider require --dataset.');
+  if (parsed.values.since || parsed.values.provider || parsed.values.agent) {
+    console.error('--since, --provider and --agent require --dataset.');
     process.exit(2);
   }
   if (!traceId) {
