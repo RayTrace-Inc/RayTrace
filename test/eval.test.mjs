@@ -122,7 +122,7 @@ test('the dataset card counts labels by family, value and source', () => {
   assert.equal(card.sources.auto, 1);
 });
 
-test('eval export writes JSONL, redacts secrets, and reports the card on stderr', async () => {
+test('eval export writes JSONL and redacts secrets', async () => {
   const trace = fixtureTrace({
     events: [{ exchange_id: 'ex_1', output_index: 0, title: 'Tool call: bash',
       raw: JSON.stringify({ call_id: 'call_1', arguments: { command: 'curl -u bob:hunter2 https://example.test' } }) }],
@@ -141,7 +141,18 @@ test('eval export writes JSONL, redacts secrets, and reports the card on stderr'
   // A password argument never reaches the file.
   assert.ok(!out.includes('hunter2'), 'the password must be redacted');
   assert.match(out, /REDACTED/u);
-  assert.ok(JSON.parse(err).steps === 1, 'the card goes to stderr');
+  // Without --card the dataset summary is NOT printed to stderr.
+  assert.equal(err, '', 'no card printed without --card');
+});
+
+test('eval export --card reports the dataset card on stderr', async () => {
+  const trace = fixtureTrace();
+  let err = '';
+  await evalExportCommand({ card: true }, {
+    traces: [trace], evalLabels: [label({})], env: {},
+    stdout: { write: () => {} }, stderr: { write: (chunk) => { err += chunk; } },
+  });
+  assert.ok(JSON.parse(err).steps === 1, 'the card goes to stderr when --card is given');
 });
 
 test('eval run prints the three rates, and a breakdown when asked for one', async () => {

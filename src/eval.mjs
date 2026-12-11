@@ -292,9 +292,11 @@ export async function evalExportCommand({ since = null, provider = null, output 
     catch (error) { if (error.code === 'EEXIST') throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`); throw error; }
   } else if (content) (deps.stdout ?? process.stdout).write(content);
 
-  // The card goes to stderr so `eval export > file.jsonl` still writes pure JSONL.
-  const summary = buildDatasetCard(clean, { traces: traces.filter((t) => grouped.has(t.id)).length });
-  (deps.stderr ?? process.stderr).write(`${JSON.stringify(summary, null, 2)}\n`);
+  // When --card is given, the summary goes to stderr so stdout stays pure JSONL.
+  if (card) {
+    const summary = buildDatasetCard(clean, { traces: traces.filter((t) => grouped.has(t.id)).length });
+    (deps.stderr ?? process.stderr).write(`${JSON.stringify(summary, null, 2)}\n`);
+  }
   return clean;
 }
 
