@@ -88,14 +88,15 @@ export const DEFAULT_RULES = [
   },
   // Session cookies are bearer credentials. A `Cookie:` header's value is
   // name=value pairs; `Set-Cookie:` keeps its name and attributes readable.
+  // Typed `secret`, like the curl `-H "Cookie: ..."` value in redactFlagSecrets.
   {
-    type: 'cookie',
+    type: 'secret',
     pattern: /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi,
     group: 2,
     test: (value) => /[^=\s;]=[^=\s;]/.test(value),
   },
   {
-    type: 'cookie',
+    type: 'secret',
     pattern: /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi,
     group: 2,
   },

@@ -19,8 +19,8 @@ const LEAKS = [
   ['Maven settings.xml', `<server>\n  <id>nexus</id>\n  <username>deploy</username>\n  <password>${SECRET}</password>\n</server>`, 'xml_password'],
   ['NuGet.config', `<add key="ClearTextPassword" value="x" /><ClearTextPassword>${SECRET}</ClearTextPassword>`, 'xml_password'],
   ['kubeconfig client key', `users:\n- name: admin\n  user:\n    client-key-data: ${b64(`-----BEGIN EC PRIVATE KEY-----${SECRET}`)}`, 'private_key'],
-  ['Cookie header in curl -v output', `> GET /api HTTP/1.1\n> Host: app.example.com\n> Cookie: sessionid=${SECRET}; theme=dark\n`, 'cookie'],
-  ['Set-Cookie response header', `HTTP/1.1 200 OK\nSet-Cookie: session=${SECRET}; Path=/; HttpOnly`, 'cookie'],
+  ['Cookie header in curl -v output', `> GET /api HTTP/1.1\n> Host: app.example.com\n> Cookie: sessionid=${SECRET}; theme=dark\n`, 'secret'],
+  ['Set-Cookie response header', `HTTP/1.1 200 OK\nSet-Cookie: session=${SECRET}; Path=/; HttpOnly`, 'secret'],
 ];
 
 for (const [name, text, type] of LEAKS) {
@@ -34,7 +34,7 @@ for (const [name, text, type] of LEAKS) {
 
 test('the readable parts of those files stay readable', () => {
   assert.equal(redact(`machine github.com login octocat password ${SECRET}`).text, 'machine github.com login octocat password [REDACTED:netrc_password]');
-  assert.equal(redact(`Set-Cookie: session=${SECRET}; Path=/; HttpOnly`).text, 'Set-Cookie: session=[REDACTED:cookie]; Path=/; HttpOnly');
+  assert.equal(redact(`Set-Cookie: session=${SECRET}; Path=/; HttpOnly`).text, 'Set-Cookie: session=[REDACTED:secret]; Path=/; HttpOnly');
   assert.match(redact(`<username>deploy</username><password>${SECRET}</password>`).text, /<username>deploy<\/username><password>\[REDACTED:xml_password\]<\/password>/);
 });
 
@@ -59,7 +59,7 @@ for (const text of READABLE) {
 
 test('a curl -H cookie is masked once, not twice', () => {
   const out = redact(`curl -H "Cookie: sessionid=${SECRET}" https://app.example.com/api`);
-  assert.equal(out.text, 'curl -H "Cookie: [REDACTED:cookie]" https://app.example.com/api');
+  assert.equal(out.text, 'curl -H "Cookie: [REDACTED:secret]" https://app.example.com/api');
   assert.equal(out.count, 1);
 });
 
