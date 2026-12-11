@@ -987,6 +987,16 @@ function checkValue(field, value, schema) {
   const types = Array.isArray(schema.type) ? schema.type : [schema.type];
   if (value === null) return types.includes('null') ? null : `${field} must not be null.`;
   const scalar = types.find((type) => type !== 'null');
+  if (scalar === 'array') {
+    if (!Array.isArray(value)) return `${field} must be an array.`;
+    if (schema.items?.type === 'string') {
+      for (let index = 0; index < value.length; index += 1) {
+        const problem = checkValue(`${field}[${index}]`, value[index], schema.items);
+        if (problem) return problem;
+      }
+    }
+    return null;
+  }
   if (scalar === 'boolean' && typeof value !== 'boolean') return `${field} must be true or false.`;
   if (scalar === 'string') {
     if (typeof value !== 'string') return `${field} must be a string.`;

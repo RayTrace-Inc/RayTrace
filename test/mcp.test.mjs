@@ -81,7 +81,7 @@ test('MCP: tools/list returns standard cloud sandbox tools', async (t) => {
   assert.equal(res.id, 3);
   const tools = res.result.tools;
   assert.ok(Array.isArray(tools));
-  assert.equal(tools.length, 15);
+  assert.equal(tools.length, 16);
 
   const names = tools.map((t) => t.name);
   assert.deepEqual(names.sort(), [
@@ -96,6 +96,7 @@ test('MCP: tools/list returns standard cloud sandbox tools', async (t) => {
     'login',
     'run_command',
     'sandbox_model',
+    'sandbox_repos',
     'sandbox_status',
     'sandbox_usage',
     'start_sandbox',
@@ -301,6 +302,7 @@ test('MCP: tools/call without a tool name is an invalid-params error', async (t)
 // go unchecked without anyone noticing. This guard fails first and says what to teach the validator.
 const TOP_LEVEL_KEYWORDS = ['type', 'properties', 'required', 'additionalProperties', 'description'];
 const PROPERTY_KEYWORDS = {
+  array: ['items'],
   string: ['enum', 'pattern', 'minLength', 'maxLength'],
   integer: ['enum', 'minimum', 'maximum', 'exclusiveMinimum'],
   number: ['enum', 'minimum', 'maximum', 'exclusiveMinimum'],
@@ -335,6 +337,18 @@ function unsupportedSchemaUses({ name, inputSchema: schema }) {
         unsupported(`.${field}`, `the keyword "${keyword}" on the ${scalar} property`);
       }
     }
+    if (scalar === 'array') {
+      const item = property.items;
+      if (!item || item.type !== 'string') {
+        unsupported(`.${field}.items`, `the type ${JSON.stringify(item?.type)}`);
+      } else {
+        for (const keyword of Object.keys(item)) {
+          if (!['type', 'description', ...PROPERTY_KEYWORDS.string].includes(keyword)) {
+            unsupported(`.${field}.items`, `the keyword "${keyword}" on the string item`);
+          }
+        }
+      }
+    }
   }
   return problems;
 }
@@ -356,7 +370,7 @@ test('MCP: the schema keyword guard catches what the validator cannot check', ()
       oneOf: [],
       additionalProperties: { type: 'string' },
       properties: {
-        list: { type: 'array', items: { type: 'string' } },
+        list: { type: 'array', items: { type: 'string', format: 'uri' } },
         nested: { type: 'object', properties: {} },
         label: { type: 'string', format: 'uri', minimum: 1 },
         size: { type: 'integer', maxLength: 3 },
@@ -368,7 +382,7 @@ test('MCP: the schema keyword guard catches what the validator cannot check', ()
   assert.equal(problems.length, 7);
   assert.match(all, /demo uses the keyword "oneOf"/);
   assert.match(all, /demo uses a schema for additionalProperties/);
-  assert.match(all, /demo\.list uses the type "array"/);
+  assert.match(all, /demo\.list\.items uses the keyword "format" on the string item/);
   assert.match(all, /demo\.nested uses the type "object"/);
   assert.match(all, /demo\.label uses the keyword "format" on the string property/);
   assert.match(all, /demo\.label uses the keyword "minimum" on the string property/);

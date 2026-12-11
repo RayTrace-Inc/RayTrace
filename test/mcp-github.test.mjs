@@ -174,7 +174,16 @@ test('sandbox_repos lists, adds and removes GitHub repositories without corrupti
   assert.equal(tool.inputSchema.properties.add.type, 'array');
   assert.equal(tool.inputSchema.properties.remove.type, 'array');
 
-  let result = await toolCall('sandbox_repos', { id: SID });
+  let result = await toolCall('sandbox_repos', { id: SID, add: 'acme/lib' });
+  assert.ok(result.isError);
+  assert.match(result.text, /add must be an array/);
+  assert.deepEqual(routes(), []);
+  result = await toolCall('sandbox_repos', { id: SID, add: ['x'.repeat(201)] });
+  assert.ok(result.isError);
+  assert.match(result.text, /add\[0\] must be at most 200 characters/);
+  assert.deepEqual(routes(), []);
+
+  result = await toolCall('sandbox_repos', { id: SID });
   assert.ok(!result.isError, result.text);
   assert.match(result.text, /acme\/app/);
   assert.deepEqual(routes(), [`GET /v1/sandboxes/${SID}/repos`]);
