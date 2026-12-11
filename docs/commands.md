@@ -87,6 +87,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 |---|---|
 | `raytrace connect [id] [--local] [--claude \| --codex \| --gemini \| --opencode \| --hermes]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, `--gemini`, `--opencode`, or `--hermes` launches that agent directly. |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
+| `raytrace sandbox storage --local [--json]` | Show total, used and available bytes for the local VM filesystem containing Docker's storage root. This is shared VM capacity, not individual sandbox usage. The VM and Docker must already be running. Usage percentage is used / (used + available), rounded up; available excludes filesystem-reserved blocks. |
 | `raytrace sandbox start [id] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id]` | Stop a running sandbox while keeping its files. |
 | `raytrace sandbox keep-alive [id]` | Pause cloud idle auto-stop for 60 minutes. |
@@ -94,6 +95,8 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 | `raytrace sandbox repos [id] [--add owner/name[:read\|write] ...] [--remove owner/name ...] [--connect]` | View or update attached GitHub repositories on a cloud sandbox. `--connect` with one `--add` clones it into `/workspace`. |
 | `raytrace sandbox env-profile [id] [<profile> \| --detach]` | View, attach, or detach an Env Profile on a live cloud sandbox. |
 | `raytrace sandbox files <name> [--restrict <path>] [--report <path>] [--clear <path>]` | View or update file guardrails on a local sandbox (cloud guardrails are configured in the dashboard's **Initial scan**). |
+
+The storage JSON object contains `path`, `total_bytes`, `used_bytes`, `available_bytes`, and `usage_percent` (null when used plus available is zero). Each invocation measures the filesystem anew.
 
 ---
 

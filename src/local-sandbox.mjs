@@ -566,6 +566,37 @@ export async function list() {
   if (!running) say(`\nThe RayTrace VM is stopped; \`raytrace sandbox start <name>\` starts it.`);
 }
 
+// Docker's root may be configured outside /var/lib/docker. Query it in the VM
+// and measure its filesystem, not individual sandboxes or their apparent sizes.
+const STORAGE_QUERY = `import json, os, subprocess
+root = subprocess.check_output(['docker', 'info', '--format', '{{.DockerRootDir}}'], text=True).strip()
+if not root or not os.path.isabs(root): raise ValueError('Docker storage root is unavailable')
+s = os.statvfs(root)
+print(json.dumps({'path': root, 'total': s.f_blocks * s.f_frsize, 'free': s.f_bfree * s.f_frsize, 'available': s.f_bavail * s.f_frsize}))`;
+
+export function localStorage({ status = vmStatus, run = inVm } = {}) {
+  if (status() !== 'Running') throw new Error('The local RayTrace VM is not running; start it before checking storage.');
+  let data;
+  try { data = JSON.parse(run(['python3', '-c', STORAGE_QUERY]).stdout); }
+  catch { throw new Error('Cannot read Docker storage in the local VM. Check that Docker is running and try again.'); }
+  const { path, total, free, available } = data ?? {};
+  if (typeof path !== 'string' || !path.startsWith('/') || ![total, free, available].every(Number.isSafeInteger)
+      || total <= 0 || free < 0 || available < 0 || available > free || free > total) {
+    throw new Error('The local VM returned invalid filesystem storage data.');
+  }
+  const used = total - free;
+  return { path, total_bytes: total, used_bytes: used, available_bytes: available,
+    usage_percent: used + available ? Math.ceil(100 * used / (used + available)) : null };
+}
+
+export function storage({ json = false } = {}) {
+  const data = localStorage();
+  if (json) { say(JSON.stringify(data)); return; }
+  say(`Shared local VM filesystem for Docker (${data.path}):`);
+  say(`Total: ${data.total_bytes} bytes  Used: ${data.used_bytes} bytes  Available: ${data.available_bytes} bytes`);
+  say(`Usage: ${data.usage_percent === null ? 'unavailable' : `${data.usage_percent}%`} (shared, not per-sandbox)`);
+}
+
 /** Starts a sandbox and gives it this version's hook: the VM keeps the copy
  * the sandbox was created with, which a newer RayTrace has since changed. */
 function startWithHook(id) {

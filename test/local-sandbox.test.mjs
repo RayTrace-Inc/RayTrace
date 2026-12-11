@@ -4,13 +4,43 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ambiguousLocalSandboxMessage, formatVmSetupError, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
+import { ambiguousLocalSandboxMessage, formatVmSetupError, localStorage, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
 
 test('vmProgressStage extracts readable setup milestones and ignores noise', () => {
   assert.equal(vmProgressStage('INFO[0002] Attempting to download the image from https://...'), 'downloading base Ubuntu image');
   assert.equal(vmProgressStage('INFO[0045] Waiting for the essential requirement 1 of 4: "ssh"'), 'booting VM and waiting for SSH');
   assert.equal(vmProgressStage('Building local sandbox container image...'), 'building local sandbox image');
   assert.equal(vmProgressStage('random debug line'), null);
+});
+
+test('local storage reports shared filesystem bytes and reserves', () => {
+  const data = { path: '/mnt/docker', total: 1000, free: 400, available: 300 };
+  const result = localStorage({ status: () => 'Running', run: () => ({ stdout: JSON.stringify(data) }) });
+  assert.deepEqual(result, { path: '/mnt/docker', total_bytes: 1000, used_bytes: 600, available_bytes: 300, usage_percent: 67 });
+  assert.equal(localStorage({ status: () => 'Running', run: () => ({ stdout: JSON.stringify({ ...data, free: 1000, available: 0 }) }) }).usage_percent, null);
+});
+
+test('local storage refuses unavailable or invalid observations', () => {
+  let ran = false;
+  assert.throws(() => localStorage({ status: () => 'Stopped', run: () => { ran = true; } }), /not running/);
+  assert.equal(ran, false);
+  for (const stdout of ['not json', '{}', JSON.stringify({ path: '/data', total: 0, free: 0, available: 0 }),
+    JSON.stringify({ path: '/data', total: 10, free: 4, available: 5 }),
+    JSON.stringify({ path: '/data', total: Number.MAX_SAFE_INTEGER + 1, free: 0, available: 0 })]) {
+    assert.throws(() => localStorage({ status: () => 'Running', run: () => ({ stdout }) }), /storage|filesystem/i);
+  }
+  assert.throws(() => localStorage({ status: () => 'Running', run: () => { throw new Error('failed'); } }), /Cannot read Docker storage/);
+});
+
+test('sandbox storage requires --local and accepts no sandbox operand', () => {
+  for (const [args, expected] of [
+    [['sandbox', 'storage'], /local sandboxes only/],
+    [['sandbox', 'storage', '--local', 'extra'], /unexpected argument/],
+  ]) {
+    const result = spawnSync(process.execPath, ['bin/raytrace.mjs', ...args], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, expected);
+  }
 });
 
 test('formatVmSetupError includes doctor, log file, timeout note, and half-created VM reset', () => {
