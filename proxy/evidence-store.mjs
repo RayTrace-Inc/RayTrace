@@ -313,8 +313,14 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   // and the request's User-Agent is the only place an agent names itself. It
   // was being dropped at insert time, leaving the column null for every
   // session, so `raytrace export --dataset --agent <name>` had nothing to
-  // filter on. Recognise the agents we know and keep the raw token otherwise,
-  // so an unlisted agent is still reportable rather than silently "unknown".
+  // filter on.
+  //
+  // This is an allowlist, and anything unmatched stays null. A denylist cannot
+  // work here: the official SDKs ship as `Anthropic/JS 0.68.0`,
+  // `OpenAI/Python 1.40.0`, `Go-http-client/1.1`, and every new SDK or HTTP
+  // client is another name to remember. Guessing from an unrecognised token
+  // would file a script's traffic as an agent and pollute `--agent` filtering,
+  // so only an agent we can name becomes one. A new agent is one entry below.
   const KNOWN_AGENTS = [
     [/claude[-_\s]?(code|cli)/i, 'Claude Code'], [/opencode/i, 'OpenCode'], [/aider/i, 'Aider'],
     [/cursor/i, 'Cursor'], [/codex/i, 'Codex'], [/gemini[-_\s]?cli/i, 'Gemini CLI'],
@@ -325,9 +331,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const raw = typeof ua === 'string' ? ua.trim() : '';
     if (!raw) return null;
     for (const [pattern, name] of KNOWN_AGENTS) if (pattern.test(raw)) return name;
-    // curl/python/anthropic SDK etc. are clients, not agents; leave them null
-    // rather than labelling a human's script as an agent.
-    return /^(curl\/|python|httpx|node|undici|axios|okhttp|raytrace-cli)/i.test(raw) ? null : raw.slice(0, 80);
+    return null;
   }
 
   function ensureSession(row, startedMs) {

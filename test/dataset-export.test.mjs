@@ -343,3 +343,47 @@ test('a recorded run remembers which agent made it, so the export can slice by a
   const agents = all.join('').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line).agent).sort();
   assert.deepEqual(agents, ['Claude Code', 'OpenCode']);
 });
+
+test('an SDK or plain HTTP client is not an agent, so it never reaches the agent column', async (t) => {
+  // Review feedback on #548: the first version kept any unrecognised
+  // User-Agent as the agent and only denied a short list of clients. The
+  // official SDKs ship as `Anthropic/JS 0.x`, `OpenAI/Python 1.x`,
+  // `Go-http-client/1.1`, and a denylist will always trail them — every
+  // unknown token would be filed as an agent and pollute `--agent`. The
+  // column is now an allowlist: only a named agent becomes one.
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-sdk-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'evidence.db');
+  const store = openEvidenceStore(dbPath);
+  const ts = Date.now();
+  const uas = [
+    'Anthropic/JS 0.68.0', 'Anthropic/Python 0.49.0', 'OpenAI/JS 4.104.0', 'OpenAI/Python 1.40.0',
+    'Go-http-client/1.1', 'curl/8.4.0', 'python-requests/2.31.0', 'node-fetch/1.0',
+    'raytrace-cli/0.13.1', 'MyCompanyInternalBot/2.0',
+  ];
+  uas.forEach((ua, index) => {
+    const n = `sdk${index}`;
+    store.recordExchange({
+      event_type: 'model.exchange', span_id: `ex_${n}`, trace_id: `turn_${n}`,
+      session_id: `rtp-${String(index).padStart(32, '0')}`, session_started_at: new Date(ts - 1000).toISOString(),
+      provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      timestamp: new Date(ts).toISOString(), completed_at: new Date(ts + 400).toISOString(),
+      metrics: { cost: null, input_tokens: 5, output_tokens: 5 },
+      request: { headers: { 'user-agent': ua }, bytes: 10, sha256: `r_${n}`, payload: { model: 'claude-sonnet-4', input: [{ role: 'user', type: 'message', content: 'go' }] } },
+      response: { status: 200, headers: {}, bytes: 10, sha256: `s_${n}`, payload: { output: [{ type: 'function_call', call_id: `c_${n}`, name: 'Bash', arguments: '{}' }] } },
+    });
+  });
+  store.close();
+
+  const out = [];
+  await exportDatasetCommand({}, { dbPath, env: {}, stdout: { write: (chunk) => out.push(chunk) } });
+  const records = out.join('').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.equal(records.length, uas.length, 'every session still exported');
+  assert.deepEqual(records.map((record) => record.agent).filter(Boolean), [],
+    'no SDK, HTTP client or unknown token is recorded as an agent');
+
+  // And an agent name that nobody ran still narrows to nothing.
+  const filtered = [];
+  await exportDatasetCommand({ agent: 'Anthropic' }, { dbPath, env: {}, stdout: { write: (chunk) => filtered.push(chunk) } });
+  assert.equal(filtered.join('').trim(), '');
+});
