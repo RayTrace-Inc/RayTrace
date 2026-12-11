@@ -86,55 +86,59 @@ test('doctor supports both human and --json output modes with matching checks an
     server.on('error', reject);
     server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close((err) => (err ? reject(err) : resolve(port))); });
   });
-  // Pin ports in config.env: doctor probes the configured ports, so ambient
-  // listeners on the defaults (8797/8799) must not be able to shift counts.
   const proxyPort = await freePort();
   const bridgePort = await freePort();
   const writeConfig = (pPort) => writeFileSync(join(home, 'config.env'),
     'RAYTACE_PORT=' + pPort + String.fromCharCode(10) + 'RAYTRACE_BRIDGE_PORT=' + bridgePort + String.fromCharCode(10), { mode: 0o600 });
-  writeConfig(proxyPort);
 
   const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
   const env = { ...process.env, RAYTRACE_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, RAYTRACE_NO_UPDATE_CHECK: '1' };
   delete env.RAYTACE_PORT;
   delete env.RAYTRACE_BRIDGE_PORT;
-  const cliHuman = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
-  const cliJson = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env, timeout: 15_000 });
-  assert.ifError(cliHuman.error);
-  assert.ifError(cliJson.error);
-  assert.equal(cliJson.status, cliHuman.status);
-  assert.equal(cliJson.stderr, '');
-  const cliData = JSON.parse(cliJson.stdout);
-  assert.ok(cliData.checks.some((c) => c.label === 'node' && c.ok === true));
-  assert.ok(cliData.checks.some((c) => c.label === 'settings' && c.ok === true));
-  assert.ok(cliData.checks.some((c) => c.label === 'claude code hook' && c.ok === null));
-  assert.equal(cliData.problems, cliData.checks.filter((c) => c.ok === false && !c.optional).length);
-  assert.equal(cliJson.status, cliData.problems > 0 ? 1 : 0);
-  assert.match(cliData.checks.find((c) => c.label === 'proxy').detail, new RegExp('\\b' + proxyPort + '\\b'));
+  const counted = (data) => data.checks.filter((c) => c.ok === false && !c.optional).length;
+  const runBoth = (runEnv) => {
+    const human = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: runEnv, timeout: 15_000 });
+    const json = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env: runEnv, timeout: 15_000 });
+    assert.ifError(human.error);
+    assert.ifError(json.error);
+    assert.equal(json.status, human.status);
+    assert.equal(json.stderr, '');
+    return { human, data: JSON.parse(json.stdout), status: json.status };
+  };
+
+  // First run: no config.env. Settings must fail and drive exit 1; the
+  // bridge port is pinned through the spawn env (ephemeral) because doctor
+  // probes it, while the proxy port falls back to the default (8797) since
+  // doctor reads it from config only.
+  const first = runBoth({ ...env, RAYTRACE_BRIDGE_PORT: '0' });
+  assert.ok(first.data.checks.some((c) => c.label === 'node' && c.ok === true));
+  assert.ok(first.data.checks.some((c) => c.label === 'settings' && c.ok === false));
+  assert.ok(first.data.checks.some((c) => c.label === 'claude code hook' && c.ok === null));
+  assert.equal(first.data.problems, counted(first.data));
+  assert.ok(first.data.problems >= 1);
+  assert.equal(first.status, 1);
+  assert.match(first.data.checks.find((c) => c.label === 'proxy').detail, /(^|[^0-9])8797([^0-9]|$)/);
 
   const symbol = (ok) => (ok === false ? '✗' : ok === null ? '·' : '✓');
-  const humanLines = cliHuman.stdout.split(String.fromCharCode(10));
-  for (const check of cliData.checks) {
+  const humanLines = first.human.stdout.split(String.fromCharCode(10));
+  for (const check of first.data.checks) {
     assert.ok(humanLines.some((line) => line.startsWith(symbol(check.ok) + ' ' + check.label.padEnd(22) + ' ' + check.detail)),
       'missing human line for ' + JSON.stringify(check));
-    if (check.fix) assert.ok(cliHuman.stdout.includes('fix: ' + check.fix), 'missing fix for ' + check.label);
+    if (check.fix) assert.ok(first.human.stdout.includes('fix: ' + check.fix), 'missing fix for ' + check.label);
   }
-  if (cliData.problems) assert.ok(cliHuman.stdout.includes(cliData.problems + ' problem' + (cliData.problems === 1 ? '' : 's') + ' found.'));
-  else assert.ok(cliHuman.stdout.includes('No problems found.'));
+  assert.ok(first.human.stdout.includes(first.data.problems + ' problem' + (first.data.problems === 1 ? '' : 's') + ' found.'));
 
-  // Changing the pinned proxy port is reflected in both modes, counts unchanged.
-  const proxyPort2 = await freePort();
-  writeConfig(proxyPort2);
-  const fixedHuman = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
-  const fixedJson = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env, timeout: 15_000 });
-  assert.ifError(fixedHuman.error);
-  assert.ifError(fixedJson.error);
-  assert.equal(fixedJson.status, fixedHuman.status);
-  const fixedData = JSON.parse(fixedJson.stdout);
-  assert.ok(fixedData.checks.some((c) => c.label === 'settings' && c.ok === true));
-  assert.match(fixedData.checks.find((c) => c.label === 'proxy').detail, new RegExp('\\b' + proxyPort2 + '\\b'));
-  assert.equal(fixedData.problems, cliData.problems);
-  assert.equal(fixedJson.status, fixedData.problems > 0 ? 1 : 0);
+  // Writing config fixes settings (-1 problem). The proxy row may also stop
+  // counting when the ambient default port was held by something else, so
+  // the expected drop accounts for its counted state in each run.
+  writeConfig(proxyPort);
+  const second = runBoth(env);
+  assert.ok(second.data.checks.some((c) => c.label === 'settings' && c.ok === true));
+  assert.match(second.data.checks.find((c) => c.label === 'proxy').detail, new RegExp('(^|[^0-9])' + proxyPort + '([^0-9]|$)'));
+  const proxyCounted = (data) => { const c = data.checks.find((x) => x.label === 'proxy'); return c && c.ok === false && !c.optional ? 1 : 0; };
+  assert.equal(second.data.problems, first.data.problems - 1 - proxyCounted(first.data) + proxyCounted(second.data));
+  assert.equal(second.data.problems, counted(second.data));
+  assert.equal(second.status, second.data.problems > 0 ? 1 : 0);
 });
 
 for (const port of ['abc', '0', '-1', '65536', null]) {
