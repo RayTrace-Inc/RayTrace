@@ -351,13 +351,6 @@ function hereFor(repo) {
   return here.repo && here.repo.toLowerCase() === repo.toLowerCase() ? { commit: here.commit, ref: here.ref } : {};
 }
 
-/** Extracts the `owner/name` string from either a bare string or `{ repo, mode }` object. */
-export function repoNameOf(entry) {
-  if (typeof entry === 'string') return entry;
-  if (entry && typeof entry === 'object' && typeof entry.repo === 'string') return entry.repo;
-  return '';
-}
-
 /** Normalizes an attached repo entry into `{ repo, mode }`. */
 function normalizeRepoEntry(entry) {
   if (typeof entry === 'string') return { repo: entry, mode: 'write' };

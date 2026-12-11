@@ -288,21 +288,6 @@ export function guardrailsForPlan(plan) {
   };
 }
 
-/** Whether a candidate path is covered by a deny entry, for tests and for the
- * pack filter. `scope` is `workspace` for project-relative entries. */
-export function coveredByDenyEntry(entry, candidate, { workspaceRoot } = {}) {
-  if (entry.scope === 'workspace') {
-    if (isAbsolute(candidate)) {
-      if (!workspaceRoot) return false;
-      const rel = toPosix(relative(workspaceRoot, resolve(candidate)));
-      if (rel === '..' || rel.startsWith('../')) return false;
-      return entry.path === '.' || rel === entry.path || rel.startsWith(`${entry.path}/`);
-    }
-    return entry.path === '.' || candidate === entry.path || candidate.startsWith(`${entry.path}/`);
-  }
-  return insideLexical(entry.path, candidate);
-}
-
 /** Loads a project's policy and turns it into pack and guardrail data in one
  * step. `files` are the project's files; only files inside the project matter
  * for the pack, while absolute rules (`~/.ssh/**`) become sandbox entries. */

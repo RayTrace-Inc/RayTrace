@@ -21,7 +21,6 @@ import { digest } from './experiment-engine.mjs';
 
 export const CATEGORY_VERSION = 1;
 export const UNSURE = 'unsure';
-export const CATEGORIES = ['read', 'search', 'write', 'edit', 'delete', 'run', 'test', 'build', 'git', 'web', 'plan', 'delegate'];
 /** Most consequential first; decides a command of several parts. */
 const PRIORITY = ['delete', 'edit', 'write', 'git', 'build', 'test', 'web', 'run', 'search', 'read'];
 const strongest = (found) => PRIORITY.find((category) => found.has(category)) ?? null;

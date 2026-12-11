@@ -1260,21 +1260,4 @@ export function evaluateCallFileViolations({
   return violations;
 }
 
-/** A JSON-safe policy document, for a future sandbox/hook handoff. */
-export function serializeFilePolicy(policy) {
-  const active = policy || defaultPolicy();
-  return {
-    version: active.version ?? 1,
-    default_action: active.defaultAction ?? DEFAULT_ACTION,
-    outside_workspace: active.outsideWorkspaceAction ?? DEFAULT_OUTSIDE_ACTION,
-    use_defaults: active.useDefaults !== false,
-    rules: (active.rules ?? []).map((rule) => ({
-      pattern: rule.pattern,
-      action: rule.action,
-      ...(rule.operations ? { operations: rule.operations } : {}),
-      ...(rule.reason ? { reason: rule.reason } : {}),
-    })),
-  };
-}
-
 export { defaultPolicy as defaultFilePolicy };
