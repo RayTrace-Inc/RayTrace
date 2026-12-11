@@ -83,3 +83,12 @@ test('parseVarPairs: reads repeated --var flags the same way', () => {
   assert.deepEqual(parseVarPairs(['A=1', 'B=two=2']), { A: '1', B: 'two=2' });
   assert.throws(() => parseVarPairs(['NOEQUALS']), /Invalid --var/);
 });
+
+test('env profile inputs preserve special variable names when serialized', () => {
+  for (const vars of [parseEnvFile('__proto__=first\n__proto__=last\nconstructor=ok'),
+    parseVarPairs(['__proto__=first', '__proto__=last', 'constructor=ok'])]) {
+    assert.equal(Object.getPrototypeOf(vars), Object.prototype);
+    assert.equal(Object.hasOwn(vars, '__proto__'), true);
+    assert.deepEqual(JSON.parse(JSON.stringify({ ...vars })), JSON.parse('{"__proto__":"last","constructor":"ok"}'));
+  }
+});

@@ -8,6 +8,8 @@ import { ask, askSecret, confirm, interactive } from './prompt.mjs';
 const say = (line = '') => console.log(line);
 const JSON_HEADERS = { 'content-type': 'application/json' };
 const PROFILE_ID = /^envp-[a-f0-9]{32}$/;
+// Assignment to __proto__ on an ordinary object does not create a variable.
+const setVariable = (vars, key, value) => Object.defineProperty(vars, key, { value, enumerable: true, configurable: true, writable: true });
 
 /** Parses KEY=VALUE lines from a .env-style file (ignores blank lines and # comments). */
 export function parseEnvFile(text) {
@@ -38,7 +40,7 @@ export function parseEnvFile(text) {
       }
       value = value.slice(1, -1);
     }
-    vars[key] = value;
+    setVariable(vars, key, value);
   }
   return vars;
 }
@@ -50,7 +52,7 @@ export function parseVarPairs(pairs = []) {
     const eq = String(pair).indexOf('=');
     if (eq <= 0) throw new Error('Invalid --var (expected KEY=VALUE).');
     const key = pair.slice(0, eq).trim();
-    vars[key] = pair.slice(eq + 1);
+    setVariable(vars, key, pair.slice(eq + 1));
   }
   return vars;
 }
@@ -84,7 +86,7 @@ export async function createEnvProfile(name, flags = {}) {
       const key = (await ask('  KEY (blank to finish): ')).trim();
       if (!key) break;
       const value = await askSecret(`  Value for ${key}: `);
-      variables[key] = value;
+      setVariable(variables, key, value);
     }
   }
   const created = await call('POST', '/v1/env-profiles', {
