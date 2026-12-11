@@ -1311,8 +1311,13 @@ class Engine(threading.Thread):
     def connected(self, box, event):
         if event.get('family') != 'inet':
             return   # a socket file inside the sandbox, or a family that leaves no machine
-        ip, port, errno = event['ip'], event['port'], event.get('errno', 0)
-        there = ipaddress.ip_address(ip)
+        try:
+            there = ipaddress.ip_address(event.get('ip'))
+        except ValueError:
+            return
+        if there.version == 6 and there.ipv4_mapped:
+            there = there.ipv4_mapped
+        ip, port, errno = str(there), event['port'], event.get('errno', 0)
         at_ns = int(event.get('timestamp_ns') or 0) or time.time_ns()
         listening = event['kind'] == 'listen'
         if not listening and (there.is_loopback or there.is_unspecified or ip == box.ip):

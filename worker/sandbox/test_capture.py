@@ -188,6 +188,22 @@ class WhoChangedIt(unittest.TestCase):
         (fact,) = self.engine.facts.values()
         self.assertEqual(fact['outcomes'], {'refused_by_policy': 1})
 
+    def test_ipv4_mapped_ipv6_addresses_keep_loopback_own_ip_and_policy_refusals(self):
+        self.engine.db = sqlite3.connect(':memory:')
+        self.engine.db.executescript(engine.SCHEMA)
+        base = {'kind': 'connect', 'family': 'inet', 'port': 80, 'errno': 0, 'pid': 10, 'ppid': 1, 'process_start_ns': '10'}
+        # Mapped loopback, unspecified, and sandbox's own IP must stay ignored just like native IPv4.
+        for addr in ('::ffff:127.0.0.1', '::ffff:0.0.0.0', '::ffff:172.30.60.3'):
+            self.engine.connected(self.box, {**base, 'ip': addr})
+        self.assertEqual(self.engine.facts, {})
+
+        # Mapped metadata IP must trigger refused_by_policy rather than bypassing IPv4 REJECTED CIDRs.
+        self.engine.connected(self.box, {**base, 'ip': '::ffff:169.254.169.254'})
+        (fact,) = self.engine.facts.values()
+        self.assertEqual(fact['ip'], '169.254.169.254')
+        self.assertEqual(fact['outcomes'], {'refused_by_policy': 1})
+        self.engine.db.close()
+
 
 class FailedExecs(unittest.TestCase):
     def setUp(self):
