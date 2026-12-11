@@ -830,6 +830,7 @@ class StopAgentsTests(unittest.TestCase):
         self.assertIn('hermes', args[-1])
         self.assertIn('SIGTERM', args[-1])
         self.assertIn('monotonic() + 2', args[-1])
+        self.assertIn('!= "Z"', args[-1])
 
     def test_set_token_stops_agents_after_writing_configs(self):
         calls = []
