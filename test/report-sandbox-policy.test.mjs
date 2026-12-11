@@ -125,7 +125,8 @@ test('raytrace report evaluates non-sandbox host traces against the project cwd 
   const id = JSON.parse(run(home, project, ['traces', '--json']).stdout).traces[0].id;
   const res = run(home, project, ['report', id]);
   assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout, /1 denied/);
-  assert.match(res.stdout, /deny .*secrets\/prod\.env.*matched <code>secrets\/&#42;&#42;<\/code>/);
-  assert.doesNotMatch(res.stdout, /outside_workspace/);
+  const out = res.stdout.replaceAll('&#92;', '/').replaceAll('\\', '/');
+  assert.match(out, /1 denied/);
+  assert.match(out, /deny .*secrets\/prod\.env.*matched <code>secrets\/&#42;&#42;<\/code>/);
+  assert.doesNotMatch(out, /outside_workspace/);
 });
