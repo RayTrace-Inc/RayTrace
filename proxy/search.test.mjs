@@ -294,3 +294,57 @@ test('-failed and -failure negate outcome:failed rather than matching only liter
   assert.equal(withoutFailed.hits.some((h) => h.exchange_id === 'fail_turn_no_word'), false);
   assert.equal(withoutFailed.hits.some((h) => h.exchange_id === 'pass_turn'), true);
 }));
+
+test('a bare word for passing is the outcome filter, not free text (#564)', () => withStore((store) => {
+  // `failed` was the only bare word that became an `outcome` filter. `ok`,
+  // `successful` and `passed` were searched as text, so `raytrace search ok`
+  // found events containing the letters "ok" instead of the calls that
+  // worked, and `-ok` narrowed to nothing rather than to the failures.
+  assert.deepEqual(parseSearchQuery('ok').filters, [{ field: 'outcome', value: 'ok', negated: false }]);
+  assert.deepEqual(parseSearchQuery('ok').text, []);
+  assert.deepEqual(parseSearchQuery('-ok').filters, [{ field: 'outcome', value: 'ok', negated: true }]);
+  assert.deepEqual(parseSearchQuery('passed').filters, [{ field: 'outcome', value: 'ok', negated: false }]);
+  assert.deepEqual(parseSearchQuery('successful').filters, [{ field: 'outcome', value: 'ok', negated: false }]);
+  assert.deepEqual(parseSearchQuery('success').filters, [{ field: 'outcome', value: 'ok', negated: false }]);
+  assert.deepEqual(parseSearchQuery('unknown').filters, [{ field: 'outcome', value: 'unknown', negated: false }]);
+
+  // A quoted word is text, like `-"failed"` above: it must not become a filter.
+  assert.deepEqual(parseSearchQuery('"ok"').filters, []);
+  assert.equal(parseSearchQuery('"ok"').text[0]?.value, 'ok');
+
+  const mkTurn = (id, outputText, ok = true) => ({
+    event_type: 'model.exchange', span_id: id, trace_id: id, session_id: SESSION,
+    session_started_at: new Date(0).toISOString(),
+    provider: 'openrouter', route: '/v1/responses', method: 'POST',
+    timestamp: new Date(1_792_000_000_000 + (clock += 1000)).toISOString(),
+    completed_at: new Date(1_792_000_000_000 + clock + 100).toISOString(),
+    metrics: { cost: 0.001 },
+    request: { headers: {}, bytes: 10, sha256: `req-${id}`, payload: { model: 'qwen', tools: [], input: [PROMPT] } },
+    response: { status: ok ? 200 : 500, headers: {}, bytes: 20, sha256: `res-${id}`, payload: { output: [{ type: 'message', content: [{ type: 'output_text', text: outputText }] }] } },
+  });
+  store.recordExchange(mkTurn('pass_turn2', 'All green', true));
+  store.recordExchange(mkTurn('fail_turn2', 'Internal server error', false));
+
+  // The failures are what `-ok` should leave.
+  const notOk = store.search({ q: '-ok' });
+  assert.equal(notOk.hits.some((h) => h.exchange_id === 'pass_turn2'), false, 'a call that worked is not a non-ok result');
+  assert.equal(notOk.hits.some((h) => h.exchange_id === 'fail_turn2'), true, 'a failed call is');
+}));
+
+test('a field with no value says so instead of matching nothing (#564)', () => withStore(() => {
+  // `tool:` compiled to `tool_name = ''`: a filter no row can satisfy, with no
+  // error, so the query returned no hits and looked like "there is no such
+  // call". Dates and numbers already named the empty value; the rest did not.
+  for (const field of ['tool', 'outcome', 'reported', 'observed', 'model', 'category',
+    'kind', 'provider', 'session', 'file', 'signature']) {
+    assert.deepEqual(parseSearchQuery(`${field}:`).errors, [`Invalid ${field} filter: (empty)`], field);
+    assert.deepEqual(parseSearchQuery(`${field}: `).errors, [`Invalid ${field} filter: (empty)`], `${field} with a space`);
+    assert.deepEqual(parseSearchQuery(`-${field}:`).errors, [`Invalid ${field} filter: (empty)`], `-${field}:`);
+  }
+  // A field with a value is untouched, and so is the existing empty-value
+  // message for dates and numbers.
+  assert.deepEqual(parseSearchQuery('tool:Bash').errors, []);
+  assert.deepEqual(parseSearchQuery('outcome:ok').errors, []);
+  assert.deepEqual(parseSearchQuery('exit_code:').errors, ['Invalid exit_code number: (empty)']);
+  assert.deepEqual(parseSearchQuery('after:').errors, ['Invalid after date: (empty)']);
+}));

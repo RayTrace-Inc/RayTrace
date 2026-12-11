@@ -11,7 +11,9 @@
  * Fields: outcome (failed|ok|unknown), reported, observed, tool, model,
  * category, kind (call|turn|proxy_error), provider, exit / exit:>=1,
  * http / http:>=400, file:<substring>, signature:<prefix>, session,
- * after:YYYY-MM-DD, before:YYYY-MM-DD. Bare `failed` means outcome:failed.
+ * after:YYYY-MM-DD, before:YYYY-MM-DD. A bare word naming an outcome means
+ * that outcome filter: `failed`/`failure`, `ok`/`passed`/`success`/`successful`,
+ * `unknown`, and any of them negated.
  * Prefix any filter or word with `-` to negate. Trailing `*` = prefix.
  *
  * Outcomes never upgrade missing evidence: no result and no observed
@@ -126,6 +128,13 @@ export function commandTextOf(args) {
 // ------------------------------------------------------------ query parsing
 
 const FIELD_ALIASES = { status: 'outcome', exit: 'exit_code', http: 'http_status', sig: 'signature' };
+/** A bare word that names an outcome, and which one. Only the words for the
+ * three values `outcome` accepts: anything else stays free text. */
+const BARE_OUTCOMES = new Map([
+  ['failed', 'failed'], ['failure', 'failed'],
+  ['ok', 'ok'], ['passed', 'ok'], ['success', 'ok'], ['successful', 'ok'],
+  ['unknown', 'unknown'],
+]);
 const KNOWN_FIELDS = new Set(['outcome', 'reported', 'observed', 'tool', 'model', 'category', 'kind',
   'provider', 'agent', 'exit_code', 'http_status', 'signature', 'file', 'session', 'after', 'before']);
 
@@ -176,7 +185,15 @@ export function parseSearchQuery(input = '') {
   for (const token of tokenize(head)) {
     if (!token.phrase) {
       const bare = token.value.toLowerCase();
-      if (!token.quoted && (bare === 'failed' || bare === 'failure')) { filters.push({ field: 'outcome', value: 'failed', negated: token.negated }); continue; }
+      // A bare word naming an outcome is that outcome filter. `failed` and
+      // `failure` were the only ones, so `-failed` narrowed to non-failures
+      // while `ok`, `successful` and `passed` were searched as text — a call
+      // that passed was not found by the word for passing, and `-ok` never
+      // meant "not ok" (#564).
+      if (!token.quoted && BARE_OUTCOMES.has(bare)) {
+        filters.push({ field: 'outcome', value: BARE_OUTCOMES.get(bare), negated: token.negated });
+        continue;
+      }
       const fieldMatch = /^[a-z][a-z0-9+.-]*:\/\//i.test(token.value) ? null : token.value.match(/^([a-z_]+):(.*)$/i);
       if (fieldMatch) {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
@@ -186,6 +203,14 @@ export function parseSearchQuery(input = '') {
           }
           if ((field === 'exit_code' || field === 'http_status') && numericBound(fieldMatch[2]) == null) {
             errors.push(`Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`);
+          }
+          // A field with nothing after it was a filter nothing could satisfy:
+          // `tool:` compiled to `tool_name = ''`, so the query quietly returned
+          // no hits instead of saying the value was missing. Dates and numbers
+          // already said so; every other field now does too.
+          if (!fieldMatch[2].trim() && field !== 'after' && field !== 'before'
+            && field !== 'exit_code' && field !== 'http_status') {
+            errors.push(`Invalid ${field} filter: (empty)`);
           }
           filters.push({ field, value: fieldMatch[2], negated: token.negated });
           continue;
