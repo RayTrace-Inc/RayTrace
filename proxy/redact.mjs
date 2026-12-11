@@ -49,6 +49,56 @@ export const DEFAULT_RULES = [
     type: 'private_key',
     pattern: /-----BEGIN ((?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?-----END \1-----/g,
   },
+  // Credential files an agent reads while it works (`cat ~/.netrc`,
+  // `~/.docker/config.json`, `~/.m2/settings.xml`, a kubeconfig) and cookie
+  // headers it sends or prints. Their secrets sit where the assignment rule
+  // can't see them: after a space instead of `=`, inside XML, or under names
+  // that aren't secret words on their own (`auth`, `sessionid`).
+  // A kubeconfig's client key is a base64 PEM private key.
+  { type: 'private_key', pattern: /(\bclient-key-data(?:\\*["'])?\s*:\s*(?:\\*["'])?)([A-Za-z0-9+/]{20,}={0,2})/g, group: 2 },
+  // .netrc: `machine HOST login USER password SECRET`, in either order, one
+  // line or several (newlines may arrive JSON-escaped as `\n`). Anchored on
+  // `machine`/`default` plus `login`, so prose like "the default password
+  // is ..." stays readable.
+  {
+    type: 'netrc_password',
+    pattern: /(\b(?:machine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+|default)(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*login(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)/g,
+    group: 2,
+    test: (value) => !/^\$/.test(value),
+  },
+  {
+    type: 'netrc_password',
+    pattern: /(\bmachine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)(?=(?:\s|\\[nrt])+login(?:\s|\\[nrt]))/g,
+    group: 2,
+    test: (value) => !/^\$/.test(value),
+  },
+  // Docker's config.json stores registry logins as base64("user:password").
+  {
+    type: 'docker_auth',
+    pattern: /(\\*"auth\\*"\s*:\s*\\*")([A-Za-z0-9+/]{8,}={0,2})(?=\\*")/g,
+    group: 2,
+    test: (value) => /^[^:\s]+:\S/.test(Buffer.from(value, 'base64').toString('utf8')),
+  },
+  // Maven settings.xml, NuGet.config and similar keep passwords as elements.
+  {
+    type: 'xml_password',
+    pattern: /(<(password|passphrase|privateKeyPassphrase|ClearTextPassword)>)([^<]+)(?=<\/\2>)/gi,
+    group: 3,
+    test: (value) => value.trim() !== '' && !/^\s*\$\{/.test(value),
+  },
+  // Session cookies are bearer credentials. A `Cookie:` header's value is
+  // name=value pairs; `Set-Cookie:` keeps its name and attributes readable.
+  {
+    type: 'cookie',
+    pattern: /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi,
+    group: 2,
+    test: (value) => /[^=\s;]=[^=\s;]/.test(value),
+  },
+  {
+    type: 'cookie',
+    pattern: /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi,
+    group: 2,
+  },
   { type: 'github_token', pattern: /\bgithub_pat_[A-Za-z0-9_]{60,255}\b/g },
   { type: 'github_token', pattern: /\bgh[pousr]_[A-Za-z0-9]{36,255}\b/g },
   { type: 'anthropic_key', pattern: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{20,}/g },
@@ -439,6 +489,8 @@ function redactFlagSecrets(text, bump) {
         const header = rule.header.exec(text.slice(valueStart, valueStart + 32));
         if (!header) continue;
         valueStart += header[0].length;
+        // Already masked by the cookie rule: masking again would count it twice.
+        if (text.startsWith('[REDACTED', valueStart)) continue;
         let valueEnd = valueStart;
         while (valueEnd < n) {
           const hc = text.charCodeAt(valueEnd);
