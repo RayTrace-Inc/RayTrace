@@ -62,6 +62,28 @@ export function toolResultFacts(item) {
   return facts;
 }
 
+/**
+ * Whether the agent's own record of a call says it worked: `true`, `false`, or
+ * `null` when the result says nothing either way.
+ *
+ * The runtime's verdict outranks this wherever it exists; this is only the
+ * reported half, and it is what a call with no process to check against (a
+ * native `Edit`, which writes from the agent's own process) has to be judged
+ * by. A result the runner marked as an error is never a success, and an exit
+ * code the runner stated decides on its own.
+ */
+export function reportedSuccess(item) {
+  if (!item || typeof item !== 'object') return null;
+  if (item.is_error === true || item.status === 'failed') return false;
+  const facts = toolResultFacts(item);
+  if (typeof facts.exitCode === 'number') return facts.exitCode === 0;
+  if (facts.impliedSuccess) return true;
+  const status = toolResultStatus(item);
+  if (status === 'Successful') return true;
+  if (status === 'Failed') return false;
+  return null;
+}
+
 // Remove only the runner's header, not identifiers inside actual command output.
 export function toolResultStatus(item) {
   const output = item.output ?? item.content;

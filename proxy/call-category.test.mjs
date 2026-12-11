@@ -354,3 +354,19 @@ test('a backslash-escaped or .exe-suffixed program is the same program', () => {
   assert.equal(shellCategory('git.exe status'), 'git');
   assert.equal(shellCategory('node.exe --test'), 'test');
 });
+
+test('a named file tool is placed by what it does, not just its name', () => {
+  // `str_replace_editor` covers reads and writes under one name, so the
+  // command decides. `create_file` was unplaced, which made it invisible to
+  // anything that keys on the category (#553 review).
+  assert.equal(callCategory('str_replace_editor', { command: 'view', path: 'a.js' }).category, 'read');
+  assert.equal(callCategory('str_replace_editor', { command: 'create', path: 'a.js' }).category, 'write');
+  assert.equal(callCategory('str_replace_editor', { command: 'str_replace', path: 'a.js' }).category, 'edit');
+  assert.equal(callCategory('create_file', { path: 'a.js' }).category, 'write');
+  assert.equal(callCategory('write_file', { path: 'a.js' }).category, 'write');
+  assert.equal(callCategory('edit_file', { path: 'a.js' }).category, 'edit');
+  assert.equal(callCategory('Edit', { file_path: 'a.js' }).category, 'edit');
+  assert.equal(callCategory('Write', { file_path: 'a.js' }).category, 'write');
+  // A read tool is still a read, whatever its arguments look like.
+  assert.equal(callCategory('view_image', { path: 'a.png' }).category, 'read');
+});

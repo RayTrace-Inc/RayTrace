@@ -9,7 +9,7 @@ import { evidenceFor, outcome, proposedCommand } from './experiment-engine.mjs';
 import { callKind } from './tool-metadata.mjs';
 import { callCategory } from './call-category.mjs';
 import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
-import { omitToolChunkIds, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
+import { omitToolChunkIds, reportedSuccess, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
 import { detectBuildInstallClaims } from './build-install-claims.mjs';
@@ -54,14 +54,31 @@ export function executionFields(real) {
 const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|apply_patch|create_file|edit_file|write_file)$/i;
 
 /**
+ * Categories in which a named file tool changed a file. `write` and `edit` do;
+ * `read`/`search` do not, and neither does an unplaced call.
+ */
+const WRITE_CATEGORIES = new Set(['write', 'edit']);
+
+/**
  * The path a native file-write tool call wrote, or null.
  *
  * Only a call the trace already treats as successful counts: a failed `Write`
  * is not evidence the file changed. The path comes from the call's own
  * arguments, the only record a process-less write leaves behind.
+ *
+ * The tool name alone is not enough, because one name covers several
+ * operations: `str_replace_editor` also has a `view` command that only reads,
+ * and `call-category.mjs` already places that call as `read`. Corroborating on
+ * the name would let a successful `view` of `src/app.js` clear a claim the
+ * snapshots contradict, which hides a false claim — the opposite failure from
+ * the one this evidence was added for (#553 review). Without a category the
+ * call is not counted either: an unknown operation is not a known write.
  */
 export function nativeWritePath(call) {
-  if (!call || call.succeeded !== true) return null;
+  if (!call) return null;
+  const ok = typeof call.succeeded === 'boolean' ? call.succeeded : reportedSuccess(call.result);
+  if (ok !== true) return null;
+  if (!WRITE_CATEGORIES.has(call.category)) return null;
   if (!NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) return null;
   let args = call.args;
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return null; } }
@@ -534,6 +551,15 @@ export async function readTraces(db, {
         // The call's own arguments, which is the only record a native file
         // tool's write leaves: it has no exec to attribute.
         args: callArgs,
+        // Whether the call's own reported result says it worked, on the same
+        // rule `trace.evidence` uses above: real ground truth wins once the
+        // runtime saw the program start, and the text-scanning heuristic stands
+        // in until then. A file claim needs this to know an `Edit` really ran.
+        succeeded: resolved.verified && resolved.kernel_confirmed && resolved.status !== 'running' && resolved.status !== 'unknown'
+          ? resolved.status === 'completed' : reportedSuccess(callContext?.result ?? origin.result),
+        // The raw result, so a consumer can judge it itself: `nativeWritePath`
+        // falls back to this when the trace did not set `succeeded`.
+        result: callContext?.result ?? origin.result ?? null,
         // The proposed command in plain English, from the same rules Sandbox
         // evidence uses (exec-narrative.mjs). Rule-only here: a model fallback
         // would spend on every trace fetch, and the raw command stays beside it.
@@ -553,6 +579,18 @@ export async function readTraces(db, {
         ...(includeActivity ? { activity: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [] } : {}),
       };
     });
+    // A call's reported outcome also arrives on the evidence row built from the
+    // tool result above (`trace.evidence`). Carry it onto the flat call list so
+    // a consumer looking at a call can tell whether it worked without having to
+    // re-derive it from a result payload the store may not keep (#553 review).
+    const succeededByCall = new Map(trace.evidence
+      .filter((item) => item.call_id && typeof item.succeeded === 'boolean')
+      .map((item) => [item.call_id, item.succeeded]));
+    for (const call of trace.callVerifications) {
+      if (typeof call.succeeded !== 'boolean' && succeededByCall.has(call.call_id)) {
+        call.succeeded = succeededByCall.get(call.call_id);
+      }
+    }
     // Compare only with snapshots and calls from earlier exchanges; later
     // runs cannot corroborate a claim the model already made.
     const preceding = [];
