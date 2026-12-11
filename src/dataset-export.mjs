@@ -180,12 +180,10 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
   const lines = filtered.flatMap((t) => buildDatasetRecords(redactValue(t, redaction.options).value, labelByTrace.get(t.id) ?? null)
     .map((rec) => JSON.stringify(redactValue(rec, redaction.options).value)));
   const content = lines.length ? `${lines.join('\n')}\n` : '';
-  if (output) {
+  if (output && content) {
     const outPath = resolve(output);
     try { writeFileSync(outPath, content, { flag: 'wx', mode: 0o600 }); }
     catch (error) { if (error.code === 'EEXIST') throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`); throw error; }
-    return content;
-  }
-  if (content) (deps.stdout ?? process.stdout).write(content);
+  } else if (!output && content) (deps.stdout ?? process.stdout).write(content);
   return content;
 }

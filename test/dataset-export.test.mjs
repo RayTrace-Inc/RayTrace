@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
@@ -252,4 +252,12 @@ test('buildDatasetRecords extracts output_text blocks, nested output messages, a
   });
   assert.equal(responsesRecord.call.model_intent, 'Checking package scripts.\nThen running tests.');
   assert.equal(geminiRecord.call.model_intent, 'Reading schema via Gemini.');
+});
+
+test('dataset export with --output does not create a file when there are no matching records', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-empty-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outPath = join(dir, 'out.jsonl');
+  await exportDatasetCommand({ output: outPath }, { traces: [], env: {} });
+  assert.ok(!existsSync(outPath), 'no file should be created when no records were exported');
 });
