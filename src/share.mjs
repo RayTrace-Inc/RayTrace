@@ -10,6 +10,7 @@ export function formatTimeLeft(expiresEpoch) {
   const leftSec = Math.round(expiresEpoch - Date.now() / 1000);
   if (leftSec <= 0) return 'expired';
   const min = Math.round(leftSec / 60);
+  if (min === 0) return '< 1 min';
   if (min < 60) return `${min} min`;
   const hr = Math.round(min / 60);
   return `${hr} h`;

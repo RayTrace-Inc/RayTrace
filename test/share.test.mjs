@@ -9,6 +9,12 @@ test('formatTimeLeft: formats remaining duration correctly', () => {
   assert.equal(formatTimeLeft(now + 7200), '2 h');
 });
 
+test('formatTimeLeft: shows "< 1 min" instead of "0 min" for sub-minute remainders', () => {
+  const now = Date.now() / 1000;
+  assert.equal(formatTimeLeft(now + 1), '< 1 min');
+  assert.equal(formatTimeLeft(now + 29), '< 1 min');
+});
+
 test('sharePrompt: rejects empty trace ID', async () => {
   await assert.rejects(
     async () => sharePrompt(''),
