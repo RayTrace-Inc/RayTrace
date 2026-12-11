@@ -241,7 +241,8 @@ def _read_sandbox_token(container):
     return tok if TOKEN.fullmatch(tok) else ''
 
 _STOP_AGENTS_SCRIPT = (
-    'import os, signal\n'
+    'import os, signal, time\n'
+    'stopped = []\n'
     'for pid in os.listdir("/proc"):\n'
     '    if not pid.isdigit():\n'
     '        continue\n'
@@ -252,8 +253,14 @@ _STOP_AGENTS_SCRIPT = (
     '    if comm in ("opencode", "opencode.exe", "hermes"):\n'
     '        try:\n'
     '            os.kill(int(pid), signal.SIGTERM)\n'
+    '            stopped.append(pid)\n'
     '        except OSError:\n'
     '            pass\n'
+    'deadline = time.monotonic() + 2\n'
+    'while stopped and time.monotonic() < deadline:\n'
+    '    stopped = [pid for pid in stopped if os.path.exists(f"/proc/{pid}")]\n'
+    '    if stopped:\n'
+    '        time.sleep(0.1)\n'
 )
 
 
@@ -261,7 +268,9 @@ def _stop_agents(container):
     """Stops agent processes already running in the sandbox. Agent servers
     cache their config in memory, so a rewritten bridge/model config only
     takes effect on the next launch; without this the old endpoint keeps
-    being used until someone notices. Best-effort: failing to stop a
+    being used until someone notices. Waits briefly for the signalled
+    processes to exit so a relaunch cannot attach to a dying server.
+    Best-effort: failing to stop a
     process must never fail create/start. Runs as the node user, whose
     processes these are (root cannot signal them under gVisor)."""
     try:
