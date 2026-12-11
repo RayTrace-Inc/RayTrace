@@ -306,7 +306,10 @@ class ExecAttempts:
 
 def init_db(path):
     db = sqlite3.connect(path, timeout=10)
-    db.execute('PRAGMA journal_mode=WAL')
+    if facts_engine:
+        facts_engine.use_wal(db)
+    else:
+        db.execute('PRAGMA journal_mode=WAL')
     db.execute('''CREATE TABLE IF NOT EXISTS runtime_events (
       id INTEGER PRIMARY KEY, connection TEXT NOT NULL, received_ms INTEGER NOT NULL,
       container_id TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)''')

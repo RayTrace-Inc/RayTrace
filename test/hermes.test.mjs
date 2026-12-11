@@ -23,7 +23,7 @@ import { startSandboxBridge } from '../proxy/sandbox-bridge.mjs';
 
 test('hermes is registered cleanly with isolated /opt/env/hermes venv', () => {
   assert.deepEqual(AGENTS.hermes, { name: 'Hermes Agent', command: 'hermes chat' });
-  assert.ok(paths.hermes.endsWith('/proxy/hermes.mjs'));
+  assert.ok(paths.hermes.replaceAll('\\', '/').endsWith('/proxy/hermes.mjs'));
   const agentsJson = JSON.parse(readFileSync(new URL('../worker/sandbox/agents.json', import.meta.url), 'utf8'));
   assert.match(agentsJson.hermes, /^\d+\.\d+\.\d+/);
   const dockerfile = readFileSync(new URL('../worker/sandbox/Dockerfile', import.meta.url), 'utf8');

@@ -269,3 +269,28 @@ test('failureSignatures orders by count DESC then last_ms DESC after sample join
     [1, 'call_c1'],
   ]);
 }));
+
+test('-failed and -failure negate outcome:failed rather than matching only literal text', () => withStore((store) => {
+  const mkTurn = (id, outputText, ok = true) => ({
+    event_type: 'model.exchange', span_id: id, trace_id: id, session_id: SESSION,
+    session_started_at: new Date(0).toISOString(),
+    provider: 'openrouter', route: '/v1/responses', method: 'POST',
+    timestamp: new Date(1_792_000_000_000 + (clock += 1000)).toISOString(),
+    completed_at: new Date(1_792_000_000_000 + clock + 100).toISOString(),
+    metrics: { cost: 0.001 },
+    request: { headers: {}, bytes: 10, sha256: `req-${id}`, payload: { model: 'qwen', tools: [], input: [PROMPT] } },
+    response: { status: ok ? 200 : 500, headers: {}, bytes: 20, sha256: `res-${id}`, payload: { output: [{ type: 'message', content: [{ type: 'output_text', text: outputText }] }] } },
+  });
+  store.recordExchange(mkTurn('pass_turn', 'All green', true));
+  store.recordExchange(mkTurn('fail_turn_no_word', 'Internal server error', false));
+
+  assert.deepEqual(parseSearchQuery('-failed').filters, [{ field: 'outcome', value: 'failed', negated: true }]);
+  assert.deepEqual(parseSearchQuery('-failure').filters, [{ field: 'outcome', value: 'failed', negated: true }]);
+  assert.deepEqual(parseSearchQuery('-"failed"').filters, []);
+  assert.equal(parseSearchQuery('-"failed"').text[0]?.negated, true);
+
+  const withoutFailed = store.search({ q: '-failed' });
+  assert.equal(withoutFailed.total, 1);
+  assert.equal(withoutFailed.hits.some((h) => h.exchange_id === 'fail_turn_no_word'), false);
+  assert.equal(withoutFailed.hits.some((h) => h.exchange_id === 'pass_turn'), true);
+}));

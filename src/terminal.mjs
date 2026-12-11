@@ -23,8 +23,19 @@ const wtArg = (arg) => String(arg).replace(/;/g, '\\;');
 const appleString = (text) => `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 const has = (program) => spawnSync('sh', ['-c', `command -v ${shellQuote(program)}`], { stdio: 'ignore' }).status === 0;
 
-function attempt(how, program, args, options = {}) {
-  const result = spawnSync(program, args, { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: 15_000, ...options });
+function attempt(how, program, args, options = {}, { spawnSyncImpl = spawnSync, spawnImpl = spawn } = {}) {
+  if (options?.detached) {
+    try {
+      const child = spawnImpl(program, args, { stdio: 'ignore', ...options, detached: true });
+      if (!child) return { opened: false, how, error: 'failed to spawn terminal' };
+      child?.on?.('error', () => {});
+      child?.unref?.();
+      return { opened: true, how };
+    } catch (error) {
+      return { opened: false, how, error: (error?.message || 'failed to spawn terminal').trim().split('\n').slice(-2).join(' ') };
+    }
+  }
+  const result = spawnSyncImpl(program, args, { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8', timeout: 15_000, ...options });
   if (result.error || result.status !== 0) {
     return { opened: false, how, error: (result.error?.message || result.stderr || `exit ${result.status}`).trim().split('\n').slice(-2).join(' ') };
   }
@@ -63,7 +74,7 @@ end tell`]]);
   } else if (env.DISPLAY || env.WAYLAND_DISPLAY) {
     for (const [program, flag] of [['x-terminal-emulator', '-e'], ['gnome-terminal', '--'], ['konsole', '-e'], ['xfce4-terminal', '-x'],
       ['kitty', null], ['alacritty', '-e'], ['wezterm', 'start'], ['xterm', '-e']]) {
-      if (hasProgram(program)) found.push([`a new ${program} window`, program, [...(flag ? [flag] : []), '/bin/sh', '-c', command]]);
+      if (hasProgram(program)) found.push([`a new ${program} window`, program, [...(flag ? [flag] : []), '/bin/sh', '-c', command], { detached: true }]);
     }
   }
   return found;
@@ -74,11 +85,18 @@ end tell`]]);
  * { opened, how, command }: how it was opened, or why not, and the command as
  * the user would type it, for when it could not be.
  */
-export function openTerminal(args, { title = 'RayTrace', env = process.env } = {}) {
-  const command = args.map(process.platform === 'win32' ? winQuote : shellQuote).join(' ');
+export function openTerminal(args, {
+  title = 'RayTrace',
+  env = process.env,
+  platform = process.platform,
+  hasProgram = has,
+  spawnSyncImpl = spawnSync,
+  spawnImpl = spawn,
+} = {}) {
+  const command = args.map(platform === 'win32' ? winQuote : shellQuote).join(' ');
   const errors = [];
-  for (const [how, program, programArgs, options] of terminalCandidates(args, { title, env })) {
-    const result = attempt(how, program, programArgs, options);
+  for (const [how, program, programArgs, options] of terminalCandidates(args, { title, env, platform, hasProgram })) {
+    const result = attempt(how, program, programArgs, options, { spawnSyncImpl, spawnImpl });
     if (result.opened) return { opened: true, how, command };
     errors.push(`${how}: ${result.error}`);
   }

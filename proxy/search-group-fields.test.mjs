@@ -46,3 +46,20 @@ test('stats and timechart support agent/status/sig grouping and keep null avg(du
   assert.equal(avg.find((r) => r.key === 'Bash').value, 200);
   assert.equal(avg.find((r) => r.key === 'read').value, null);
 });
+
+test('stats and timechart accept http_status alongside its http alias', (t) => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(readFileSync(new URL('./schema/search.sql', import.meta.url), 'utf8'));
+  const stmt = db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, outcome, outcome_reported, outcome_observed, http_status, indexed_at_ms)
+    VALUES (?, 'turn', ?, ?, 'unknown', 'unknown', ?, 1)`);
+  stmt.run('t1', 1_700_000_000_000, 'ok', 200);
+  stmt.run('t2', 1_700_000_001_000, 'failed', 500);
+
+  const byAlias = runSearch(db, { q: '| stats count by http' });
+  const byField = runSearch(db, { q: '| stats count by http_status' });
+  assert.equal(byField.error, undefined);
+  assert.deepEqual(byField.rows.sort((a, b) => a.key.localeCompare(b.key)), byAlias.rows.sort((a, b) => a.key.localeCompare(b.key)));
+  assert.equal(runSearch(db, { q: '| timechart count by http_status span=1h' }).error, undefined);
+});

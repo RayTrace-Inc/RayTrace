@@ -116,7 +116,10 @@ export function sandboxReach(rules) {
 
 export async function checks({ vmRunning = false, runInVm = null } = {}) {
   const rows = [];
-  const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix });
+  // A fix belongs to a check that did not pass: several rows name theirs once
+  // for both outcomes, and a passing row printed "✓ raytace-collector active"
+  // followed by "fix: sudo systemctl restart raytace-collector".
+  const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix: ok === true ? undefined : fix });
   const platform = process.platform;
 
   if (platform === 'win32') {

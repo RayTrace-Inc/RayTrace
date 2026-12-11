@@ -485,3 +485,123 @@ test('URL credentials are masked in canonical redaction while keeping references
     assert.equal(redact(safe).text, safe, safe);
   }
 });
+
+// Shapes of more provider tokens, built from parts like FAKE above.
+const hex = (length, seed = 7) => {
+  let out = '';
+  for (let i = 0; i < length; i += 1) out += '0123456789abcdef'[(i * seed + 5) % 16];
+  return out;
+};
+const MORE = {
+  sendgrid: ['S', 'G.', mixed(22, 5), '.', mixed(43, 11)].join(''),
+  digitalocean: ['do', 'p_v1_', hex(64)].join(''),
+  shopify: ['shp', 'at_', hex(32, 3)].join(''),
+  pypi: ['py', 'pi-', 'AgEIcHlwaS5vcmc', mixed(60, 13)].join(''),
+  vault: ['hv', 's.', mixed(90, 19)].join(''),
+  telegram: ['7123456789', ':A', mixed(34, 23)].join(''),
+  discord: ['https://discord.com/api/', 'webhooks/', '123456789012345678/', mixed(68, 29)].join(''),
+  googleOauth: ['ya', '29.', mixed(80, 31)].join(''),
+};
+
+test('more provider token formats are masked with their type', () => {
+  const cases = [
+    [MORE.sendgrid, 'sendgrid_key'],
+    [MORE.digitalocean, 'digitalocean_token'],
+    [MORE.shopify, 'shopify_token'],
+    [MORE.pypi, 'pypi_token'],
+    [MORE.vault, 'vault_token'],
+    [MORE.telegram, 'telegram_bot_token'],
+    [MORE.discord, 'discord_webhook'],
+    [MORE.googleOauth, 'google_oauth_token'],
+  ];
+  for (const [secret, type] of cases) {
+    const { text, counts } = redact(`printed ${secret} here`);
+    assert.equal(text, `printed ${marker(type)} here`, type);
+    assert.deepEqual(counts, { [type]: 1 }, type);
+  }
+  // Near misses keep their text: a Vault-like word with no digits, a short
+  // Telegram-like pair, a SendGrid-like name with the wrong part lengths.
+  for (const safe of ['hvs.configuration_management_notes', '12345:Abc', 'SG.short.parts', 'shpat_notakey']) {
+    assert.equal(redact(safe).text, safe, safe);
+  }
+});
+
+test('an Azure account key and a pre-signed URL signature are masked, the rest stays readable', () => {
+  const accountKey = `${mixed(86, 7)}==`;
+  const conn = `DefaultEndpointsProtocol=https;AccountName=demo;AccountKey=${accountKey};EndpointSuffix=core.windows.net`;
+  assert.equal(redact(conn).text, conn.replace(accountKey, marker('azure_storage_key')));
+
+  const sig = `${mixed(40, 11)}%2B${mixed(8, 3)}%3D`;
+  const sas = `https://demo.blob.core.windows.net/c/report.csv?sv=2022-11-02&sp=r&se=2026-12-31&sig=${sig}`;
+  assert.equal(redact(`curl "${sas}"`).text, `curl "${sas.replace(sig, marker('url_signature'))}"`);
+  const s3sig = hex(64, 5);
+  const s3 = `https://b.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=900&X-Amz-Signature=${s3sig}`;
+  assert.equal(redact(s3).text, s3.replace(s3sig, marker('url_signature')));
+});
+
+test('a secret-named flag followed by a space is masked like its = form', () => {
+  const secret = mixed(32, 17);
+  const password = 'Hunter2-winter!';
+  const masked = [
+    [`vault login --token ${secret}`, `vault login --token ${marker('secret')}`],
+    [`cli --api-key ${secret} --verbose`, `cli --api-key ${marker('secret')} --verbose`],
+    [`cli --api_key "${secret}"`, `cli --api_key "${marker('secret')}"`],
+    [`deploy --github-token '${secret}'`, `deploy --github-token '${marker('secret')}'`],
+    [`oauth --client-secret ${secret}`, `oauth --client-secret ${marker('secret')}`],
+    [`psql-admin --password ${password} -h db`, `psql-admin --password ${marker('secret')} -h db`],
+    // Inside a tool call's JSON arguments, with escaped quotes.
+    [`{"cmd":"vault login --token \\"${secret}\\""}`, `{"cmd":"vault login --token \\"${marker('secret')}\\""}`],
+  ];
+  for (const [input, expected] of masked) {
+    assert.equal(redact(input).text, expected, input);
+    // The same value after `=` was already masked; both forms now agree.
+    assert.equal(redact(input.replace(/(--[\w-]+) /, '$1=')).count, 1, input);
+  }
+  for (const safe of [
+    'llm --max-tokens 4096 --temperature 0.2',
+    `cli --token-limit ${secret}`,
+    'docker login -u me --password-stdin registry.example.com',
+    'cli --token $GITHUB_TOKEN',
+    'cli --token ${GITHUB_TOKEN}',
+    'cli --password-file ./secrets/db.txt',
+    'cli --token ./token.txt',
+    `pre--token ${secret}`,
+    `cli --token\n${secret}`,
+    'cli --password changeme',
+    `cli --token ${marker('secret')}`,
+    // A boolean flag is followed by another flag, not a value.
+    'psql --password --username postgres',
+    'pg_dump --no-password --host-name db.internal',
+    'gcloud run deploy --token --allow-unauthenticated',
+  ]) {
+    assert.equal(redact(safe).text, safe, safe);
+  }
+});
+
+test('a bearer token outside an Authorization header is masked; prose about bearer auth is not', () => {
+  const token = mixed(40, 13);
+  assert.equal(redact(`TOKEN="Bearer ${token}"`).text, `TOKEN="Bearer ${marker('authorization')}"`);
+  assert.equal(redact(`curl -H "bearer ${token}" https://api.example.com`).text, `curl -H "bearer ${marker('authorization')}" https://api.example.com`);
+  // An Authorization header is masked once, not twice.
+  assert.deepEqual(redact(`Authorization: Bearer ${token}`).counts, { authorization: 1 });
+  for (const safe of ['Use Bearer authentication for every request', 'Bearer tokenvaluewithoutdigits']) {
+    assert.equal(redact(safe).text, safe, safe);
+  }
+});
+
+test('the spaced-flag scanner stays linear on adversarial input', () => {
+  const secret = mixed(28, 17);
+  const payloads = [
+    `${'--token '.repeat(40_000)}--token ${secret}`,
+    `--token ${' '.repeat(200_000)}x --api-key ${secret}`,
+    `${'-a-'.repeat(60_000)} --token ${secret}`,
+    `${'--password-stdin '.repeat(20_000)}--token ${secret}`,
+  ];
+  const t0 = performance.now();
+  for (const payload of payloads) {
+    const res = redact(payload);
+    assert.equal(res.text.includes(secret), false);
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 1000, `expected linear redaction, took ${elapsedMs.toFixed(1)}ms`);
+});

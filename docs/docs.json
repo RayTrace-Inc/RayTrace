@@ -4,9 +4,18 @@
   "name": "RayTrace",
   "description": "See what your coding agents did, rather than what they said they did.",
   "colors": {
-    "primary": "#3A7510",
-    "light": "#C8F26A",
-    "dark": "#3A7510"
+    "primary": "#647F2D",
+    "light": "#C9ED72",
+    "dark": "#647F2D"
+  },
+  "background": {
+    "color": {
+      "light": "#F5F6EF",
+      "dark": "#10120F"
+    }
+  },
+  "fonts": {
+    "family": "DM Sans"
   },
   "logo": {
     "light": "/images/logo-wordmark-light.svg",

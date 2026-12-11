@@ -78,94 +78,67 @@ test('doctor supports both human and --json output modes with matching checks an
   const home = mkdtempSync(join(tmpdir(), 'raytrace-doctor-modes-'));
   const claudeDir = join(home, 'claude');
   mkdirSync(claudeDir, { recursive: true });
-  const prevHome = process.env.RAYTRACE_HOME;
-  const prevClaude = process.env.CLAUDE_CONFIG_DIR;
-  const prevLog = console.log;
-  const prevExitCode = process.exitCode;
   t.after(() => {
-    console.log = prevLog;
-    process.exitCode = prevExitCode;
-    if (prevHome === undefined) delete process.env.RAYTRACE_HOME;
-    else process.env.RAYTRACE_HOME = prevHome;
-    if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = prevClaude;
     rmSync(home, { recursive: true, force: true });
   });
+  const freePort = () => new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close((err) => (err ? reject(err) : resolve(port))); });
+  });
+  const proxyPort = await freePort();
+  const bridgePort = await freePort();
+  const writeConfig = (pPort) => writeFileSync(join(home, 'config.env'),
+    'RAYTACE_PORT=' + pPort + String.fromCharCode(10) + 'RAYTRACE_BRIDGE_PORT=' + bridgePort + String.fromCharCode(10), { mode: 0o600 });
 
-  // Note: paths in src/paths.mjs reads RAYTRACE_HOME at module load time, so
-  // in-process doctor() uses tempDir while subprocess CLI tests use home.
-  process.env.CLAUDE_CONFIG_DIR = claudeDir;
-
-  const humanLines = [];
-  process.exitCode = 0;
-  console.log = (line = '') => humanLines.push(String(line));
-  await doctor();
-  const humanExit = process.exitCode;
-  const humanText = humanLines.join('\n');
-
-  assert.match(humanText, /^✓ node\s+/m);
-  assert.match(humanText, /^✗ settings\s+/m);
-  assert.match(humanText, /\nLocal sandboxes \(raytrace sandbox create --local\):/);
-  assert.match(humanText, /\n\d+ problems? found\.$|\nNo problems found\.$/);
-
-  const jsonLines = [];
-  process.exitCode = 0;
-  console.log = (line = '') => jsonLines.push(String(line));
-  await doctor({ json: true });
-  const jsonExit = process.exitCode;
-  console.log = prevLog;
-
-  assert.equal(jsonExit, humanExit);
-  assert.equal(jsonLines.length, 1);
-  const parsed = JSON.parse(jsonLines[0]);
-  assert.equal(typeof parsed.problems, 'number');
-  assert.ok(Number.isInteger(parsed.problems) && parsed.problems >= 1);
-  assert.ok(Array.isArray(parsed.checks) && parsed.checks.length > 0);
-  for (const check of parsed.checks) {
-    assert.equal(typeof check.label, 'string');
-    assert.ok(check.label.length > 0);
-    assert.ok([true, false, null].includes(check.ok));
-    assert.equal(typeof check.detail, 'string');
-  }
-
-  // Every check in JSON corresponds to the ✓ / ✗ / · lines in human output.
-  const symbol = (ok) => (ok === false ? '✗' : ok === null ? '·' : '✓');
-  for (const check of parsed.checks) {
-    assert.ok(humanLines.some((line) => line.startsWith(`${symbol(check.ok)} ${check.label.padEnd(22)} ${check.detail}`)),
-      `missing human line for ${JSON.stringify(check)}`);
-    if (check.fix) assert.ok(humanText.includes(`fix: ${check.fix}`), `missing fix for ${check.label}`);
-  }
-  assert.ok(humanText.includes(`${parsed.problems} problem${parsed.problems === 1 ? '' : 's'} found.`));
-
-  // Verify the CLI flags and exit codes for both modes in a fresh home.
   const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
   const env = { ...process.env, RAYTRACE_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, RAYTRACE_NO_UPDATE_CHECK: '1' };
-  const cliHuman = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
-  const cliJson = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env, timeout: 15_000 });
-  assert.ifError(cliHuman.error);
-  assert.ifError(cliJson.error);
-  assert.equal(cliJson.status, cliHuman.status);
-  assert.equal(cliJson.status, 1);
-  assert.equal(cliJson.stderr, '');
-  const cliData = JSON.parse(cliJson.stdout);
-  assert.ok(cliData.checks.some((c) => c.label === 'node' && c.ok === true));
-  assert.ok(cliData.checks.some((c) => c.label === 'settings' && c.ok === false));
-  assert.ok(cliData.checks.some((c) => c.label === 'claude code hook' && c.ok === null));
-  assert.ok(cliData.problems >= 1);
-  assert.match(cliData.checks.find((c) => c.label === 'proxy').detail, /\b8797\b/);
+  delete env.RAYTACE_PORT;
+  delete env.RAYTRACE_BRIDGE_PORT;
+  const counted = (data) => data.checks.filter((c) => c.ok === false && !c.optional).length;
+  const runBoth = (runEnv) => {
+    const human = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env: runEnv, timeout: 15_000 });
+    const json = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env: runEnv, timeout: 15_000 });
+    assert.ifError(human.error);
+    assert.ifError(json.error);
+    assert.equal(json.status, human.status);
+    assert.equal(json.stderr, '');
+    return { human, data: JSON.parse(json.stdout), status: json.status };
+  };
 
-  // Fixing settings reduces problem count and keeps exit code identical between modes.
-  writeFileSync(join(home, 'config.env'), 'RAYTACE_PORT=59999\n', { mode: 0o600 });
-  const fixedHuman = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
-  const fixedJson = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env, timeout: 15_000 });
-  assert.ifError(fixedHuman.error);
-  assert.ifError(fixedJson.error);
-  assert.equal(fixedJson.status, fixedHuman.status);
-  const fixedData = JSON.parse(fixedJson.stdout);
-  assert.ok(fixedData.checks.some((c) => c.label === 'settings' && c.ok === true));
-  assert.match(fixedData.checks.find((c) => c.label === 'proxy').detail, /\b59999\b/);
-  assert.equal(fixedData.problems, cliData.problems - 1);
-  assert.equal(fixedJson.status, fixedData.problems > 0 ? 1 : 0);
+  // First run: no config.env. Settings must fail and drive exit 1; the
+  // bridge port is pinned through the spawn env (ephemeral) because doctor
+  // probes it, while the proxy port falls back to the default (8797) since
+  // doctor reads it from config only.
+  const first = runBoth({ ...env, RAYTRACE_BRIDGE_PORT: '0' });
+  assert.ok(first.data.checks.some((c) => c.label === 'node' && c.ok === true));
+  assert.ok(first.data.checks.some((c) => c.label === 'settings' && c.ok === false));
+  assert.ok(first.data.checks.some((c) => c.label === 'claude code hook' && c.ok === null));
+  assert.equal(first.data.problems, counted(first.data));
+  assert.ok(first.data.problems >= 1);
+  assert.equal(first.status, 1);
+  assert.match(first.data.checks.find((c) => c.label === 'proxy').detail, /(^|[^0-9])8797([^0-9]|$)/);
+
+  const symbol = (ok) => (ok === false ? '✗' : ok === null ? '·' : '✓');
+  const humanLines = first.human.stdout.split(String.fromCharCode(10));
+  for (const check of first.data.checks) {
+    assert.ok(humanLines.some((line) => line.startsWith(symbol(check.ok) + ' ' + check.label.padEnd(22) + ' ' + check.detail)),
+      'missing human line for ' + JSON.stringify(check));
+    if (check.fix) assert.ok(first.human.stdout.includes('fix: ' + check.fix), 'missing fix for ' + check.label);
+  }
+  assert.ok(first.human.stdout.includes(first.data.problems + ' problem' + (first.data.problems === 1 ? '' : 's') + ' found.'));
+
+  // Writing config fixes settings (-1 problem). The proxy row may also stop
+  // counting when the ambient default port was held by something else, so
+  // the expected drop accounts for its counted state in each run.
+  writeConfig(proxyPort);
+  const second = runBoth(env);
+  assert.ok(second.data.checks.some((c) => c.label === 'settings' && c.ok === true));
+  assert.match(second.data.checks.find((c) => c.label === 'proxy').detail, new RegExp('(^|[^0-9])' + proxyPort + '([^0-9]|$)'));
+  const proxyCounted = (data) => { const c = data.checks.find((x) => x.label === 'proxy'); return c && c.ok === false && !c.optional ? 1 : 0; };
+  assert.equal(second.data.problems, first.data.problems - 1 - proxyCounted(first.data) + proxyCounted(second.data));
+  assert.equal(second.data.problems, counted(second.data));
+  assert.equal(second.status, second.data.problems > 0 ? 1 : 0);
 });
 
 for (const port of ['abc', '0', '-1', '65536', null]) {

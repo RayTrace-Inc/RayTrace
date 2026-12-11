@@ -3,10 +3,12 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import collector  # noqa: E402
@@ -693,6 +695,71 @@ class PackageLedger(unittest.TestCase):
         by_call = {f['call_id']: (f['prefix'], f['packages']) for f in self.engine.facts.values() if f['kind'] == 'package'}
         self.assertEqual(by_call['call_pylibs'], ('/tmp/pylibs', [{'name': 'pytest', 'version': '9.2.0'}]))
         self.assertEqual(by_call['call_tmpvenv'], ('/tmp/venv/lib/python3.11/site-packages', [{'name': 'pytest', 'version': '9.2.0'}]))
+
+
+class VerifyTests(unittest.TestCase):
+    """verify(): readiness polling against a monotonic deadline, with the
+    failing condition named on timeout. The clock is faked, so no test
+    waits in real time."""
+
+    def verify_with(self, active, socket_ready, dns_ready, seconds=5):
+        clock = [1000.0]
+
+        def fake_run(args, **kwargs):
+            name = args[-1].removeprefix('raytace-')
+            return subprocess.CompletedProcess(args, 0 if active.get(name, True) else 1)
+
+        def fake_exists(self):
+            return socket_ready if str(self) == '/run/raytace/events.sock' else True
+
+        with mock.patch.object(setup.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.object(setup, 'resolves', return_value=dns_ready), \
+                mock.patch.object(Path, 'exists', fake_exists), \
+                mock.patch.object(setup.time, 'monotonic', lambda: clock[0]), \
+                mock.patch.object(setup.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
+            setup.verify(seconds=seconds)
+        return clock[0]
+
+    def test_ready_immediately(self):
+        self.assertEqual(self.verify_with({}, True, True), 1000.0)
+
+    def test_inactive_unit_is_named_on_timeout(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.verify_with({'collector': False}, True, False)
+        message = str(caught.exception)
+        self.assertIn('raytace-collector inactive', message)
+        self.assertIn('within 5s', message)
+
+    def test_dead_dns_is_named_on_timeout(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.verify_with({}, True, False)
+        self.assertIn('DNS not answering on 172.30.60.1', str(caught.exception))
+
+
+class ImageRetryTests(unittest.TestCase):
+    """image(): one retry of the docker build (transient network failures
+    resume from layer cache); the version check afterwards is not retried."""
+
+    VERSIONS = {'claude_code': '1.0.0', 'codex': '1.0.0', 'gemini_cli': '1.0.0', 'opencode': '1.0.0', 'hermes': '1.0.0'}
+
+    def test_build_failure_is_retried_once(self):
+        found = dict(self.VERSIONS)
+        with mock.patch.object(setup, 'run', side_effect=[subprocess.CalledProcessError(152, 'docker build'), None]) as run, \
+                mock.patch.object(setup, 'installed_agents', return_value=found) as installed, \
+                mock.patch.object(setup.subprocess, 'check_output', return_value='sha256:abc\n'), \
+                mock.patch.object(setup.time, 'sleep', lambda s: None):
+            self.assertEqual(setup.image('tag', self.VERSIONS, write_default=False), 'sha256:abc')
+        self.assertEqual(run.call_count, 2)
+        installed.assert_called_once_with('tag')
+
+    def test_second_build_failure_raises_without_version_check(self):
+        with mock.patch.object(setup, 'run', side_effect=subprocess.CalledProcessError(152, 'docker build')) as run, \
+                mock.patch.object(setup, 'installed_agents') as installed, \
+                mock.patch.object(setup.time, 'sleep', lambda s: None):
+            with self.assertRaises(subprocess.CalledProcessError):
+                setup.image('tag', self.VERSIONS, write_default=False)
+        self.assertEqual(run.call_count, 2)
+        installed.assert_not_called()
 
 
 if __name__ == '__main__':

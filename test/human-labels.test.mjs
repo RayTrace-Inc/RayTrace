@@ -101,6 +101,12 @@ test('GET/POST/DELETE /raytace/traces/:id/label round-trip through the running p
   const turnId = seed(join(dir, 'evidence.db'));
   writeFileSync(join(dir, 'events.jsonl'), '');
   const port = await freePort();
+  const bridgePort = await freePort();
+  // Ports go in config.env (read by proxyEnv) rather than relying on spawn
+  // env overrides: an override for a key already present in the spread env
+  // is not reliably delivered to the child on Windows, so the proxy would
+  // bind the default 8797 and fail whenever it is already in use.
+  writeFileSync(join(dir, 'config.env'), `RAYTACE_PORT=${port}\nRAYTRACE_BRIDGE_PORT=${bridgePort}\n`);
   // The environment `raytrace start` gives the proxy (config.env included).
   const envRun = spawnSync(process.execPath, ['--input-type=module', '-e',
     "const { proxyEnv } = await import(process.argv[1]); process.stdout.write(JSON.stringify(proxyEnv()));",
@@ -120,7 +126,9 @@ test('GET/POST/DELETE /raytace/traces/:id/label round-trip through the running p
       const match = log.match(/proxy listening on (http:\/\/127\.0\.0\.1:\d+)/);
       if (match) resolve(match[1]);
     });
-    proxy.once('exit', (code) => reject(new Error(`proxy exited ${code}: ${log}`)));
+    let err = '';
+    proxy.stderr.on('data', (chunk) => { err += chunk; });
+    proxy.once('exit', (code) => reject(new Error(`proxy exited ${code}: ${log} ${err}`)));
   });
 
   // The local API is token-guarded; `raytrace open` hands the dashboard the same one.

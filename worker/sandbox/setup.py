@@ -227,12 +227,24 @@ def installed_agents(tag):
 
 def image(tag, versions, write_default=True):
     """Builds the agent image with these exact agent versions and checks it has them; its image id."""
-    run('docker', 'build', '-t', tag, '--build-arg', f'CLAUDE_CODE_VERSION={versions["claude_code"]}',
-        '--build-arg', f'CODEX_VERSION={versions["codex"]}',
-        '--build-arg', f'GEMINI_CLI_VERSION={versions["gemini_cli"]}',
-        '--build-arg', f'OPENCODE_VERSION={versions["opencode"]}',
-        '--build-arg', f'HERMES_VERSION={versions["hermes"]}',
-        '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
+    build = ('docker', 'build', '-t', tag, '--build-arg', f'CLAUDE_CODE_VERSION={versions["claude_code"]}',
+             '--build-arg', f'CODEX_VERSION={versions["codex"]}',
+             '--build-arg', f'GEMINI_CLI_VERSION={versions["gemini_cli"]}',
+             '--build-arg', f'OPENCODE_VERSION={versions["opencode"]}',
+             '--build-arg', f'HERMES_VERSION={versions["hermes"]}',
+             '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
+    # One retry: a transient registry/network failure mid-build (observed
+    # ECONNRESET from npm) resumes from the layer cache, so it is cheap.
+    # The version check below is not retried: a wrong version is deterministic.
+    for attempt in (1, 2):
+        try:
+            run(*build)
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            print('Image build failed; retrying once (layer cache resumes).', file=sys.stderr)
+            time.sleep(2)
     found = installed_agents(tag)
     for key, wanted in versions.items():
         if wanted not in found[key]:
@@ -249,17 +261,33 @@ def activate():
     verify()
 
 
-def verify(seconds=20):
-    """The collector's socket is there and the resolver answers on the gateway, or SystemExit."""
+def verify(seconds=180):
+    """The collector's socket is there and the resolver answers on the gateway, or SystemExit naming what is missing.
+
+    The budget is generous because a first-ever activation on a cold VM can
+    take minutes to bring the units up (observed ~130s), while a warm
+    restart is ready in about a second; the deadline uses a monotonic clock
+    so a system-clock step cannot cut it short or stretch it forever.
+    """
     sys.path.insert(0, str(SOURCE))
     import network as net
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        active = all(subprocess.run(['systemctl', 'is-active', '--quiet', f'raytace-{name}']).returncode == 0 for name in UNITS)
-        if active and Path('/run/raytace/events.sock').exists() and resolves(net.GATEWAY):
+    deadline = time.monotonic() + seconds
+    states = {}
+    socket_ready = dns_ready = False
+    while time.monotonic() < deadline:
+        states = {name: subprocess.run(['systemctl', 'is-active', '--quiet', f'raytace-{name}']).returncode == 0
+                  for name in UNITS}
+        socket_ready = Path('/run/raytace/events.sock').exists()
+        dns_ready = all(states.values()) and socket_ready and resolves(net.GATEWAY)
+        if dns_ready:
             return
         time.sleep(1)
-    raise SystemExit('RayTrace: the collector or the sandbox resolver did not come up.')
+    missing = [f'raytace-{name} inactive' for name, active in states.items() if not active]
+    if not socket_ready:
+        missing.append('collector socket missing')
+    if not dns_ready:
+        missing.append(f'DNS not answering on {net.GATEWAY}')
+    raise SystemExit(f'RayTrace: services did not come up within {seconds}s: {", ".join(missing)}.')
 
 
 def resolves(server):

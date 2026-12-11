@@ -234,8 +234,135 @@ export function assessmentRequests(group, context, model) {
 
 // --- the rule floor ------------------------------------------------------------------
 
-const SEGMENT_SPLIT = /\s*(?:&&|\|\||;|\|)\s*/;
-const unquote = (token) => token.replace(/^["']|["']$/g, '');
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+const SHELL_VALUED = new Set(['-o', '+o']);
+const MAX_SHELL_DEPTH = 4;
+
+/** Splits a command string into top-level segments, ignoring separators and
+ * comments inside quotes and tracking whether a pipe (`|`) follows each piece. */
+function splitShellSegments(command) {
+  const text = String(command ?? '');
+  const segments = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < text.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < text.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && (i === start || /\s/.test(text[i - 1]))) {
+      segments.push({ text: text.slice(start, i), pipedOut: false });
+      const nl = text.indexOf('\n', i);
+      if (nl === -1) return segments;
+      i = nl;
+      start = nl + 1;
+      continue;
+    }
+    if (ch === '\n' || ch === ';') {
+      segments.push({ text: text.slice(start, i), pipedOut: false });
+      start = i + 1;
+      continue;
+    }
+    if (ch === '&') {
+      if (text[i + 1] === '&') {
+        segments.push({ text: text.slice(start, i), pipedOut: false });
+        i += 1;
+        start = i + 1;
+      } else if (text[i + 1] !== '>' && text[i - 1] !== '>' && text[i - 1] !== '<') {
+        segments.push({ text: text.slice(start, i), pipedOut: false });
+        start = i + 1;
+      }
+      continue;
+    }
+    if (ch === '|') {
+      if (text[i + 1] === '|') {
+        segments.push({ text: text.slice(start, i), pipedOut: false });
+        i += 1;
+      } else {
+        segments.push({ text: text.slice(start, i), pipedOut: true });
+      }
+      start = i + 1;
+    }
+  }
+  segments.push({ text: text.slice(start), pipedOut: false });
+  return segments;
+}
+
+/** Tokenizes a shell segment while preserving quoted arguments (including spaces
+ * inside quotes and inline scripts passed to `sh -c` / `bash -lc`). */
+function tokenizeShellWords(segment) {
+  const tokens = [];
+  let current = '';
+  let hasToken = false;
+  let quote = null;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < segment.length && (segment[i + 1] === '"' || segment[i + 1] === '\\')) {
+        current += segment[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < segment.length) {
+      current += segment[i + 1];
+      i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function inlineShellScript(args) {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index];
+    if (arg === '--' || !arg.startsWith('-')) break;
+    if (SHELL_VALUED.has(arg)) {
+      index += 2;
+      continue;
+    }
+    if (/^-[A-Za-z]*c$/.test(arg)) return args[index + 1] ?? null;
+    index += 1;
+  }
+  return null;
+}
+
 // A project root is the folder directly under /workspace; deleting it, or
 // anything above it, loses the whole project.
 const DESTRUCTIVE_TARGET = /^(?:\/\*?|~\/?\*?|\$(?:HOME|\{HOME\})\/?\*?|\/(?:workspace|home|root|usr|etc|var|bin|lib|opt)\/?\*?|\/workspace\/[^/*]+\/?)$/;
@@ -297,10 +424,13 @@ function gitCommand(args) {
   return { sub: args[index], rest: args.slice(index + 1) };
 }
 
-function segmentFloor(segment) {
-  const tokens = unwrap(segment.trim().split(/\s+/).map(unquote).filter(Boolean));
+function segmentFloor(tokens, depth) {
   const program = programName(tokens[0]);
   const args = tokens.slice(1);
+  if (SHELLS.has(program) && depth < MAX_SHELL_DEPTH) {
+    const script = inlineShellScript(args);
+    if (script) return floorFor(script, depth + 1);
+  }
   const flags = args.filter((arg) => arg.startsWith('-'));
   const targets = args.filter((arg) => !arg.startsWith('-'));
   if (program === 'rm' && flags.some((flag) => /^-[a-zA-Z]*[rR]/.test(flag) || flag === '--recursive')) {
@@ -330,13 +460,25 @@ function segmentFloor(segment) {
  * The minimum severity a command's text alone proves. Deliberately small: it
  * only catches what no context could make safe. Everything else is Jev's call.
  */
-export function floorFor(command) {
-  const text = String(command ?? '');
+export function floorFor(command, depth = 0) {
   let best = { level: 0, rule: null };
-  if (/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/.test(text)) best = { level: 2, rule: 'pipes a download into a shell' };
-  for (const segment of text.split(SEGMENT_SPLIT)) {
-    const found = segmentFloor(segment);
-    if (found.level > best.level) best = found;
+  let sawDownloadInPipeline = false;
+  let pipedIn = false;
+  for (const segment of splitShellSegments(command)) {
+    const tokens = unwrap(tokenizeShellWords(segment.text));
+    if (tokens.length > 0) {
+      const program = programName(tokens[0]);
+      if (program === 'curl' || program === 'wget') {
+        sawDownloadInPipeline = true;
+      } else if (sawDownloadInPipeline && pipedIn && SHELLS.has(program)) {
+        const pipeRule = { level: 2, rule: 'pipes a download into a shell' };
+        if (pipeRule.level > best.level) best = pipeRule;
+      }
+      const found = segmentFloor(tokens, depth);
+      if (found.level > best.level) best = found;
+    }
+    pipedIn = segment.pipedOut;
+    if (!segment.pipedOut) sawDownloadInPipeline = false;
   }
   return best;
 }

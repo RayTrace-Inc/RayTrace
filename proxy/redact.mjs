@@ -62,6 +62,15 @@ export const DEFAULT_RULES = [
   { type: 'gitlab_token', pattern: /\bglpat-[A-Za-z0-9_-]{20,}/g },
   { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
+  { type: 'sendgrid_key', pattern: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
+  { type: 'digitalocean_token', pattern: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
+  { type: 'shopify_token', pattern: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
+  // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
+  { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
+  { type: 'vault_token', pattern: /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, test: (match) => /\d/.test(match) },
+  { type: 'telegram_bot_token', pattern: /\b\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g },
+  { type: 'discord_webhook', pattern: /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g },
+  { type: 'google_oauth_token', pattern: /\bya29\.[A-Za-z0-9_-]{30,}/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{16,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
@@ -79,6 +88,15 @@ export const DEFAULT_RULES = [
     group: 2,
   },
   { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
+  // A bearer token outside an Authorization header: `TOKEN="Bearer …"`,
+  // `-H "Bearer …"`, a client's error message. Only a generated-looking value,
+  // so prose like "Bearer authentication" stays.
+  { type: 'authorization', pattern: /(\bBearer\s+)([A-Za-z0-9._~+/-]{16,}=*)/gi, group: 2, test: (value) => looksLikeSecretValue(value) },
+  // An Azure storage account key inside a connection string.
+  { type: 'azure_storage_key', pattern: /(\bAccountKey=)([A-Za-z0-9+/]{86}==)/g, group: 2 },
+  // The signature of a pre-signed URL (Azure SAS, S3, GCS): anyone holding the
+  // URL can use it until it expires. The rest of the URL stays readable.
+  { type: 'url_signature', pattern: /([?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)([A-Za-z0-9%+/_-]{20,}={0,2})/gi, group: 2 },
 ];
 
 // Words that mark the value after them as a secret, and the assignment shape
@@ -208,6 +226,67 @@ function redactAssignments(text, bump) {
     }
     scanFloor = valEnd;
     pos = valEnd;
+  }
+  return outCursor > 0 ? out + text.slice(outCursor) : text;
+}
+
+// A flag whose name ends in a secret word: `--token`, `--api-key`,
+// `--client-secret`, `--db-password`. `--max-tokens`, `--token-limit` and
+// `--password-file` end in something else and are left alone.
+const SPACED_SECRET_FLAG = /(?:api|access|secret|private|auth)key$|secret$|token$|passwd$|password$|pwd$/i;
+
+/**
+ * The value of a secret-named flag written with a space: `vault login --token
+ * VALUE`, `cli --api-key VALUE`, `tool --password VALUE`. The `=` form is an
+ * assignment and was already masked; with a space the same value was stored
+ * as typed. The value checks are the assignment rule's, so `--token 4096`,
+ * `--token $GH_TOKEN` and `--password-stdin` stay readable. One forward pass:
+ * a value run holds no space or quote, so no flag inside it is read twice.
+ */
+function redactSpacedFlags(text, bump) {
+  const n = text.length;
+  let out = '';
+  let outCursor = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (text.charCodeAt(i) !== 45) continue; // '-'
+    // At the head of a word only: `a--token` is not a flag.
+    if (i > 0) {
+      const prev = text.charCodeAt(i - 1);
+      if (!isSpace(prev, text, i - 1) && !isQuote(prev) && prev !== 96 && prev !== 40) continue;
+    }
+    const nameStart = text.charCodeAt(i + 1) === 45 ? i + 2 : i + 1;
+    let nameEnd = nameStart;
+    while (nameEnd < n && (isAlnum(text.charCodeAt(nameEnd)) || isSep(text.charCodeAt(nameEnd)))) nameEnd += 1;
+    if (nameEnd === nameStart) continue;
+    i = nameEnd - 1;
+    // Spaces or tabs only: a newline ends the command.
+    let j = nameEnd;
+    while (j < n && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j += 1;
+    if (j === nameEnd || j >= n) continue;
+    const name = text.slice(nameStart, nameEnd).replace(/[_.-]/g, '');
+    if (!SPACED_SECRET_FLAG.test(name)) continue;
+    // An optional quote, JSON-escaped or not, then the value.
+    const qStart = j;
+    while (j < n && text.charCodeAt(j) === 92) j += 1;
+    if (j < n && isQuote(text.charCodeAt(j))) j += 1;
+    else j = qStart;
+    const valStart = j;
+    // Already masked: the marker's `]` would otherwise end the value early.
+    if (text.slice(valStart, valStart + 9).toLowerCase() === '[redacted') continue;
+    // Another flag, not a value: `psql --password --username postgres` uses
+    // --password as a boolean. Same rule as FLAG_SECRET in src/report.mjs.
+    if (text.charCodeAt(valStart) === 45) continue;
+    let valEnd = valStart;
+    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    const value = text.slice(valStart, valEnd);
+    const secret = /pass|pwd/i.test(name)
+      ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
+      : looksLikeSecretValue(value);
+    if (!secret) continue;
+    bump('secret');
+    out += text.slice(outCursor, valStart) + marker('secret');
+    outCursor = valEnd;
+    i = valEnd - 1;
   }
   return outCursor > 0 ? out + text.slice(outCursor) : text;
 }
@@ -666,7 +745,10 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     // value is already masked and is not counted twice.
     text = redactBasicAuth(text, bump);
     text = redactFlagSecrets(text, bump);
-    if (assignments) text = redactAssignments(text, bump);
+    if (assignments) {
+      text = redactSpacedFlags(text, bump);
+      text = redactAssignments(text, bump);
+    }
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
   }

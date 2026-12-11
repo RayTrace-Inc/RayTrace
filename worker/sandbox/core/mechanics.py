@@ -72,7 +72,7 @@ class Limits:
 
     def args(self):
         return [f'--memory={self.memory}', f'--cpus={self.cpus}', f'--pids-limit={self.pids}',
-                f'--tmpfs=/tmp:rw,nosuid,nodev,size={self.tmp}']
+                f'--tmpfs=/tmp:rw,nosuid,nodev,exec,size={self.tmp}']
 
 
 DEFAULT_LIMITS = Limits()

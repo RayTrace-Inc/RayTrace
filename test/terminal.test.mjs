@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { browserCommand, openExternalUrl, shellQuote, terminalCandidates, winQuote } from '../src/terminal.mjs';
+import { browserCommand, openExternalUrl, openTerminal, shellQuote, terminalCandidates, winQuote } from '../src/terminal.mjs';
 
 test('shellQuote: leaves safe tokens unquoted', () => {
   for (const token of ['raytrace', './bin/raytrace.mjs', 'http://127.0.0.1:8797']) {
@@ -105,4 +105,60 @@ test('browserCommand and openExternalUrl avoid cmd.exe on win32 and reject non-h
 
   assert.equal(openExternalUrl('file:///etc/passwd', { platform: 'win32', say: (line) => messages.push(line) }), false);
   assert.equal(messages[0], 'Open file:///etc/passwd in your browser.');
+});
+
+test('openTerminal launches Linux GUI terminals detached without blocking on spawnSync', () => {
+  const candidates = terminalCandidates(['raytrace', 'connect', 'box'], {
+    env: { DISPLAY: ':0' },
+    platform: 'linux',
+    hasProgram: (program) => program === 'kitty',
+  });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0][1], 'kitty');
+  assert.equal(candidates[0][3]?.detached, true);
+
+  let syncCalled = 0;
+  let detachedSpawn = null;
+  let unreffed = false;
+  let errorHandlerRegistered = false;
+  const result = openTerminal(['raytrace', 'connect', 'box'], {
+    env: { DISPLAY: ':0' },
+    platform: 'linux',
+    hasProgram: (program) => program === 'kitty',
+    spawnSyncImpl: () => {
+      syncCalled += 1;
+      return { status: 0, stderr: '' };
+    },
+    spawnImpl: (program, args, opts) => {
+      detachedSpawn = { program, args, opts };
+      return {
+        on(event) { if (event === 'error') errorHandlerRegistered = true; },
+        unref() { unreffed = true; },
+      };
+    },
+  });
+
+  assert.equal(result.opened, true);
+  assert.equal(result.how, 'a new kitty window');
+  assert.equal(syncCalled, 0);
+  assert.equal(detachedSpawn?.program, 'kitty');
+  assert.equal(detachedSpawn?.opts?.detached, true);
+  assert.equal(detachedSpawn?.opts?.stdio, 'ignore');
+  assert.equal(unreffed, true);
+  assert.equal(errorHandlerRegistered, true);
+
+  const tried = [];
+  const fallback = openTerminal(['raytrace', 'connect', 'box'], {
+    env: { WAYLAND_DISPLAY: 'wayland-0' },
+    platform: 'linux',
+    hasProgram: (program) => program === 'gnome-terminal' || program === 'xterm',
+    spawnImpl: (program) => {
+      tried.push(program);
+      if (program === 'gnome-terminal') throw new Error('spawn ENOENT');
+      return { on() {}, unref() {} };
+    },
+  });
+  assert.deepEqual(tried, ['gnome-terminal', 'xterm']);
+  assert.equal(fallback.opened, true);
+  assert.equal(fallback.how, 'a new xterm window');
 });

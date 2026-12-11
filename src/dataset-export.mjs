@@ -127,7 +127,7 @@ export function buildDatasetRecords(trace, humanLabel = null) {
     return {
       schema_version: DATASET_SCHEMA_VERSION, trace_id: trace.id, call_id: v.call_id,
       exchange_id: v.exchange_id ?? null, output_index: v.output_index ?? null,
-      timestamp: trace.startedAt ?? null, provider: trace.provider ?? null, model: trace.model ?? null,
+      timestamp: trace.startedAt ?? null, agent: trace.agent ?? null, provider: trace.provider ?? null, model: trace.model ?? null,
       call: {
         tool: v.name ?? null, kind: v.kind ?? null, category: v.category ?? null,
         arguments: argsKey ? (byCallId.get(argsKey) ?? null) : null,
@@ -146,11 +146,16 @@ export function buildDatasetRecords(trace, humanLabel = null) {
   });
 }
 
-export async function exportDatasetCommand({ traceId = null, since = null, provider = null, output = null } = {}, deps = {}) {
+export async function exportDatasetCommand({ traceId = null, since = null, provider = null, agent = null, output = null } = {}, deps = {}) {
   if (output !== null && output !== undefined && !String(output).trim()) {
     throw new Error('Invalid --output path: value must not be empty.');
   }
   const sinceMs = parseSinceMs(since), providerFilter = provider ? String(provider).trim().toLowerCase() : null, cleanTraceId = traceId ? String(traceId).trim() : null;
+  // The agent (Claude Code, OpenCode, Aider) is a different axis from the API
+  // provider: one agent can run on several providers, and several agents can
+  // share one, so #174 asks for both filters rather than one standing in for
+  // the other.
+  const agentFilter = agent ? String(agent).trim().toLowerCase() : null;
   const redaction = redactionSettings(deps.env ?? process.env);
   for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
   const redactor = createRedactor(redaction.options);
@@ -174,7 +179,8 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
   const labelByTrace = new Map((labels ?? []).map((label) => [label.traceId, label]));
   const filtered = traces.filter((t) => (!cleanTraceId || t.id === cleanTraceId)
     && (sinceMs === null || (Number.isFinite(Date.parse(t.startedAt ?? '')) && Date.parse(t.startedAt) >= sinceMs))
-    && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter));
+    && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter)
+    && (!agentFilter || String(t.agent ?? '').toLowerCase() === agentFilter));
   if (cleanTraceId && !filtered.length) throw new Error(`Trace not found: ${cleanTraceId}`);
 
   const lines = filtered.flatMap((t) => buildDatasetRecords(redactValue(t, redaction.options).value, labelByTrace.get(t.id) ?? null)

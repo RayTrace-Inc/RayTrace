@@ -323,21 +323,21 @@ export async function doctor(flags = {}) {
     try { vm = vmStatus(); } catch { /* no Lima yet */ }
     const rows = await checks({ vmRunning: vm === 'Running', runInVm: inVm });
     for (const { ok, label, detail, fix } of rows) {
-      collected.push({ label, ok, detail, ...(fix ? { fix } : {}) });
+      collected.push({ label, ok, detail, optional: true, ...(fix ? { fix } : {}) });
       if (!json) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}${fix ? `\n  ${''.padEnd(22)} fix: ${fix}` : ''}`);
     }
     if (vm) {
       const detail = `raytrace: ${vm.toLowerCase()}`;
-      collected.push({ label: 'vm', ok: null, detail });
+      collected.push({ label: 'vm', ok: null, detail, optional: true });
       if (!json) say(`· ${'vm'.padEnd(22)} ${detail}`);
     } else if (rows.every((row) => row.ok !== false)) {
       const detail = 'not created yet; the first local sandbox makes it';
-      collected.push({ label: 'vm', ok: null, detail });
+      collected.push({ label: 'vm', ok: null, detail, optional: true });
       if (!json) say(`· ${'vm'.padEnd(22)} ${detail}`);
     }
   } catch (err) {
     const detail = `skipped (${err.message})`;
-    collected.push({ label: 'vm checks', ok: null, detail });
+    collected.push({ label: 'vm checks', ok: null, detail, optional: true });
     if (!json) say(`· ${'vm checks'.padEnd(22)} ${detail}`);
   }
 

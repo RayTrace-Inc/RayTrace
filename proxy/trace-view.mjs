@@ -161,7 +161,7 @@ export async function readTraces(db, {
   const grouped = new Map();
   const shownResultsByTrace = new Map(); // trace_id -> Set(call_id) already rendered once
   for (const row of exchangeRows) {
-    const trace = grouped.get(row.trace_id) || { id: row.trace_id, provider: row.provider, model: row.request?.payload?.model || 'unknown model', title: promptAsWritten(row.promptTitle), promptRaw: row.promptTitle, startedAt: row.timestamp, status: row.turn_status || 'complete', events: [], evidence: [], requests: [], ...(turnId ? {comparisonRequests:[],captureComplete:!truncated} : {}) };
+    const trace = grouped.get(row.trace_id) || { id: row.trace_id, provider: row.provider, agent: row.agent ?? null, model: row.request?.payload?.model || 'unknown model', title: promptAsWritten(row.promptTitle), promptRaw: row.promptTitle, startedAt: row.timestamp, status: row.turn_status || 'complete', events: [], evidence: [], requests: [], ...(turnId ? {comparisonRequests:[],captureComplete:!truncated} : {}) };
     if (row.turn_status) trace.status = row.turn_status;
     const shownResults = shownResultsByTrace.get(row.trace_id) || new Set();
     // rtp- a project's sandbox; rtf- a Playground fork of one (playground.mjs).

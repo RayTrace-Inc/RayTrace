@@ -308,12 +308,38 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     });
   }
 
+  // ---------------------------------------------------------- which agent
+  // The dataset export has to slice by agent (Claude Code, OpenCode, Aider),
+  // and the request's User-Agent is the only place an agent names itself. It
+  // was being dropped at insert time, leaving the column null for every
+  // session, so `raytrace export --dataset --agent <name>` had nothing to
+  // filter on.
+  //
+  // This is an allowlist, and anything unmatched stays null. A denylist cannot
+  // work here: the official SDKs ship as `Anthropic/JS 0.68.0`,
+  // `OpenAI/Python 1.40.0`, `Go-http-client/1.1`, and every new SDK or HTTP
+  // client is another name to remember. Guessing from an unrecognised token
+  // would file a script's traffic as an agent and pollute `--agent` filtering,
+  // so only an agent we can name becomes one. A new agent is one entry below.
+  const KNOWN_AGENTS = [
+    [/claude[-_\s]?(code|cli)/i, 'Claude Code'], [/opencode/i, 'OpenCode'], [/aider/i, 'Aider'],
+    [/cursor/i, 'Cursor'], [/codex/i, 'Codex'], [/gemini[-_\s]?cli/i, 'Gemini CLI'],
+  ];
+  function agentFromRow(row) {
+    const headers = row?.request?.headers ?? {};
+    const ua = Object.entries(headers).find(([key]) => String(key).toLowerCase() === 'user-agent')?.[1];
+    const raw = typeof ua === 'string' ? ua.trim() : '';
+    if (!raw) return null;
+    for (const [pattern, name] of KNOWN_AGENTS) if (pattern.test(raw)) return name;
+    return null;
+  }
+
   function ensureSession(row, startedMs) {
     const external = typeof row.session_id === 'string' && row.session_id ? row.session_id : null;
     const found = external ? selectSession.get(external) : null;
     if (found) return found.id;
     const id = randomUUID();
-    insertSession.run(id, external, null, toMs(row.session_started_at) ?? startedMs);
+    insertSession.run(id, external, agentFromRow(row), toMs(row.session_started_at) ?? startedMs);
     return id;
   }
 
@@ -431,7 +457,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
   // Rebuild the capture-time row shape the dashboard and lab consume.
   const selectContextPayloads = q('SELECT payload_sha FROM agent_context_items WHERE exchange_id = ? ORDER BY position');
-  const EXCHANGE_COLUMNS = `e.*, s.external_session_id, s.started_at_ms AS session_started_ms, t.user_prompt_sha, t.status AS turn_status`;
+  const EXCHANGE_COLUMNS = `e.*, s.external_session_id, s.agent_name, s.started_at_ms AS session_started_ms, t.user_prompt_sha, t.status AS turn_status`;
   function hydrate(record) {
     const payload = { ...getPayload(record.request_sha) };
     const tools = getPayload(record.tools_sha);
@@ -441,6 +467,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     return {
       event_type: 'model.exchange',
       session_id: record.external_session_id, session_started_at: toIso(record.session_started_ms),
+      // The agent that ran this session (Claude Code, OpenCode, Aider...). The
+      // dataset export needs it to filter by agent, which is a different
+      // question from which API provider answered (#174).
+      agent: record.agent_name ?? null,
       // A trace is a turn: one prompt and everything the agent did for it.
       trace_id: record.turn_id, promptTitle: record.user_prompt_sha ? getPayload(record.user_prompt_sha) : null,
       turn_status: record.turn_status ?? null,
