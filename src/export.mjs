@@ -26,7 +26,7 @@ function escapeHtml(str) {
  * HTML escaping. Line breaks become spaces, so a multi-line command or error
  * stays inside its list item, and the backtick fence is made longer than any
  * backtick run in the text, so `date` inside a command can't close it. */
-function inlineCode(content) {
+export function inlineCode(content) {
   const text = String(content ?? '').replace(/\r?\n|\r/g, ' ');
   const longest = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length));
   const fence = '`'.repeat(longest + 1);
