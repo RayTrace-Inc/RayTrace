@@ -19,6 +19,22 @@ function run(t, args) {
   return result;
 }
 
+for (const args of [['master', 'constructor'], ['env-profile', 'hasOwnProperty'], ['sandbox', 'toString'], ['constructor']]) {
+  test(`inherited property is not a command: ${args.join(' ')}`, t => {
+    const result = run(t, args);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /Unknown .*command/i);
+  });
+}
+
+test('an inherited command name with invalid flags does not print inherited function source', t => {
+  const result = run(t, ['constructor', '--invalid']);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /Usage: raytrace constructor/);
+  assert.doesNotMatch(result.stderr, /\[native code\]/);
+});
+
 for (const args of [
   ['status', '--purge'], ['start', '--no-claude-code'], ['stop', '--yes'],
   ['open', '--openrouter-key', 'example'], ['doctor', '--no-start'], ['doctor', 'extra'],

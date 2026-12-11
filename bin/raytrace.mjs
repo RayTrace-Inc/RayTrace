@@ -339,7 +339,7 @@ if (command === 'sandbox') {
     },
     usage: async () => (await import('../src/models.mjs')).sandboxUsage(await sandbox.pickId(id), parsed.values),
   };
-  const action = actions[sub];
+  const action = Object.hasOwn(actions, sub) ? actions[sub] : null;
   if (!sub) { console.error(SANDBOX_HELP); process.exit(2); }
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'sandbox')); process.exit(2); }
   // Each subcommand takes at most this many operands after its name. Without the check,
@@ -393,7 +393,7 @@ if (command === 'master') {
     rollback: () => masterMod.rollbackMaster(target, extraArg, parsed.values),
     delete: () => masterMod.deleteMaster(target, parsed.values),
   };
-  const action = actions[sub];
+  const action = Object.hasOwn(actions, sub) ? actions[sub] : null;
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'master')); process.exit(2); }
   try { await action(); process.exit(0); }
   catch (error) { console.error(`raytrace master ${sub}: ${error.message}`); process.exit(error?.exitCode || 1); }
@@ -428,7 +428,7 @@ if (command === 'env-profile') {
     update: () => envMod.updateEnvProfile(target, parsed.values),
     delete: () => envMod.deleteEnvProfile(target, parsed.values),
   };
-  const action = actions[sub];
+  const action = Object.hasOwn(actions, sub) ? actions[sub] : null;
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'env-profile')); process.exit(2); }
   try { await action(); process.exit(0); }
   catch (error) { console.error(`raytrace env-profile ${sub}: ${error.message}`); process.exit(error?.exitCode || 1); }
@@ -782,8 +782,8 @@ const commandUsage = {
 if (command !== 'sandbox' && command !== 'mcp') {
   let flags;
   try {
-    ({ values: flags } = parseArgs({ args: rest, strict: true, options: commandOptions[command] ?? {} }));
-  } catch (error) { console.error(`${error.message}\n\n${commandUsage[command] ?? `Usage: raytrace ${command}`}`); process.exit(2); }
+    ({ values: flags } = parseArgs({ args: rest, strict: true, options: Object.hasOwn(commandOptions, command) ? commandOptions[command] : {} }));
+  } catch (error) { console.error(`${error.message}\n\n${Object.hasOwn(commandUsage, command) ? commandUsage[command] : `Usage: raytrace ${command}`}`); process.exit(2); }
 
   const actions = {
     setup: () => commands.setup(flags),
@@ -794,7 +794,7 @@ if (command !== 'sandbox' && command !== 'mcp') {
     doctor: () => commands.doctor(flags),
     uninstall: () => commands.uninstall(flags),
   };
-  const run = actions[command];
+  const run = Object.hasOwn(actions, command) ? actions[command] : null;
 
   if (!run) {
     const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
