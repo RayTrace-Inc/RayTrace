@@ -24,6 +24,15 @@ test('deadline formatting names the date and time left', () => {
   assert.equal(formatCreditDeadline(null), '');
 });
 
+test('deadline formatting shows "less than 1 hour" instead of "1 hour" for sub-hour remainders', () => {
+  const inTenMinutes = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  assert.match(formatCreditDeadline(inTenMinutes), /less than 1 hour left/);
+  const inHalfHour = new Date(Date.now() + 29 * 60 * 1000).toISOString();
+  assert.match(formatCreditDeadline(inHalfHour), /less than 1 hour left/);
+  const inOneHour = new Date(Date.now() + 3_600_000).toISOString();
+  assert.match(formatCreditDeadline(inOneHour), /about 1 hour left/);
+});
+
 test('not signed in: redeem refuses before any API call is made', async () => {
   let calls = 0;
   await assert.rejects(
