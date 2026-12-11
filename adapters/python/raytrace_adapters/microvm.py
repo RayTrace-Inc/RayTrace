@@ -249,7 +249,7 @@ cfg['linux']['namespaces'] = [
 mounts = cfg.get('mounts', [])
 # Ensure workspace, home, tmp are writable and host raytace dirs are masked out
 mounts.extend([
-    {{'destination': '/tmp', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['nosuid', 'nodev', 'mode=1777']}},
+    {{'destination': '/tmp', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['nosuid', 'nodev', 'exec', 'mode=1777']}},
     {{'destination': '/run/raytace', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['ro', 'size=4k']}},
     {{'destination': '/var/lib/raytace', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['ro', 'size=4k']}},
     {{'destination': '/etc/raytace', 'type': 'tmpfs', 'source': 'tmpfs', 'options': ['ro', 'size=4k']}},

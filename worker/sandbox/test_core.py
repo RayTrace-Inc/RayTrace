@@ -34,11 +34,11 @@ class VersionTests(unittest.TestCase):
 class LimitsTests(unittest.TestCase):
     def test_limits_become_docker_arguments(self):
         self.assertEqual(mechanics.Limits(cpus='4', memory='8g', pids=1024, tmp='2g').args(),
-                         ['--memory=8g', '--cpus=4', '--pids-limit=1024', '--tmpfs=/tmp:rw,nosuid,nodev,size=2g'])
+                         ['--memory=8g', '--cpus=4', '--pids-limit=1024', '--tmpfs=/tmp:rw,nosuid,nodev,exec,size=2g'])
 
     def test_default_limits_are_todays(self):
         self.assertEqual(mechanics.DEFAULT_LIMITS.args(),
-                         ['--memory=2g', '--cpus=2', '--pids-limit=256', '--tmpfs=/tmp:rw,nosuid,nodev,size=512m'])
+                         ['--memory=2g', '--cpus=2', '--pids-limit=256', '--tmpfs=/tmp:rw,nosuid,nodev,exec,size=512m'])
 
     def test_anything_that_could_add_an_argument_is_refused(self):
         for bad in ({'cpus': '2 --privileged'}, {'memory': '2g,'}, {'pids': 0}, {'tmp': '1g;rm'}):
