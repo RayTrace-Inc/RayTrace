@@ -326,4 +326,4 @@ def serve(listen, upstream, database):
 
 if __name__ == '__main__':
     Path(DATABASE).parent.mkdir(parents=True, exist_ok=True)
-    serve((network.GATEWAY, 53), network.resolver(), DATABASE)
+    serve((network.GATEWAY, 53), network.forward_to(), DATABASE)

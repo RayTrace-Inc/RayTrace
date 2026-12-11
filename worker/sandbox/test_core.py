@@ -787,6 +787,45 @@ class BridgeFrontTests(unittest.TestCase):
             self.assertIsNone(network.front_port())
 
 
+class ForwarderUpstreamTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        root = Path(self.folder.name)
+        self.upstream, self.vm = root / 'upstream-dns', root / 'resolv.conf'
+        for name, path in (('UPSTREAM', self.upstream), ('VM_RESOLV', self.vm), ('RESOLV', root / 'sandbox-resolv.conf')):
+            patch = mock.patch.object(network, name, path)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.dict(os.environ, {}, clear=False)
+        patch.start()
+        self.addCleanup(patch.stop)
+        os.environ.pop('RAYTACE_DNS', None)
+        self.upstream.write_text(network.LIMA_HOST + '\n')
+
+    def test_under_qemu_lookups_go_to_the_vms_own_lima_resolver(self):
+        self.vm.write_text('# systemd-resolved\nnameserver 192.168.5.3\nsearch .\n')
+        self.assertEqual(network.forward_to(), '192.168.5.3')
+        # The bridge decision still sees the local Lima VM.
+        self.assertEqual(network.resolver(), network.LIMA_HOST)
+
+    def test_under_vz_or_without_a_lima_resolver_it_stays_the_lima_host(self):
+        self.vm.write_text('nameserver 192.168.5.2\n')
+        self.assertEqual(network.forward_to(), network.LIMA_HOST)
+        self.vm.write_text('nameserver 10.20.30.40\nnameserver 1.1.1.1\n')
+        self.assertEqual(network.forward_to(), network.LIMA_HOST)
+        self.vm.unlink()
+        self.assertEqual(network.forward_to(), network.LIMA_HOST)
+
+    def test_a_chosen_resolver_is_used_as_is(self):
+        self.vm.write_text('nameserver 192.168.5.3\n')
+        os.environ['RAYTACE_DNS'] = '8.8.8.8'
+        self.assertEqual(network.forward_to(), '8.8.8.8')
+        os.environ.pop('RAYTACE_DNS')
+        self.upstream.write_text('10.128.0.1\n')
+        self.assertEqual(network.forward_to(), '10.128.0.1')
+
+
 class HermesSandboxTests(unittest.TestCase):
     def test_hermes_managed_config_and_shell_lock_down_routing(self):
         self.assertEqual(mechanics.AGENTS['hermes'], ('Hermes Agent', 'hermes chat'))

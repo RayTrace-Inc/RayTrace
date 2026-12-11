@@ -49,6 +49,30 @@ def resolver():
     return LIMA_HOST
 
 
+# The resolver this VM itself is set up with (systemd-resolved's upstream list).
+VM_RESOLV = Path('/run/systemd/resolve/resolv.conf')
+
+
+def forward_to():
+    """Where the host's forwarder sends lookups on to: resolver(), except on a
+    local Lima VM. There resolver() stays LIMA_HOST (it also says sandboxes
+    reach the bridge at LIMA_HOST), but LIMA_HOST answers DNS only under vz,
+    on macOS. Under QEMU (Lima on Linux, so also inside WSL2) the user-mode
+    network's DNS is 192.168.5.3 and nothing answers at LIMA_HOST:53, so the
+    resolver never came up. Ask what the VM itself asks, within Lima's network."""
+    dns = resolver()
+    if dns != LIMA_HOST:
+        return dns
+    try:
+        for line in VM_RESOLV.read_text().splitlines():
+            words = line.split()
+            if len(words) > 1 and words[0] == 'nameserver' and words[1].startswith('192.168.5.'):
+                return words[1]
+    except OSError:
+        pass
+    return LIMA_HOST
+
+
 def private_bridge():
     """...or, hosted, the control plane's bridge at its private address:port
     (RAYTACE_BRIDGE, set once at setup like RAYTACE_DNS, then kept in BRIDGE)."""
