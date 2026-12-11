@@ -75,9 +75,7 @@ const WRITE_CATEGORIES = new Set(['write', 'edit']);
  * call is not counted either: an unknown operation is not a known write.
  */
 export function nativeWritePath(call) {
-  if (!call) return null;
-  const ok = typeof call.succeeded === 'boolean' ? call.succeeded : reportedSuccess(call.result);
-  if (ok !== true) return null;
+  if (!call || call.succeeded !== true) return null;
   if (!WRITE_CATEGORIES.has(call.category)) return null;
   if (!NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) return null;
   let args = call.args;
@@ -486,6 +484,12 @@ export async function readTraces(db, {
     // above, this isn't limited to calls whose result got resent as later
     // input — it covers every call this trace ever proposed, including one
     // in the very last response with no later request to resend it into.
+    // Real ground truth wins once the runtime saw the program start; the
+    // reported result stands in until then. Kept out of the per-call object
+    // build so a call nothing asks about costs nothing.
+    const succeededForCall = (resolved, result) => (resolved.verified && resolved.kernel_confirmed
+      && resolved.status !== 'running' && resolved.status !== 'unknown'
+      ? resolved.status === 'completed' : reportedSuccess(result));
     trace.callVerifications = traceOrigins.map((origin) => {
       const real = realFor(origin);
       const resolved = factVerification(origin, real);
@@ -551,15 +555,14 @@ export async function readTraces(db, {
         // The call's own arguments, which is the only record a native file
         // tool's write leaves: it has no exec to attribute.
         args: callArgs,
-        // Whether the call's own reported result says it worked, on the same
-        // rule `trace.evidence` uses above: real ground truth wins once the
-        // runtime saw the program start, and the text-scanning heuristic stands
-        // in until then. A file claim needs this to know an `Edit` really ran.
-        succeeded: resolved.verified && resolved.kernel_confirmed && resolved.status !== 'running' && resolved.status !== 'unknown'
-          ? resolved.status === 'completed' : reportedSuccess(callContext?.result ?? origin.result),
-        // The raw result, so a consumer can judge it itself: `nativeWritePath`
-        // falls back to this when the trace did not set `succeeded`.
-        result: callContext?.result ?? origin.result ?? null,
+        // Whether the call worked. A file claim needs this to tell a real
+        // `Edit` from a failed one, and only a native file tool is ever asked:
+        // it is the one call with no process to check, so its own result is
+        // the only witness. Leaving it off every other call keeps the extra
+        // result reading off the trace view's hot path.
+        ...(NATIVE_WRITE_TOOLS.test(String(origin.name ?? ''))
+          ? { succeeded: succeededForCall(resolved, callContext?.result ?? origin.result) }
+          : {}),
         // The proposed command in plain English, from the same rules Sandbox
         // evidence uses (exec-narrative.mjs). Rule-only here: a model fallback
         // would spend on every trace fetch, and the raw command stays beside it.
@@ -587,7 +590,8 @@ export async function readTraces(db, {
       .filter((item) => item.call_id && typeof item.succeeded === 'boolean')
       .map((item) => [item.call_id, item.succeeded]));
     for (const call of trace.callVerifications) {
-      if (typeof call.succeeded !== 'boolean' && succeededByCall.has(call.call_id)) {
+      if (call && typeof call.succeeded === 'boolean') continue;
+      if (call && succeededByCall.has(call.call_id) && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
         call.succeeded = succeededByCall.get(call.call_id);
       }
     }
