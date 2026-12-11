@@ -176,7 +176,7 @@ export function parseSearchQuery(input = '') {
   for (const token of tokenize(head)) {
     if (!token.phrase) {
       const bare = token.value.toLowerCase();
-      if (!token.negated && (bare === 'failed' || bare === 'failure')) { filters.push({ field: 'outcome', value: 'failed', negated: false }); continue; }
+      if (!token.quoted && (bare === 'failed' || bare === 'failure')) { filters.push({ field: 'outcome', value: 'failed', negated: token.negated }); continue; }
       const fieldMatch = /^[a-z][a-z0-9+.-]*:\/\//i.test(token.value) ? null : token.value.match(/^([a-z_]+):(.*)$/i);
       if (fieldMatch) {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
@@ -300,7 +300,7 @@ const GROUP_EXPR = {
   status: 'se.outcome', agent: 'se.agent', sig: 'se.failure_signature',
   reported: 'se.outcome_reported', observed: 'se.outcome_observed', kind: 'se.kind',
   provider: 'se.provider', exit: 'CAST(se.exit_code AS TEXT)', exit_code: 'CAST(se.exit_code AS TEXT)',
-  http: 'CAST(se.http_status AS TEXT)', signature: 'se.failure_signature',
+  http: 'CAST(se.http_status AS TEXT)', http_status: 'CAST(se.http_status AS TEXT)', signature: 'se.failure_signature',
   command: "substr(se.command_text, 1, instr(se.command_text || ' ', ' ') - 1)",
   day: "date(se.ts_ms / 1000, 'unixepoch')",
 };
