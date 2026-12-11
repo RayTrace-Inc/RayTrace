@@ -533,7 +533,10 @@ const server = createServer(async (req, res) => {
   });
   if (req.method === 'GET' && req.url === '/raytace/sandboxes') {
     try { return json(200, { sandboxes: (await sandboxes.list()).filter((box) => !box.fork_of).map((box) => shapeLocalSandbox(box, box.status === 'running' ? 'running' : 'stopped')) }); }
-    catch { return json(200, { sandboxes: (await sandboxes.known()).map((box) => shapeLocalSandbox(box, 'stopped')) }); }
+    catch {
+      try { return json(200, { sandboxes: (await sandboxes.known()).map((box) => shapeLocalSandbox(box, 'stopped')) }); }
+      catch (error) { return json(500, { error: error.message }); }
+    }
   }
   const branchRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/branch$/);
   if (req.method === 'POST' && branchRoute) {

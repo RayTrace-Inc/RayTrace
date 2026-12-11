@@ -11,7 +11,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findLima } from '../src/lima.mjs';
@@ -47,7 +47,28 @@ async function vmRunning() {
 
 export function localSandboxes({ dataDir }) {
   const registryFile = join(dataDir, 'sandboxes.json');
-  const registry = async () => { try { return JSON.parse(await readFile(registryFile, 'utf8')); } catch { return {}; } };
+  const registry = async () => {
+    let text;
+    try { text = await readFile(registryFile, 'utf8'); } catch (error) {
+      if (error.code === 'ENOENT') return {};
+      throw new Error(`Cannot read local sandbox registry ${registryFile}: ${error.message}`, { cause: error });
+    }
+    try {
+      const boxes = JSON.parse(text);
+      if (!boxes || typeof boxes !== 'object' || Array.isArray(boxes)) throw new Error('expected an object');
+      return boxes;
+    } catch (error) {
+      throw new Error(`Invalid local sandbox registry ${registryFile}; restore it from a backup before continuing.`, { cause: error });
+    }
+  };
+  const saveRegistry = async (boxes) => {
+    await mkdir(dirname(registryFile), { recursive: true });
+    const temporary = `${registryFile}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+    try {
+      await writeFile(temporary, `${JSON.stringify(boxes, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+      await rename(temporary, registryFile);
+    } finally { await rm(temporary, { force: true }); }
+  };
   let cached = null;
 
   /** Every local sandbox: {id, name, status, created, container_id}, and its
@@ -167,8 +188,7 @@ export function localSandboxes({ dataDir }) {
     try {
       const latest = await registry();
       latest[childId] = record;
-      await mkdir(dirname(registryFile), { recursive: true });
-      await writeFile(registryFile, `${JSON.stringify(latest, null, 2)}\n`, { mode: 0o600 });
+      await saveRegistry(latest);
       await projects(['start', childId]);
       await projects(['enable-claude', childId], { input: await readFile(HOOK) });
       await projects(['set-token', childId], { input: token });
@@ -179,7 +199,7 @@ export function localSandboxes({ dataDir }) {
         const latest = await registry();
         if (childId in latest) {
           delete latest[childId];
-          await writeFile(registryFile, `${JSON.stringify(latest, null, 2)}\n`, { mode: 0o600 });
+          await saveRegistry(latest);
         }
       } catch {
         // Keep registry entry when VM delete fails so destroy can still clean up later.
