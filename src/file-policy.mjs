@@ -523,8 +523,7 @@ export function canonicalizePath(candidatePath, {
     || (!isAbsoluteLike(expanded) && typeof base === 'string' && base.startsWith('/'));
   if (posixStyle && process.platform === 'win32') return posix.resolve(base, expanded);
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
-  const virtualCandidates = virtualRoots ?? [];
-  const virtual = virtualCandidates.some((root) => {
+  const virtual = (virtualRoots ?? []).some((root) => {
     if (!root) return false;
     // '/' means every path is virtual; host-resolving it would tie it to the
     // cwd drive on win32 and miss paths on other drives.

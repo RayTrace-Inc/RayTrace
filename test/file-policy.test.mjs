@@ -770,7 +770,7 @@ test('attempted permissions and unknown activity intents do not crash trace poli
     ],
     filePolicy: writeDenied,
     workspaceRoot: '/workspace',
-    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+    virtualRoots: ['/'],
     homeDir: '/home/node',
   });
   assert.equal(permViolations.length, 1);
@@ -786,7 +786,7 @@ test('attempted permissions and unknown activity intents do not crash trace poli
     ],
     filePolicy: allDenied,
     workspaceRoot: '/workspace',
-    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+    virtualRoots: ['/'],
     homeDir: '/home/node',
   });
   assert.deepEqual(
