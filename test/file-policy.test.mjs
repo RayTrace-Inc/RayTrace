@@ -316,6 +316,7 @@ test('canonicalizePath leaves a lexical result when nothing exists', () => {
   assert.equal(canonicalizePath('/workspace/a/../b', { workspaceRoot: '/workspace' }), '/workspace/b');
   assert.equal(canonicalizePath('a/../b', { workspaceRoot: '/workspace' }), '/workspace/b');
   assert.equal(canonicalizePath('~/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node' }), '/home/node/.ssh/id_rsa');
+  assert.equal(canonicalizePath('/home/node/../node/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node' }), '/home/node/.ssh/id_rsa');
 });
 
 test('guest POSIX paths evaluate lexically under win32 host semantics', () => {
