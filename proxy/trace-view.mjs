@@ -517,6 +517,9 @@ export async function readTraces(db, {
         ...executionFields(real),
         descendants: callDescendants,
         snapshot: callSnapshot,
+        // File operations the kernel saw for this call. Kept on the call so a
+        // file-edit claim can be checked even when no snapshot was taken (#553).
+        fileTargets: isUnique(origin) ? fileTargets.get(origin.call_id) ?? [] : [],
         file_violations: fileViolations,
         egress_violations: egressViolations,
         ...(refused.length ? { egress_refused: refused } : {}),
@@ -535,12 +538,16 @@ export async function readTraces(db, {
       if (step.title.startsWith('Tool call:')) {
         const call = trace.callVerifications.find((entry) => entry.exchange_id === step.exchange_id && entry.output_index === step.output_index);
         if (call) precedingCalls.push({ exchangeId: step.exchange_id, call });
-        if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot });
+        if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot, at: call.snapshot.taken_at });
+        // A call can be corroborated by runtime file-operation evidence even
+        // when no workspace snapshot was taken (#553). Without this, a trace
+        // recorded without snapshots could never verify a file-edit claim.
+        else if (call?.fileTargets?.length) preceding.push({ exchangeId: step.exchange_id, files: call.fileTargets, at: step.time });
       } else if (step.title === 'Model answer') {
         let raw; try { raw = JSON.parse(step.raw); } catch { continue; }
         const answerText = extractText(raw);
         const warnings = checkFileClaims(answerText, preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
-          Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= Date.parse(step.time)).map((entry) => entry.snapshot));
+          Number.isFinite(Date.parse(entry.at)) && Date.parse(entry.at) <= Date.parse(step.time)));
         if (warnings.length) step.fileClaims = warnings;
         const testWarnings = checkTestClaims(answerText, precedingCalls.filter((entry) => entry.exchangeId !== step.exchange_id).map((entry) => entry.call), inSandbox);
         if (testWarnings.length) step.testClaims = testWarnings;

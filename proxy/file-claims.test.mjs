@@ -60,3 +60,40 @@ test('ignores questions, conditional statements and code samples', () => {
   ]) assert.deepEqual(fileEditClaims(text), [], text);
   assert.deepEqual(fileEditClaims('```text\nUpdated `sample.js`.\n```\nUpdated `real.js`.'), ['real.js']);
 });
+
+test('runtime file-operation evidence corroborates a file claim when no snapshot was taken (#553)', () => {
+  const text = 'Updated `src/app.js`.';
+  // A target the kernel saw the write complete on is evidence the file changed,
+  // even with no workspace snapshot for that call.
+  const written = [{ id: 1, target_role: 'write', supplied_path: 'src/app.js', observed_path: 'src/app.js', outcome: 'succeeded' }];
+  assert.deepEqual(checkFileClaims(text, written), []);
+
+  // Path resolution: the call may name a relative file the target reports by
+  // its resolved path, and either form has to count.
+  const resolved = [{ target_role: 'write', supplied_path: 'app.ts', observed_path: '/work/src/app.ts', outcome: 'succeeded' }];
+  assert.deepEqual(checkFileClaims('Updated `src/app.ts`.', resolved), []);
+
+  // A claim about a file nothing wrote stays unverified even though other
+  // runtime evidence exists.
+  assert.deepEqual(checkFileClaims('Updated `src/other.js`.', written), [{ path: 'src/other.js', observedSnapshots: 1 }]);
+});
+
+test('a failed or deleted file operation is not evidence of an edit', () => {
+  // The syscall was attempted and did not succeed: the file was not written.
+  const failed = [{ target_role: 'write', observed_path: 'src/app.js', outcome: 'failed' }];
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', failed), [{ path: 'src/app.js', observedSnapshots: 1 }]);
+  // A delete is not an edit, so the same claim is still unverified.
+  const deleted = [{ target_role: 'delete', observed_path: 'src/app.js', outcome: 'succeeded' }];
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', deleted), [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
+
+test('snapshots and runtime evidence can be mixed, and either one clears a claim', () => {
+  const mixed = [
+    { changes: [{ path: 'src/a.js' }] },
+    { target_role: 'write', observed_path: 'src/b.js', outcome: 'succeeded' },
+  ];
+  assert.deepEqual(checkFileClaims('Updated `src/a.js`. Updated `src/b.js`.', mixed), []);
+  assert.deepEqual(checkFileClaims('Updated `src/c.js`.', mixed), [{ path: 'src/c.js', observedSnapshots: 2 }]);
+  // Nothing observed at all still means "unverified", never a false claim.
+  assert.deepEqual(checkFileClaims('Updated `src/a.js`.', []), []);
+});

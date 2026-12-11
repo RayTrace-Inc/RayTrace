@@ -37,10 +37,49 @@ export function fileEditClaims(text) {
   return [...new Set(claims)];
 }
 
-export function checkFileClaims(text, snapshots) {
-  const known = snapshots.filter(Boolean);
-  // Without any snapshots we have no evidence to compare against.
+/** The paths a piece of evidence says were written, from either a workspace
+ * snapshot (`changes`) or a runtime file-operation target (`observed_path` /
+ * `supplied_path`). `deleted` targets never count: a delete is not an edit, so
+ * a claim about editing that path is still unverified. */
+function observedPaths(entry) {
+  if (!entry) return [];
+  // A trace-side entry wraps the targets it collected for one call under
+  // `files`; a bare list of targets is flattened so every shape reaches the
+  // same code.
+  if (Array.isArray(entry)) return entry.flatMap(observedPaths);
+  if (Array.isArray(entry.files)) return entry.files.flatMap(observedPaths);
+  if (Array.isArray(entry.changes)) return entry.changes.map((change) => change?.path);
+  // A runtime target that failed never touched the file, and a delete is not
+  // an edit — either way the claim about that path is still unverified.
+  if (entry.outcome && entry.outcome !== 'succeeded') return [];
+  if (entry.target_role && entry.target_role !== 'write') return [];
+  return [entry.observed_path, entry.supplied_path];
+}
+
+/**
+ * Paths a model said it edited but no evidence shows were written.
+ *
+ * `evidence` may mix workspace snapshots (`{ changes }`) and runtime
+ * file-operation targets (`{ observed_path, supplied_path, outcome }`), which
+ * is what the trace view holds. Snapshots were once the only accepted proof,
+ * so a sandbox that recorded file operations but took no snapshot could never
+ * corroborate — or contradict — a claim, and every edit claim went unchecked
+ * (#553). Both are evidence of a write; neither is required.
+ */
+export function checkFileClaims(text, evidence) {
+  const known = (evidence ?? []).filter(Boolean);
+  // Without any evidence we have nothing to compare against, and a missing
+  // observation is not proof the file was unchanged.
   if (!known.length) return [];
-  const files = new Set(known.flatMap((snapshot) => (snapshot.changes ?? []).map((change) => String(change.path ?? '').replace(/^\.\//, ''))));
-  return fileEditClaims(text).filter((path) => !files.has(path)).map((path) => ({ path, observedSnapshots: known.length }));
+  const files = known.flatMap(observedPaths)
+    .filter((path) => typeof path === 'string' && path)
+    .map((path) => path.replace(/^\.\//, ''));
+  // A runtime target reports both the path the call supplied and the resolved
+  // path the kernel saw, and one can be absolute while the other is relative.
+  // A claimed path matches when it is either of those, or when it ends on a
+  // whole-segment suffix of them (`src/app.ts` vs `/work/src/app.ts`). Comparing
+  // the tails by whole segments keeps `b.ts` from matching `lib/ab.ts`.
+  const observed = (claimed) => files.some((file) => file === claimed
+    || file.endsWith(`/${claimed}`) || claimed.endsWith(`/${file}`));
+  return fileEditClaims(text).filter((path) => !observed(path)).map((path) => ({ path, observedSnapshots: known.length }));
 }
