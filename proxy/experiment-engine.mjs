@@ -2,8 +2,17 @@ import { createHash, randomUUID } from 'node:crypto';
 import { TOOL_RESULT_KINDS, nativeFileOperation } from './tool-metadata.mjs';
 
 export const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use']);
+const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use', 'tool_call']);
 const resultTypes = new Set(TOOL_RESULT_KINDS);
+
+/** Extracts normalized `{ callId, name, args }` across direct and nested
+ * `function: { name, arguments }` tool-call payload shapes. */
+export function callItemMeta(item) {
+  const callId = item?.call_id || item?.tool_use_id || item?.tool_call_id || item?.part?.callID || item?.id || null;
+  const name = item?.name || item?.function?.name || null;
+  const args = item?.arguments ?? item?.input ?? item?.function?.arguments;
+  return { callId, name, args };
+}
 export const textOf = (item) => typeof item?.content === 'string' ? item.content : Array.isArray(item?.content) ? item.content.map((part) => part?.text || '').filter(Boolean).join('\n') : item?.text || '';
 const clip = (value, max = 220) => String(value).slice(0, max);
 const serializedArgs = (raw) => (typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw));
@@ -49,16 +58,23 @@ function findPriorCall(items, index, callId) {
   if (!callId) return null;
   for (let i = index - 1; i >= 0; i -= 1) {
     const prior = items[i];
-    if (prior?.call_id === callId && callTypes.has(prior.type)) {
-      return { name: prior.name, arguments: serializedArgs(prior.arguments ?? prior.input) };
+    const priorMeta = callItemMeta(prior);
+    if (priorMeta.callId === callId && callTypes.has(prior?.type)) {
+      return { name: priorMeta.name || 'tool', arguments: serializedArgs(priorMeta.args) };
     }
     if (Array.isArray(prior?.tool_calls)) {
-      const tc = prior.tool_calls.find((call) => call?.id === callId);
-      if (tc) return { name: tc.function?.name || tc.name || 'tool', arguments: serializedArgs(tc.function?.arguments ?? tc.arguments) };
+      const tc = prior.tool_calls.find((call) => callItemMeta(call).callId === callId);
+      if (tc) {
+        const tcMeta = callItemMeta(tc);
+        return { name: tcMeta.name || 'tool', arguments: serializedArgs(tcMeta.args) };
+      }
     }
     if (Array.isArray(prior?.content)) {
-      const block = prior.content.find((part) => (part?.id || part?.call_id) === callId && callTypes.has(part?.type));
-      if (block) return { name: block.name || 'tool', arguments: serializedArgs(block.input ?? block.arguments) };
+      const block = prior.content.find((part) => callItemMeta(part).callId === callId && callTypes.has(part?.type));
+      if (block) {
+        const blockMeta = callItemMeta(block);
+        return { name: blockMeta.name || 'tool', arguments: serializedArgs(blockMeta.args) };
+      }
     }
   }
   return null;
@@ -163,8 +179,13 @@ export function outcome(payload) {
   let calls = [];
   let text = '';
   if (Array.isArray(payload?.output) && payload.status === 'completed') {
-    calls = payload.output.filter((item) => callTypes.has(item.type)).map((item) => ({ name: item.name, arguments: item.arguments ?? item.input ?? '' }));
-    text = payload.output.filter((item) => item.type === 'message').map(textOf).join('\n');
+    calls = payload.output
+      .filter((item) => callTypes.has(item?.type))
+      .map((item) => {
+        const meta = callItemMeta(item);
+        return { name: meta.name || 'tool', arguments: meta.args ?? '' };
+      });
+    text = payload.output.filter((item) => item?.type === 'message').map(textOf).join('\n');
   } else if (Array.isArray(payload?.content) && (payload.type === 'message' || payload.role === 'assistant') && ANTHROPIC_COMPLETE.has(payload.stop_reason)) {
     calls = payload.content
       .filter((item) => callTypes.has(item?.type) || item?.type === 'server_tool_use')

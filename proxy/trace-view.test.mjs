@@ -264,3 +264,57 @@ test('readTraces extracts Chat Completions role:tool results, tool_call_id attri
   assert.equal(toolEv.call_id, 'call_chat_1');
   assert.equal(toolEv.source_call.name, 'bash');
 });
+
+test('readTraces classifies tool_call items carrying nested function.name and attributes results properly', async () => {
+  const rows = [
+    {
+      span_id: 'ex_fn_1',
+      trace_id: 'turn_fn_1',
+      session_id: 'sess_fn_1',
+      provider: 'openai',
+      route: '/v1/responses',
+      timestamp: '2026-12-11T09:00:00.000Z',
+      completed_at: '2026-12-11T09:00:01.000Z',
+      promptTitle: 'Run tests and inspect README',
+      request: { payload: { model: 'gpt-5', input: [{ role: 'user', content: 'Run tests and inspect README' }] } },
+      response: {
+        payload: {
+          status: 'completed',
+          output: [{ id: 'call_nested_1', type: 'tool_call', function: { name: 'Bash', arguments: '{"command":"npm test"}' } }],
+        },
+      },
+    },
+    {
+      span_id: 'ex_fn_2',
+      trace_id: 'turn_fn_1',
+      session_id: 'sess_fn_1',
+      provider: 'openai',
+      route: '/v1/responses',
+      timestamp: '2026-12-11T09:00:02.000Z',
+      completed_at: '2026-12-11T09:00:03.000Z',
+      promptTitle: 'Run tests and inspect README',
+      request: {
+        payload: {
+          model: 'gpt-5',
+          input: [
+            { role: 'user', content: 'Run tests and inspect README' },
+            { id: 'call_nested_1', type: 'tool_call', function: { name: 'Bash', arguments: '{"command":"npm test"}' } },
+            { type: 'function_call_output', call_id: 'call_nested_1', output: 'All tests passed' },
+          ],
+        },
+      },
+      response: { payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Tests passed.' }] }] } },
+    },
+  ];
+  const db = { exchangeRows: async () => rows, divergence: async () => [], descendants: async () => [], snapshotsForCalls: async () => new Map() };
+  const [trace] = await readTraces(db, { includeHistory: true });
+  assert.equal(trace.callVerifications[0].name, 'Bash');
+  assert.equal(trace.callVerifications[0].kind, 'command');
+  assert.equal(trace.callVerifications[0].category, 'test');
+  assert.equal(trace.callVerifications[0].proposed, 'npm test');
+  assert.ok(trace.events.some((e) => e.title === 'Tool result: Bash'));
+  const toolEv = trace.evidence.find((item) => item.exchange_id === 'ex_fn_2' && item.kind === 'tool result');
+  assert.ok(toolEv);
+  assert.equal(toolEv.source_call.name, 'Bash');
+  assert.equal(toolEv.source_call.arguments, '{"command":"npm test"}');
+});

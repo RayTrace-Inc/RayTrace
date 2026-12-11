@@ -5,7 +5,7 @@
  * the hosted evidence service (RayTrace's cloud, a Postgres
  * store bound to one org); `db` is either, every call into it awaited.
  */
-import { evidenceFor, outcome, proposedCommand } from './experiment-engine.mjs';
+import { callItemMeta, evidenceFor, outcome, proposedCommand } from './experiment-engine.mjs';
 import { callKind } from './tool-metadata.mjs';
 import { callCategory } from './call-category.mjs';
 import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
@@ -83,9 +83,9 @@ export function splitExchange(row, replayReason = () => undefined, redactPreview
       steps.push(event('model', 'Reasoning phase', `Effort: ${effort}. Private reasoning content is intentionally not displayed.`, completed, publicOutput(item)));
       continue;
     }
-    const name = item?.name || item?.function?.name;
+    const { name, args: itemArgs } = callItemMeta(item);
     if (name && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
-      const data = item.arguments || item.input || item.function?.arguments || '';
+      const data = itemArgs ?? '';
       steps.push({ ...event(toolKind(name), `Tool call: ${name}`, shortened(redactPreview(data)), completed, publicOutput(item)), exchange_id: row.span_id, output_index: outputIndex });
       continue;
     }
@@ -132,23 +132,23 @@ export async function readTraces(db, {
     const payload = row.response?.payload;
     const output = Array.isArray(payload?.output) ? payload.output : Array.isArray(payload?.content) ? payload.content : [];
     for (const [outputIndex, item] of output.entries()) {
-      const callId = item?.call_id || item?.id;
+      const { callId, name, args: itemArgs } = callItemMeta(item);
       if (callId && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
         const scopedKey = `${row.session_id || ''}:${callId}`;
         {
-          const args = item.arguments ?? item.input ?? item.function?.arguments ?? '';
+          const args = itemArgs ?? '';
           const info = {
             call_id: callId,
             trace_id: row.trace_id,
             session_id: row.session_id,
             exchange_id: row.span_id,
             output_index: outputIndex,
-            name: item.name,
-            kind: callKind(item.name),
+            name: name ?? undefined,
+            kind: callKind(name ?? undefined),
             // What the call did, for the Tool column; null with its command
             // when only Jev can say (call-category.mjs resolveCategories).
-            category: callCategory(item.name, args),
-            proposed: proposedCommand(args, item.name),
+            category: callCategory(name ?? undefined, args),
+            proposed: proposedCommand(args, name ?? undefined),
             args,
           };
           origins.push(info);

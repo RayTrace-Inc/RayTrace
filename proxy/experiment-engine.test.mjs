@@ -209,3 +209,26 @@ test('evidenceFor serializes object tool inputs, handles top-level tool_result, 
   assert.equal(topItems[1].source_call.arguments, '{"command":"pwd"}');
   assert.equal(makeVariant(topLevel, topItems[1]).input[2].content, '');
 });
+
+test('outcome and evidenceFor handle type=tool_call items with nested function name and arguments', () => {
+  const decision = outcome({
+    status: 'completed',
+    output: [{ id: 'call_fn_1', type: 'tool_call', function: { name: 'Bash', arguments: '{"command":"npm test"}' } }],
+  });
+  assert.equal(decision.calls.length, 1);
+  assert.equal(decision.calls[0].name, 'Bash');
+  assert.equal(decision.calls[0].arguments, '{"command":"npm test"}');
+  assert.match(decision.label, /^Bash:/);
+
+  const items = evidenceFor({
+    input: [
+      { id: 'call_fn_1', type: 'tool_call', function: { name: 'Bash', arguments: '{"command":"npm test"}' } },
+      { type: 'function_call_output', call_id: 'call_fn_1', output: '12 passing' },
+    ],
+  }, 'ex_fn_1');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].label, '#2 · Bash');
+  assert.equal(items[0].source_call.name, 'Bash');
+  assert.equal(items[0].source_call.arguments, '{"command":"npm test"}');
+  assert.equal(items[0].action, 'ran: npm test');
+});
