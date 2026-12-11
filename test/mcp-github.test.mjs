@@ -85,9 +85,13 @@ async function mcp(t, cwd, state) {
   let next = 1;
   const rpc = (method, params) => new Promise((resolve, reject) => { const id = next++; waiting.set(id, { resolve, reject }); child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`); });
   const init = (await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } })).result;
-  const create = async (args) => { const { result } = await rpc('tools/call', { name: 'create_sandbox', arguments: { connect: false, ...args } }); return { ...result, text: result.content[0].text }; };
+  const toolCall = async (name, args = {}) => {
+    const { result } = await rpc('tools/call', { name, arguments: args });
+    return { ...result, text: result.content[0].text };
+  };
+  const create = async (args) => toolCall('create_sandbox', { connect: false, ...args });
   const routes = () => calls.map((call) => `${call.method} ${call.path}`).filter((route) => !route.includes('/beta/'));
-  return { rpc, init, create, calls, routes };
+  return { rpc, init, create, toolCall, calls, routes };
 }
 
 test('create_sandbox lists github and github_repo, and the instructions say what they do', async (t) => {
@@ -159,4 +163,29 @@ test('without github, create_sandbox never touches repositories', async (t) => {
   assert.ok(!result.isError, result.text);
   assert.deepEqual(routes(), ['POST /v1/sandboxes']);
   assert.equal(result.structuredContent.github, undefined);
+});
+
+test('sandbox_repos lists, adds and removes GitHub repositories without corrupting MCP stdout', async (t) => {
+  const { root } = project(t, 'https://github.com/acme/app.git');
+  const state = { repos: ['acme/app'] };
+  const { rpc, toolCall, routes } = await mcp(t, root, state);
+  const tool = (await rpc('tools/list', {})).result.tools.find((candidate) => candidate.name === 'sandbox_repos');
+  assert.deepEqual(tool.inputSchema.required, ['id']);
+  assert.equal(tool.inputSchema.properties.add.type, 'array');
+  assert.equal(tool.inputSchema.properties.remove.type, 'array');
+
+  let result = await toolCall('sandbox_repos', { id: SID });
+  assert.ok(!result.isError, result.text);
+  assert.match(result.text, /acme\/app/);
+  assert.deepEqual(routes(), [`GET /v1/sandboxes/${SID}/repos`]);
+
+  result = await toolCall('sandbox_repos', { id: SID, add: ['acme/lib', 'acme/app:read'] });
+  assert.ok(!result.isError, result.text);
+  assert.deepEqual(state.repos, [{ repo: 'acme/app', mode: 'read' }, { repo: 'acme/lib', mode: 'write' }]);
+  assert.match(result.text, /acme\/app  \(read-only\)/);
+
+  result = await toolCall('sandbox_repos', { id: SID, remove: ['acme/app'] });
+  assert.ok(!result.isError, result.text);
+  assert.deepEqual(state.repos, ['acme/lib']);
+  assert.ok(!result.isError);
 });

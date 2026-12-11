@@ -404,7 +404,7 @@ export async function connectRepo(id, repoSpec, { ref, commit } = {}) {
 const pushRule = (id) => `Agents in it push only to ${pushPrefix(id)}<branch>; any other branch, main included, is refused.`;
 
 /** `raytrace sandbox repos [id] [--add owner/name[:read|write] ...] [--remove owner/name ...] [--connect]` */
-export async function repos(id, flags = {}) {
+export async function repos(id, flags = {}, { write = say } = {}) {
   if (flags.local || (id && local.isLocal(id))) throw new Error('GitHub repositories attach to cloud sandboxes only.');
   const add = (flags.add || []).map(parseRepoSpec);
   const remove = (flags.remove || []).map((raw) => {
@@ -434,15 +434,15 @@ export async function repos(id, flags = {}) {
     list = await attachedRepos(targetId);
   }
   if (!list.length) {
-    say(`No GitHub repositories attached to ${targetId}. Attach one: raytrace sandbox repos ${targetId} --add owner/name`);
+    write(`No GitHub repositories attached to ${targetId}. Attach one: raytrace sandbox repos ${targetId} --add owner/name`);
     return;
   }
-  say(`GitHub repositories ${targetId} may open:`);
+  write(`GitHub repositories ${targetId} may open:`);
   for (const entry of list) {
-    if (typeof entry === 'string') say(`  ${entry}`);
-    else if (entry && typeof entry === 'object') say(`  ${entry.repo}${entry.mode === 'read' ? '  (read-only)' : ''}`);
+    if (typeof entry === 'string') write(`  ${entry}`);
+    else if (entry && typeof entry === 'object') write(`  ${entry.repo}${entry.mode === 'read' ? '  (read-only)' : ''}`);
   }
-  say(pushRule(targetId));
+  write(pushRule(targetId));
 }
 
 const GIT_INHERIT_MODES = ['none', 'read', 'write'];

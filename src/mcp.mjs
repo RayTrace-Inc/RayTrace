@@ -28,7 +28,7 @@ import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './l
 import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
 import { AGENTS } from './agents.mjs';
-import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, parseInheritScopes, policyProject, repoRoot, upload, validateSize } from './sandbox.mjs';
+import { checkId, connectRepo, creditPlan, isCreditRefusal, listProject, liveSandboxes, packArchive, parseInheritScopes, policyProject, repoRoot, repos as changeSandboxRepos, upload, validateSize } from './sandbox.mjs';
 import { blockedLine, describeModel, modelFields, usd } from './models.mjs';
 import { ACCOUNT_URL, githubRepo, localRepo, pushPrefix } from './github.mjs';
 
@@ -44,6 +44,7 @@ const INSTRUCTIONS = `RayTrace sandboxes: isolated copies of a Git project where
 - destroy_sandbox deletes the sandbox's files and any sign-in made inside it. Its recorded traces are deleted too, unless keep_traces is passed on a paid plan. Confirm with the user first, including whether to keep the traces.
 - create_sandbox opens a terminal connected to the new sandbox with a coding agent starting in it (connect: false to skip), and connect_sandbox does the same for an existing one: that is how the user works in a sandbox, and their session there is recorded. The agent is Claude Code unless the user asks for Codex (agent: "codex"); it runs without approval prompts, since the sandbox contains it. The first time in each sandbox, the agent asks them to sign in.
 - create_sandbox with github: true (cloud only) also makes the new sandbox a clone of the project's GitHub repository (github_repo for another one), which its agent can fetch and push to its own raytrace/<8 characters of the id>/ branches, never main. An org admin connects GitHub on the account page first (${ACCOUNT_URL}); if create_sandbox says it is not connected, tell the user why, and that the sandbox was still created.
+- sandbox_repos lists, attaches and removes GitHub repositories on an existing cloud sandbox. Use the sandbox ID from list_sandboxes; pass add and/or remove as arrays of owner/name values. It does not clone a repository into /workspace.
 - run_command, get_command_result and cancel_command work on cloud sandboxes only.
 - Cloud sandboxes can run on RayTrace's managed models instead of the user's own sign-in: list_models lists them with billed prices; pass model (and optional model_policy, max_model_spend_usd) to create_sandbox or branch_sandbox, view or update them with sandbox_model, and check compute/model spend and branch trees with sandbox_usage.
 - destroy_sandbox on a local sandbox keeps its captured logs (moved to ~/.raytrace/archive) unless delete_logs is true; ask the user which they want.`;
@@ -123,6 +124,22 @@ const TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'sandbox_repos',
+    title: 'View or change sandbox repositories',
+    description: 'Cloud only: list repositories attached to a sandbox, add repositories, or remove them. Repositories are GitHub owner/name values; add and remove can each contain multiple entries.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: idSchema,
+        add: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 200 }, description: 'GitHub repositories to attach, as owner/name or owner/name:read.' },
+        remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 200 }, description: 'GitHub repositories to detach, as owner/name.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
     name: 'start_sandbox',
@@ -779,6 +796,14 @@ async function cancelCommand({ id, command_id: commandId }) {
   return report(await commandCall('POST', id, `/${commandId}/cancel`, { body: '{}', headers: { 'content-type': 'application/json' } }));
 }
 
+async function sandboxRepos({ id, add, remove }) {
+  cloudId(id);
+  await requireSignIn();
+  const output = [];
+  await changeSandboxRepos(id, { add, remove }, { write: (line) => output.push(line) });
+  return text(output.join('\n'), { sandbox_id: id });
+}
+
 // ------------------------------------------------------------- models & usage
 
 function mcpModelFields({ model, model_policy: policy, max_model_spend_usd: cap } = {}, { branch = false } = {}) {
@@ -944,6 +969,7 @@ const HANDLERS = {
   stop_sandbox: (args) => lifecycle('stop', args),
   destroy_sandbox: (args) => destroySandbox(args),
   connect_sandbox: (args) => connectSandbox(args),
+  sandbox_repos: (args) => sandboxRepos(args),
   run_command: (args) => runCommand(args),
   get_command_result: (args) => getCommandResult(args),
   cancel_command: (args) => cancelCommand(args),
