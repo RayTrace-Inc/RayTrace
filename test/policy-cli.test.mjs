@@ -106,17 +106,23 @@ test('raytrace policy check evaluates uniform, operation-scoped, default, --poli
   assert.match(secret.stdout, /rule:\s+secrets\/\*\* \(user\)/);
   assert.match(secret.stdout, /scope:\s+inside workspace/);
 
-  // Operation-scoped deny (migrations/** denies write/delete, allows read/execute)
+  // Operation-scoped deny (migrations/** denies write/delete, allows read/execute/access)
   const migAll = runCli(root, ['policy', 'check', 'migrations/001.sql']);
   assert.equal(migAll.status, 0, migAll.stderr);
   assert.match(migAll.stdout, /^DENY\s+migrations\/001\.sql/m);
   assert.match(migAll.stdout, /read:\s+allow/);
   assert.match(migAll.stdout, /write:\s+deny/);
   assert.match(migAll.stdout, /delete:\s+deny/);
+  assert.match(migAll.stdout, /access:\s+allow/);
 
   const migRead = runCli(root, ['policy', 'check', 'migrations/001.sql', '--op', 'read', '--json']);
   assert.equal(migRead.status, 0, migRead.stderr);
   assert.equal(JSON.parse(migRead.stdout).action, 'allow');
+
+  // 'access' is a valid operation and must be included in the per-op output
+  const migAccess = runCli(root, ['policy', 'check', 'migrations/001.sql', '--op', 'access', '--json']);
+  assert.equal(migAccess.status, 0, migAccess.stderr);
+  assert.equal(JSON.parse(migAccess.stdout).action, 'allow');
 
   const migWrite = runCli(root, ['policy', 'check', 'migrations/001.sql', '--op', 'write', '--json']);
   assert.equal(migWrite.status, 0, migWrite.stderr);

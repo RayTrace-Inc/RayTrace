@@ -8,7 +8,7 @@ import {
   VALID_OPERATIONS,
 } from './file-policy.mjs';
 
-const CHECK_OPS = ['read', 'write', 'delete', 'execute'];
+const CHECK_OPS = ['read', 'write', 'delete', 'execute', 'access'];
 const ACTION_RANK = { allow: 0, warn: 1, deny: 2 };
 
 export class PolicyUsageError extends Error {
