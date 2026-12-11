@@ -252,7 +252,7 @@ def flush(database):
 
 def serve(listen, upstream, database):
     setup = sqlite3.connect(database, timeout=10)
-    setup.execute('PRAGMA journal_mode=WAL')
+    engine.use_wal(setup)
     setup.executescript(engine.SCHEMA)
     setup.close()
     local = threading.local()

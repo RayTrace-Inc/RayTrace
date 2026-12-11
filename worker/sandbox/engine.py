@@ -71,6 +71,23 @@ BRIDGE = Path('/etc/raytace/bridge')
 BRIDGE_UPSTREAM = Path('/etc/raytace/bridge-upstream')
 
 
+def use_wal(db, seconds=10):
+    """PRAGMA journal_mode=WAL, waiting for a lock like any other statement.
+    The collector, the resolver and this engine open runtime.db together when
+    the services (re)start. On a new database, switching it to WAL while one
+    of them holds the write lock fails at once with "database is locked":
+    SQLite does not call the busy handler there, so connect()'s timeout does
+    not apply, and the collector exited on the VM's first start."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return db.execute('PRAGMA journal_mode=WAL').fetchone()
+        except sqlite3.OperationalError as error:
+            if 'locked' not in str(error) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def bridge_addresses():
     """Every address:port a sandbox reaches RayTrace's own bridge at."""
     found = set()
@@ -567,7 +584,7 @@ class Engine(threading.Thread):
 
     def run(self):
         self.db = sqlite3.connect(self.database, timeout=10)
-        self.db.execute('PRAGMA journal_mode=WAL')
+        use_wal(self.db)
         self.db.executescript(SCHEMA)
         while True:
             try:

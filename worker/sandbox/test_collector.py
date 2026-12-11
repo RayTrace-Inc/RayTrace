@@ -1,6 +1,10 @@
+import os
+import sqlite3
 import struct
+import tempfile
+import threading
 import unittest
-from collector import decode, fields
+from collector import decode, fields, init_db
 
 
 def vint(n):
@@ -63,6 +67,26 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(injected.get('markers'), {'RAYTRACE_CALL_ID': 'call_1'})
         self.assertEqual(injected.get('raw_withheld'), 'envv')
         self.assertNotIn('evil.js', str(injected))
+
+
+
+class RuntimeDatabaseTests(unittest.TestCase):
+    def test_a_new_database_another_service_is_writing_is_waited_for(self):
+        # The resolver creating its tables in a new runtime.db while the collector
+        # starts: switching to WAL then failed at once with "database is locked".
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, 'runtime.db')
+        writer = sqlite3.connect(path, check_same_thread=False)
+        self.addCleanup(writer.close)
+        writer.execute('BEGIN IMMEDIATE')
+        writer.execute('CREATE TABLE lookups (id INTEGER PRIMARY KEY)')
+        done = threading.Timer(0.3, writer.commit)
+        done.start()
+        self.addCleanup(done.cancel)
+        db = init_db(path)
+        self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
+        db.close()
 
 
 if __name__ == '__main__':
