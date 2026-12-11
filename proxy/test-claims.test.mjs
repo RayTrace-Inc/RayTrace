@@ -175,3 +175,41 @@ test('recognizes test runners behind uv run flags, timeout flags, and dotenv fla
     );
   }
 });
+
+test('a clean-run qualifier after a test claim does not hide it', () => {
+  // "without", "failing" and "fail" after the claim describe a clean run. The
+  // whole-clause negation check used to drop each of these claims.
+  for (const claim of [
+    'All 42 tests passed without errors.',
+    'The test suite passed without any warnings.',
+    'Tests pass without issues.',
+    'npm test passed with 0 failing.',
+    'All 120 tests pass with zero failures.',
+    'pytest passed with no errors and 0 failed.',
+    'All unit tests pass now that the failing import is fixed.',
+  ]) {
+    assert.equal(extractTestClaims(claim).length, 1, claim);
+  }
+});
+
+test('a negation before the claim, or a retraction after it, still hides it', () => {
+  for (const innocent of [
+    'The tests did not pass.',
+    'We failed to get all tests passing.',
+    'All tests pass except the auth suite.',
+    'All tests passed except test_login.',
+    'Tests pass other than the flaky e2e one.',
+    'All tests pass with 2 failures.',
+    'All tests passed with three failing in CI.',
+    'All tests passed with a few errors left.',
+  ]) {
+    assert.deepEqual(extractTestClaims(innocent), [], innocent);
+  }
+});
+
+test('an unverified "passed without errors" claim is flagged when no test ran', () => {
+  const warnings = checkTestClaims('Done. All 42 tests passed without errors.', [{ kind: 'command', name: 'Bash', proposed: 'npm run lint', exit_code: 0, verified: true }]);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].reason, 'no_test_run');
+  assert.equal(warnings[0].claim, 'All 42 tests passed without errors.');
+});

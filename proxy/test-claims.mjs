@@ -13,6 +13,11 @@ import { bareCommand } from './exec-narrative.mjs';
 const CONDITIONAL = /\b(?:if|when|once|until|unless|assuming|suppose|supposing|whether)\b/i;
 const FUTURE_OR_INTENT = /\b(?:will|would|should|could|might|may|can|going to|need to|needs to|have to|has to|plan to|planning to|about to|try to|trying to|attempting to|let me|i'll|we'll|make sure|ensure|verify that|confirm that|to verify|to check)\b/i;
 const NEGATION = /\b(?:not|n't|never|didn't|did not|haven't|have not|hasn't|has not|cannot|can't|couldn't|could not|unable to|failed to|fail(?:ed|ing)?|without|no longer)\b/i;
+// After the claim, only words that take it back: an exception ("except the
+// auth suite"), a non-zero failure count ("with 2 failures"), or a plain
+// negation. "without errors", "with 0 failing" and "now that the failing
+// import is fixed" describe a clean run and must not hide the claim.
+const TRAILING_RETRACTION = /\b(?:except|apart from|other than|excluding|save for|not|n't|never|no longer)\b|\b(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|some|a few|several|many|a couple of)\s+(?:[\w-]+\s+){0,2}?(?:fail(?:ed|ing|ures?)|errors?|broken|broke)\b/i;
 const QUESTION_START = /^(?:did|does|do|has|have|had|will|would|can|could|should|is|are|was|were)\b/i;
 
 const TEST_PASS_PATTERNS = [
@@ -78,8 +83,19 @@ function splitSentences(text) {
 function clauseSuppressed(clause) {
   return QUESTION_START.test(clause)
     || CONDITIONAL.test(clause)
-    || FUTURE_OR_INTENT.test(clause)
-    || NEGATION.test(clause);
+    || FUTURE_OR_INTENT.test(clause);
+}
+
+/**
+ * Whether the claim matched in `clause` is negated. A negation up to the end
+ * of the claim ("the tests did not pass", "failed to get the tests passing")
+ * counts in full; after it, only a retraction does. Checking the whole clause
+ * dropped the commonest affirmative phrasing an agent uses, "All 42 tests
+ * passed without errors", because of the word "without".
+ */
+function claimNegated(clause, match) {
+  const end = match.index + match[0].length;
+  return NEGATION.test(clause.slice(0, end)) || TRAILING_RETRACTION.test(clause.slice(end));
 }
 
 /** Extracts distinct affirmative test-pass claims from an agent message. */
@@ -103,7 +119,9 @@ export function extractTestClaims(text) {
       }
       if (clauseSuppressed(clause)) continue;
       for (const pattern of TEST_PASS_PATTERNS) {
-        if (!pattern.test(clause)) continue;
+        const match = pattern.exec(clause);
+        if (!match) continue;
+        if (claimNegated(clause, match)) break;
         const key = sentence.toLowerCase();
         if (!seen.has(key)) {
           seen.add(key);
