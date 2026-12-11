@@ -67,7 +67,7 @@ test('invalid numeric search filters cannot silently broaden results', async () 
     for (const q of ['exit:banana', 'http:', 'http:>=abc', '-exit:banana', 'http:9007199254740992']) {
       const result = store.search({ q });
       assert.equal(result.total, 0, q);
-      assert.match(result.errors.join(' '), /Invalid (exit_code|http_status) number/, q);
+      assert.match(result.errors.join(' '), /Invalid (exit|http) number/, q);
     }
     assert.ok(store.search({ q: 'http:200' }).total > 0);
     assert.equal(store.search({ q: 'http:>=400' }).total, 0);
