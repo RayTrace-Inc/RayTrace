@@ -47,7 +47,7 @@ const TOOLS = {
   web_extract: 'web', delegate_task: 'delegate', execute_code: 'run', process: 'run', todo: 'plan', clarify: 'plan',
 };
 /** Tools whose argument is a shell command line. */
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
+const SHELL_TOOLS = /^(bash|powershell|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const EDITOR_TOOLS = /^(str_replace_editor|str_replace_based_edit_tool|text_editor)$/;
 
 /** The call's arguments as an object; captures can carry them JSON-encoded twice. */
@@ -97,6 +97,47 @@ const GIT = set('gh hub svn hg');
 const WEB = set('curl wget http https ssh scp sftp nc ncat netcat ping dig nslookup host telnet ftp traceroute whois');
 const RUN = set('node deno ruby php lua Rscript java tsx ts-node swift open xdg-open kill pkill killall watch screen tmux osascript expect');
 const SHELLS = set('sh bash zsh dash fish ksh');
+/**
+ * Windows commands, keyed lowercase: PowerShell is case-insensitive, so
+ * `Remove-Item`, `remove-item` and `REMOVE-ITEM` are one command. Cmdlets,
+ * their built-in aliases and the cmd.exe built-ins of the same meaning. An
+ * agent on Windows (Codex, Claude Code's PowerShell tool) runs these where a
+ * POSIX agent runs `cat` and `rm`; without them every such line was unplaced,
+ * and a `Remove-Item` was not seen as the delete it is.
+ *
+ * Filters that only reshape piped objects (`Select-Object`, `Sort-Object`,
+ * `Format-Table`) and lines that only move around or print are quiet, like
+ * `cd` and `echo`. `ForEach-Object` and `Where-Object` are decided by the
+ * script block they run. `sls` (Select-String) is left out: it is also the
+ * Serverless Framework's CLI, placed above as a deploy tool.
+ */
+const WINDOWS = {
+  ...Object.fromEntries('get-content gc import-csv get-filehash format-hex compare-object'.split(' ').map((w) => [w, 'read'])),
+  ...Object.fromEntries('get-childitem gci dir select-string findstr get-item gi'.split(' ').map((w) => [w, 'search'])),
+  ...Object.fromEntries('set-content new-item ni md copy-item copy cpi xcopy robocopy expand-archive compress-archive export-csv mklink'.split(' ').map((w) => [w, 'write'])),
+  ...Object.fromEntries('add-content ac clear-content clc set-itemproperty sp attrib icacls'.split(' ').map((w) => [w, 'edit'])),
+  // "Removes, renames or moves files": a move or rename is a delete here, as `mv` is.
+  ...Object.fromEntries('remove-item ri del erase rd move-item mi move rename-item ren rni'.split(' ').map((w) => [w, 'delete'])),
+  ...Object.fromEntries('invoke-webrequest iwr invoke-restmethod irm test-netconnection start-bitstransfer'.split(' ').map((w) => [w, 'web'])),
+  ...Object.fromEntries('start-process saps start invoke-command icm stop-process spps taskkill'.split(' ').map((w) => [w, 'run'])),
+};
+const WINDOWS_QUIET = set('write-host write-output write-error write-warning write-verbose out-host out-null out-string set-location sl get-location gl push-location pop-location test-path resolve-path get-command gcm get-date start-sleep clear-host cls set-variable get-variable select-object select sort-object measure-object group-object format-table ft format-list fl convertto-json convertfrom-json join-path split-path where.exe ver');
+/** `powershell -NoProfile -ExecutionPolicy Bypass -Command …`: the flags that take the next word as their value. */
+const POWERSHELL_FLAG_VALUE = /^-(?:executionpolicy|ep|ex|windowstyle|w|version|v|configurationname|config|outputformat|o|of|inputformat|if|in|workingdirectory|wd|settingsfile)$/i;
+
+/** What `powershell`/`pwsh` runs: the text after `-Command` (or the first plain word), a file, or an encoded script. */
+function powershellCategory(args) {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (/^-(?:c|command)$/i.test(arg)) return args[index + 1] ? shellResult(args.slice(index + 1).join(' ')) : 'run';
+    // A script file or an encoded command: something ran, the text does not say what.
+    if (/^-(?:f|file|e|ec|enc|encodedcommand)$/i.test(arg)) return 'run';
+    if (POWERSHELL_FLAG_VALUE.test(arg)) { index += 1; continue; }
+    if (arg.startsWith('-')) continue;
+    return shellResult(args.slice(index).join(' '));
+  }
+  return 'run';
+}
 const PYTHON = /^(python[\d.]*|py)$/;
 const INSTALLERS = set('apt apt-get brew yum dnf apk pacman conda mamba gem composer');
 // Infrastructure and deploy CLIs a coding agent runs. Without these the whole
@@ -212,7 +253,7 @@ function infraVerb(args) {
 }
 const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link dedupe prune sync lock create require');
 /** A file run by its path: ./check.sh, /opt/tool/run, scripts/build.py. */
-const SCRIPT_PATH = /\/|\.(sh|bash|py|js|mjs|cjs|ts|rb|pl|php)$/;
+const SCRIPT_PATH = /[\\/]|\.(sh|bash|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd)$/i;
 
 /** A package script or make target by its name; null when the name does not say. */
 function scriptCategory(name) {
@@ -244,6 +285,9 @@ function programCategory(words) {
     const word = list[0];
     if (word === undefined) return QUIETLY;
     if (/^\w+=/.test(word)) { list.shift(); continue; }
+    // A PowerShell assignment: `$files = Get-ChildItem`, `$env:CI="1"`. The command is what follows it.
+    if (/^\$[\w:]+=/.test(word)) { list.shift(); continue; }
+    if (/^\$[\w:]+$/.test(word) && list[1] === '=') { list.splice(0, 2); continue; }
     if (word === 'command' && /^-[vV]$/.test(list[1] ?? '')) return QUIETLY;
     if (PREFIX.has(word)) { list.shift(); continue; }
     if (word === 'timeout') { list.splice(0, /^\d/.test(list[1] ?? '') ? 2 : 1); continue; }
@@ -255,7 +299,10 @@ function programCategory(words) {
     }
     break;
   }
-  const program = list[0].replace(/^[({!]+|[)}]+$/g, '').split('/').pop();
+  // `\rm` (an alias bypassed), `C:\Windows\System32\cmd.exe` and `git.exe`
+  // name the same programs as `rm`, `cmd` and `git`.
+  const program = list[0].replace(/^[({!]+|[)}]+$/g, '').split(/[\\/]/).pop().replace(/\.exe$/i, '');
+  const windows = program.toLowerCase();
   const args = list.slice(1);
   const sub = firstPlain(args);
   if (!program || QUIET.has(program)) return QUIETLY;
@@ -265,6 +312,20 @@ function programCategory(words) {
   if (SHELLS.has(program)) {
     const inline = args.findIndex((arg) => /^-\w*c$/.test(arg));
     return inline >= 0 && args[inline + 1] ? shellResult(args[inline + 1]) : 'run';
+  }
+  if (windows === 'powershell' || windows === 'pwsh') return powershellCategory(args);
+  if (windows === 'cmd') {
+    const inline = args.findIndex((arg) => /^\/[ck]$/i.test(arg));
+    return inline >= 0 && args[inline + 1] ? shellResult(args.slice(inline + 1).join(' ')) : 'run';
+  }
+  // A string run as a command, like `eval`.
+  if (windows === 'invoke-expression' || windows === 'iex') return args.length ? shellResult(args.join(' ')) : QUIETLY;
+  // `ForEach-Object { Remove-Item $_ }` does what its script block does.
+  if (['foreach-object', '%', 'foreach', 'where-object', 'where', '?'].includes(windows)) {
+    const block = args.findIndex((arg) => arg.startsWith('{'));
+    if (block < 0) return QUIETLY;
+    const inner = programCategory([args[block].slice(1), ...args.slice(block + 1)].filter(Boolean));
+    return inner === VAGUE ? VAGUE : inner;
   }
   if (program === 'eval') return args.length ? shellResult(args.join(' ')) : QUIETLY;
   if (PYTHON.test(program)) {
@@ -419,6 +480,11 @@ function programCategory(words) {
     return ['rm', 'rmi', 'prune', 'down'].includes(verb) ? 'delete' : VAGUE;
   }
 
+  if (WINDOWS_QUIET.has(windows)) return QUIETLY;
+  // `Out-File` and `Tee-Object` replace a file, or append with `-Append`, as `>` and `>>` do.
+  if (windows === 'out-file' || windows === 'tee-object') return has(args.map((arg) => arg.toLowerCase()), '-append') ? 'edit' : 'write';
+  if (Object.hasOwn(WINDOWS, windows)) return WINDOWS[windows];
+
   for (const [category, programs] of [['read', READ], ['search', SEARCH], ['write', WRITE], ['edit', EDIT], ['delete', DELETE],
     ['test', TEST], ['build', BUILD], ['web', WEB], ['run', RUN]]) if (programs.has(program)) return category;
   return SCRIPT_PATH.test(list[0]) ? 'run' : VAGUE;
@@ -460,7 +526,8 @@ function partsOf(line) {
 function redirectCategory(part) {
   const masked = maskQuotes(part);
   for (const match of masked.matchAll(/(^|[^>&=\-\d])(&?>>|&?>\|?)(?![>&])\s*([^\s;&|<>]+)/g)) {
-    if (match[3].startsWith('/dev/')) continue;
+    // /dev/null and its Windows forms (`> $null`, cmd's `> nul`) discard output.
+    if (match[3].startsWith('/dev/') || /^(?:\$null|nul)$/i.test(match[3])) continue;
     return match[2].includes('>>') ? 'edit' : 'write';
   }
   return null;

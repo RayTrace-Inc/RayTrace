@@ -289,3 +289,68 @@ test('the aws verbs that write are writes', () => {
     assert.equal(categoryOf(command), 'read', command);
   }
 });
+
+test('PowerShell cmdlets and their aliases are placed like the POSIX commands they match', () => {
+  const cases = [
+    ['Get-Content src/app.ts', 'read'], ['gc package.json', 'read'],
+    ['Get-ChildItem -Recurse -Filter *.ts', 'search'], ['dir', 'search'], ['gci src', 'search'],
+    ['Select-String -Pattern TODO -Path src/*.ts', 'search'], ['findstr /s TODO *.js', 'search'],
+    ['Set-Content -Path out.txt -Value hi', 'write'], ['New-Item -ItemType Directory build', 'write'], ['Copy-Item a.txt b.txt', 'write'],
+    ['Add-Content -Path log.txt -Value line', 'edit'], ['Clear-Content log.txt', 'edit'],
+    ['Remove-Item -Recurse -Force build', 'delete'], ['ri build -Recurse', 'delete'], ['del a.txt', 'delete'],
+    ['Move-Item a.txt b.txt', 'delete'], ['Rename-Item a.txt b.txt', 'delete'],
+    ['Invoke-WebRequest https://example.com', 'web'], ['iwr https://example.com -OutFile x', 'web'], ['irm https://api.example.com', 'web'],
+    ['Start-Process notepad', 'run'],
+  ];
+  for (const [command, category] of cases) assert.equal(shellCategory(command), category, command);
+  // PowerShell is case-insensitive.
+  assert.equal(shellCategory('remove-item build'), 'delete');
+  assert.equal(shellCategory('GET-CONTENT a.txt'), 'read');
+});
+
+test('a Remove-Item anywhere on a PowerShell line makes it a delete', () => {
+  assert.equal(shellCategory('Set-Location app; Get-Content a.txt; Remove-Item b.txt'), 'delete');
+  assert.equal(shellCategory('Get-ChildItem *.log | ForEach-Object { Remove-Item $_ }'), 'delete');
+  assert.equal(shellCategory('Get-ChildItem *.log | % { Remove-Item $_.FullName }'), 'delete');
+  assert.equal(shellCategory('iex "Remove-Item build -Recurse"'), 'delete');
+});
+
+test('powershell, pwsh and cmd wrappers are decided by the command they run', () => {
+  assert.equal(shellCategory('powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -Recurse build"'), 'delete');
+  assert.equal(shellCategory('pwsh -c Get-Content README.md'), 'read');
+  assert.equal(shellCategory('powershell.exe Get-ChildItem'), 'search');
+  assert.equal(shellCategory('cmd /c del /q build\\out.txt'), 'delete');
+  assert.equal(shellCategory('C:\\Windows\\System32\\cmd.exe /c dir /s'), 'search');
+  // A script file or an encoded command ran something the text does not name.
+  assert.equal(shellCategory('powershell -File .\\deploy.ps1'), 'run');
+  assert.equal(shellCategory('pwsh -EncodedCommand ZQBjAGgAbwA='), 'run');
+  // Argument arrays, as Codex sends them.
+  const arrayOf = (command) => callCategory('exec_command', JSON.stringify({ command }))?.category ?? null;
+  assert.equal(arrayOf(['powershell.exe', '-Command', 'Remove-Item -Recurse build']), 'delete');
+  assert.equal(arrayOf(['pwsh', '-NoProfile', '-Command', 'Get-Content a.txt']), 'read');
+  assert.equal(arrayOf(['cmd.exe', '/c', 'del a.txt']), 'delete');
+  // Claude Code's PowerShell tool.
+  assert.equal(callCategory('PowerShell', { command: 'Get-Content src/app.ts' }).category, 'read');
+  assert.equal(callCategory('PowerShell', JSON.stringify({ command: 'Remove-Item -Recurse dist' })).category, 'delete');
+});
+
+test('PowerShell output redirects, assignments and pipeline filters', () => {
+  assert.equal(shellCategory('Get-Content a.txt | Out-File b.txt'), 'write');
+  assert.equal(shellCategory('Get-Content a.txt | Out-File -Append b.txt'), 'edit');
+  assert.equal(shellCategory('Get-Content a.txt | Tee-Object -FilePath b.txt'), 'write');
+  // `> $null` and cmd's `> nul` discard output like `> /dev/null`.
+  assert.equal(shellCategory('npm test > $null'), 'test');
+  assert.equal(shellCategory('dir > nul'), 'search');
+  // An assignment is decided by the command on its right.
+  assert.equal(shellCategory('$files = Get-ChildItem -Recurse'), 'search');
+  assert.equal(shellCategory('$env:CI="1"; npm test'), 'test');
+  // Filters and prints add nothing of their own.
+  assert.equal(shellCategory('Get-ChildItem | Select-Object Name | Sort-Object Name'), 'search');
+  assert.equal(shellCategory('Write-Host done'), 'run');
+});
+
+test('a backslash-escaped or .exe-suffixed program is the same program', () => {
+  assert.equal(shellCategory('\\rm -rf build'), 'delete');
+  assert.equal(shellCategory('git.exe status'), 'git');
+  assert.equal(shellCategory('node.exe --test'), 'test');
+});
