@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 
-const GUIDE = 'https://github.com/RayTrace-Inc/RayTrace/blob/main/docs/windows.md';
+export const GUIDE = 'https://github.com/RayTrace-Inc/RayTrace/blob/main/docs/windows.md';
 
 // WSL writes UTF-16LE even when redirected, often without a byte-order mark.
 export function decodeWsl(buffer) {
@@ -15,8 +15,8 @@ export function decodeWsl(buffer) {
 export function parseWslDistributions(output) {
   const entries = [];
   for (const line of decodeWsl(output).split(/\r?\n/)) {
-    const match = line.match(/^\s*\*?\s*(\S(?:.*?\S)?)\s{2,}\S+(?:\s+\S+)*?\s{2,}([12])\s*$/);
-    if (match && !/^docker-desktop(?:-data)?$/i.test(match[1])) entries.push({ name: match[1], version: Number(match[2]) });
+    const match = line.match(/^\s*(\*)?\s*(\S(?:.*?\S)?)\s{2,}\S+(?:\s+\S+)*?\s{2,}([12])\s*$/);
+    if (match && !/^docker-desktop(?:-data)?$/i.test(match[2])) entries.push({ name: match[2], version: Number(match[3]), default: Boolean(match[1]) });
   }
   return entries;
 }
@@ -37,8 +37,63 @@ export function windowsWslAdvice(run = spawnSync) {
     fix: `Run wsl --status and follow its instructions; if WSL is missing, run wsl --install in an administrator PowerShell. See ${GUIDE}`,
   };
   const distributions = parseWslDistributions(list.stdout);
-  const ready = distributions.find((item) => item.version === 2);
-  if (ready) return { detail: `WSL2 distribution detected: ${ready.name}.`, fix: `Run RayTrace inside that distribution; see ${GUIDE}` };
+  // The default distribution when it is WSL2 (what a bare `wsl` opens), else the first WSL2 one.
+  const ready = distributions.find((item) => item.version === 2 && item.default) ?? distributions.find((item) => item.version === 2);
+  if (ready) return { distribution: ready.name, detail: `WSL2 distribution detected: ${ready.name}.`, fix: `Run RayTrace inside that distribution; see ${GUIDE}` };
   if (distributions.length) return { detail: 'No WSL2 distribution detected.', fix: `Convert a distribution with wsl --set-version <distribution> 2, or install Ubuntu with wsl --install -d Ubuntu. See ${GUIDE}` };
   return { ...NO_DISTRO_ADVICE };
+}
+
+// Read-only, one call: what a local sandbox needs inside the distribution.
+const PROBE = [
+  'echo "qemu=$(command -v qemu-system-x86_64 qemu-system-aarch64 2>/dev/null | head -n 1)"',
+  'if [ ! -e /dev/kvm ]; then echo kvm=missing; elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo kvm=ok; else echo kvm=denied; fi',
+  'echo "network=$(wslinfo --networking-mode 2>/dev/null)"',
+  'l=$(command -v limactl 2>/dev/null || ls -d $HOME/.raytrace/lima/*/bin/limactl 2>/dev/null | tail -n 1)',
+  'echo "lima=$l"',
+].join('; ');
+
+export function parseWslProbe(output) {
+  const found = {};
+  for (const line of decodeWsl(output).split(/\r?\n/)) {
+    const match = line.match(/^(qemu|kvm|network|lima)=(.*)$/);
+    if (match) found[match[1]] = match[2].trim();
+  }
+  return found;
+}
+
+/**
+ * Inside the WSL2 distribution, what a local sandbox needs there: QEMU,
+ * /dev/kvm, the networking mode and Lima. Rows as in lima.mjs checks(), each
+ * failing one with the command that fixes it.
+ */
+export function wslPreflight(distribution, run = spawnSync) {
+  const shell = `wsl -d "${distribution}"`;
+  // --exec: `wsl -- cmd` hands cmd to the login shell first, which would expand the probe's $ itself.
+  const probe = run('wsl.exe', ['-d', distribution, '--exec', 'sh', '-c', PROBE], { timeout: 30000, windowsHide: true });
+  const found = probe.error || probe.status !== 0 ? null : parseWslProbe(probe.stdout);
+  if (!found || !('kvm' in found)) {
+    return [{ ok: null, label: 'wsl checks', detail: `${distribution} did not answer; its requirements were not checked`, fix: `open it once (${shell}) and run raytrace doctor again` }];
+  }
+  const rows = [];
+  rows.push(found.qemu
+    ? { ok: true, label: 'wsl qemu', detail: found.qemu }
+    : { ok: false, label: 'wsl qemu', detail: `QEMU not found in ${distribution}`, fix: `${shell} -- sudo apt install -y qemu-system-x86 qemu-utils` });
+  if (found.kvm === 'ok') rows.push({ ok: true, label: 'wsl kvm', detail: '/dev/kvm' });
+  else if (found.kvm === 'denied') rows.push({ ok: false, label: 'wsl kvm', detail: `no access to /dev/kvm in ${distribution}`, fix: `${shell} -- sudo usermod -aG kvm '$USER', then wsl --shutdown` });
+  else rows.push({ ok: null, label: 'wsl kvm', detail: `no /dev/kvm in ${distribution}: the VM will be very slow (needs Windows 11 and virtualization turned on)` });
+  // The sandbox reports to 192.168.5.2:8799, the localhost of wherever Lima runs.
+  // Under NAT, WSL's localhost is not Windows': fine with RayTrace run inside WSL,
+  // not for the Windows CLI's own proxy.
+  if (found.network === 'mirrored') rows.push({ ok: true, label: 'wsl networking', detail: 'mirrored: WSL and Windows share localhost' });
+  else {
+    rows.push({ ok: null, label: 'wsl networking', detail: found.network
+      ? `${found.network}: run RayTrace inside ${distribution}; the Windows proxy is not reachable from there`
+      : 'mode unknown (wslinfo missing; wsl --update)',
+    fix: 'to share localhost with Windows, add networkingMode=mirrored under [wsl2] in %UserProfile%\\.wslconfig, then wsl --shutdown' });
+  }
+  rows.push(found.lima
+    ? { ok: true, label: 'wsl lima', detail: found.lima }
+    : { ok: null, label: 'wsl lima', detail: `not installed in ${distribution}; RayTrace downloads it there on the first \`raytrace sandbox create --local\`` });
+  return rows;
 }
