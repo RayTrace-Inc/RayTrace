@@ -589,11 +589,15 @@ export function localStorage({ status = vmStatus, run = inVm } = {}) {
     usage_percent: used + available ? Math.ceil(100 * used / (used + available)) : null };
 }
 
+export function formatStorageBytes(bytes) {
+  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+}
+
 export function storage({ json = false } = {}) {
   const data = localStorage();
   if (json) { say(JSON.stringify(data)); return; }
   say(`Shared local VM filesystem for Docker (${data.path}):`);
-  say(`Total: ${data.total_bytes} bytes  Used: ${data.used_bytes} bytes  Available: ${data.available_bytes} bytes`);
+  say(`Total: ${formatStorageBytes(data.total_bytes)}  Used: ${formatStorageBytes(data.used_bytes)}  Available: ${formatStorageBytes(data.available_bytes)}`);
   say(`Usage: ${data.usage_percent === null ? 'unavailable' : `${data.usage_percent}%`} (shared, not per-sandbox)`);
 }
 

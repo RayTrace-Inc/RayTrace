@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ambiguousLocalSandboxMessage, formatVmSetupError, localStorage, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
+import { ambiguousLocalSandboxMessage, formatStorageBytes, formatVmSetupError, localStorage, logsChoice, missingLocalSandboxMessage, vmProgressStage } from '../src/local-sandbox.mjs';
 
 test('vmProgressStage extracts readable setup milestones and ignores noise', () => {
   assert.equal(vmProgressStage('INFO[0002] Attempting to download the image from https://...'), 'downloading base Ubuntu image');
@@ -18,6 +18,11 @@ test('local storage reports shared filesystem bytes and reserves', () => {
   const result = localStorage({ status: () => 'Running', run: () => ({ stdout: JSON.stringify(data) }) });
   assert.deepEqual(result, { path: '/mnt/docker', total_bytes: 1000, used_bytes: 600, available_bytes: 300, usage_percent: 67 });
   assert.equal(localStorage({ status: () => 'Running', run: () => ({ stdout: JSON.stringify({ ...data, free: 1000, available: 0 }) }) }).usage_percent, null);
+});
+
+test('human storage output formats bytes as GiB', () => {
+  assert.equal(formatStorageBytes(0), '0.00 GiB');
+  assert.equal(formatStorageBytes(3 * 1024 ** 3 / 2), '1.50 GiB');
 });
 
 test('local storage refuses unavailable or invalid observations', () => {
