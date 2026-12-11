@@ -185,7 +185,7 @@ export function parseSearchQuery(input = '') {
             errors.push(`Invalid ${field} date: ${fieldMatch[2] || '(empty)'}`);
           }
           if ((field === 'exit_code' || field === 'http_status') && numericBound(fieldMatch[2]) == null) {
-            errors.push(`Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`);
+            errors.push(`Invalid ${fieldMatch[1]} number: ${fieldMatch[2] || '(empty)'}`);
           }
           filters.push({ field, value: fieldMatch[2], negated: token.negated });
           continue;
