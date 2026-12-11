@@ -768,7 +768,7 @@ export async function shell(id, { agent } = {}) {
   await ensureBridge();
   const { name } = registry()[id];
   say(agent ? `Connected to ${name}, starting ${AGENTS[agent].name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.`
-    : `Connected to ${name}. Run \`claude\` (or codex) here; exit to leave. The sandbox keeps running.`);
+    : `Connected to ${name}. Run an agent here (${Object.keys(AGENTS).join(', ')}); exit and relaunch with raytrace connect ${name} --<agent> to start one directly, with RayTrace routing and no approval prompts. The sandbox keeps running.`);
   say(`Its prompts, and only its: ${promptsLink(id)}`);
   say('Recorded commands, files and connections: raytrace open, then Sandbox evidence\n');
   projects(['shell', id, ...(agent ? ['--agent', agent] : [])], { inherit: true, check: false });

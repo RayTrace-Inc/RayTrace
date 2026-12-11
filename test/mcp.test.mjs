@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { AGENTS } from '../src/agents.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 
@@ -105,6 +106,9 @@ test('MCP: tools/list returns standard cloud sandbox tools', async (t) => {
   const create = tools.find((t) => t.name === 'create_sandbox');
   assert.equal(create.annotations.readOnlyHint, false);
   assert.equal(create.inputSchema.properties.path.type, 'string');
+  assert.deepEqual(create.inputSchema.properties.agent.enum, Object.keys(AGENTS));
+  const connect = tools.find((t) => t.name === 'connect_sandbox');
+  assert.deepEqual(connect.inputSchema.properties.agent.enum, [...Object.keys(AGENTS), 'none']);
 
   const destroy = tools.find((t) => t.name === 'destroy_sandbox');
   assert.equal(destroy.annotations.destructiveHint, true);
@@ -260,8 +264,8 @@ test('MCP: strings and enums are checked against their schema', async (t) => {
   const badId = await callTool(mcp, 21, 'run_command', { id: 'nope', command: 'ls' });
   assert.match(badId.result.content[0].text, /id is not in the expected format/);
 
-  const badAgent = await callTool(mcp, 22, 'connect_sandbox', { id: 'some-sandbox', agent: 'gemini' });
-  assert.match(badAgent.result.content[0].text, /agent must be one of: claude, codex, none\./);
+  const badAgent = await callTool(mcp, 22, 'connect_sandbox', { id: 'some-sandbox', agent: 'nope' });
+  assert.match(badAgent.result.content[0].text, new RegExp(`agent must be one of: ${[...Object.keys(AGENTS), 'none'].join(', ')}\\.`));
 });
 
 test('MCP: every problem is reported at once', async (t) => {

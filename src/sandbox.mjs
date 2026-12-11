@@ -796,7 +796,7 @@ export async function shell(id, flags = {}) {
     req.on('upgrade', (_response, socket, head) => {
       const agent = AGENTS[flags.agent];
       say(agent ? `Connected to ${id}, starting ${agent.name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.\n`
-        : `Connected to ${id}. Run \`claude\` (or codex) here; exit to leave. The sandbox keeps running.\n`);
+        : `Connected to ${id}. Run an agent here (${Object.keys(AGENTS).join(', ')}); exit and relaunch with raytrace connect ${id} --<agent> to start one directly, with RayTrace routing and no approval prompts. The sandbox keeps running.\n`);
       if (head.length) stdout.write(head);
       // The API's shell takes no command: the agent is started by typing it, which the terminal holds until the shell reads it.
       if (agent) socket.write(`${agent.command}\r`);
