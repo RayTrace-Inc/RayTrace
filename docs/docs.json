@@ -45,7 +45,7 @@
       },
       {
         "group": "Export and data",
-        "pages": ["export-json", "otlp-export", "dataset-schema", "eval-dataset"]
+        "pages": ["export-json", "otlp-export", "dataset-schema", "eval-dataset", "eval-part-4"]
       },
       {
         "group": "Reference",
