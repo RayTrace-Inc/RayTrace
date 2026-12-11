@@ -736,5 +736,31 @@ class VerifyTests(unittest.TestCase):
         self.assertIn('DNS not answering on 172.30.60.1', str(caught.exception))
 
 
+class ImageRetryTests(unittest.TestCase):
+    """image(): one retry of the docker build (transient network failures
+    resume from layer cache); the version check afterwards is not retried."""
+
+    VERSIONS = {'claude_code': '1.0.0', 'codex': '1.0.0', 'gemini_cli': '1.0.0', 'opencode': '1.0.0', 'hermes': '1.0.0'}
+
+    def test_build_failure_is_retried_once(self):
+        found = dict(self.VERSIONS)
+        with mock.patch.object(setup, 'run', side_effect=[subprocess.CalledProcessError(152, 'docker build'), None]) as run, \
+                mock.patch.object(setup, 'installed_agents', return_value=found) as installed, \
+                mock.patch.object(setup.subprocess, 'check_output', return_value='sha256:abc\n'), \
+                mock.patch.object(setup.time, 'sleep', lambda s: None):
+            self.assertEqual(setup.image('tag', self.VERSIONS, write_default=False), 'sha256:abc')
+        self.assertEqual(run.call_count, 2)
+        installed.assert_called_once_with('tag')
+
+    def test_second_build_failure_raises_without_version_check(self):
+        with mock.patch.object(setup, 'run', side_effect=subprocess.CalledProcessError(152, 'docker build')) as run, \
+                mock.patch.object(setup, 'installed_agents') as installed, \
+                mock.patch.object(setup.time, 'sleep', lambda s: None):
+            with self.assertRaises(subprocess.CalledProcessError):
+                setup.image('tag', self.VERSIONS, write_default=False)
+        self.assertEqual(run.call_count, 2)
+        installed.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

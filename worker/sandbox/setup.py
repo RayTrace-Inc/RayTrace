@@ -227,12 +227,24 @@ def installed_agents(tag):
 
 def image(tag, versions, write_default=True):
     """Builds the agent image with these exact agent versions and checks it has them; its image id."""
-    run('docker', 'build', '-t', tag, '--build-arg', f'CLAUDE_CODE_VERSION={versions["claude_code"]}',
-        '--build-arg', f'CODEX_VERSION={versions["codex"]}',
-        '--build-arg', f'GEMINI_CLI_VERSION={versions["gemini_cli"]}',
-        '--build-arg', f'OPENCODE_VERSION={versions["opencode"]}',
-        '--build-arg', f'HERMES_VERSION={versions["hermes"]}',
-        '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
+    build = ('docker', 'build', '-t', tag, '--build-arg', f'CLAUDE_CODE_VERSION={versions["claude_code"]}',
+             '--build-arg', f'CODEX_VERSION={versions["codex"]}',
+             '--build-arg', f'GEMINI_CLI_VERSION={versions["gemini_cli"]}',
+             '--build-arg', f'OPENCODE_VERSION={versions["opencode"]}',
+             '--build-arg', f'HERMES_VERSION={versions["hermes"]}',
+             '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
+    # One retry: a transient registry/network failure mid-build (observed
+    # ECONNRESET from npm) resumes from the layer cache, so it is cheap.
+    # The version check below is not retried: a wrong version is deterministic.
+    for attempt in (1, 2):
+        try:
+            run(*build)
+            break
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            print('Image build failed; retrying once (layer cache resumes).', file=sys.stderr)
+            time.sleep(2)
     found = installed_agents(tag)
     for key, wanted in versions.items():
         if wanted not in found[key]:
