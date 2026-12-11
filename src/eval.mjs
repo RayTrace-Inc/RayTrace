@@ -286,11 +286,12 @@ export async function evalExportCommand({ since = null, provider = null, output 
   }
   const clean = records.map((record) => redactValue(record, redaction.options).value);
   const content = clean.length ? `${clean.map((record) => JSON.stringify(record)).join('\n')}\n` : '';
-  if (output && content) {
+  if (output) {
     const outPath = resolve(String(output));
     try { writeFileSync(outPath, content, { flag: 'wx', mode: 0o600 }); }
     catch (error) { if (error.code === 'EEXIST') throw new Error(`File already exists: ${outPath}. Refusing to overwrite.`); throw error; }
-  } else if (!output && content) (deps.stdout ?? process.stdout).write(content);
+    if (!content) (deps.stderr ?? process.stderr).write(`0 records matched; wrote an empty ${outPath}\n`);
+  } else if (content) (deps.stdout ?? process.stdout).write(content);
 
   // The card goes to stderr so `eval export > file.jsonl` still writes pure JSONL.
   const summary = buildDatasetCard(clean, { traces: traces.filter((t) => grouped.has(t.id)).length });

@@ -284,13 +284,15 @@ test('buildEvalRecords excludes Tool result output from model_intent and reads R
   assert.equal(gemRec.call.model_intent, 'Reading schema via Gemini.');
 });
 
-test('eval export with --output does not create a file when there are no labeled records', async (t) => {
+test('eval export with --output creates an empty file and prints a stderr notice when there are no labeled records', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-eval-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const outPath = join(dir, 'out.jsonl');
+  let errOut = '';
   await evalExportCommand({ output: outPath }, {
     traces: [], evalLabels: [], env: {},
-    stdout: { write: () => {} }, stderr: { write: () => {} },
+    stdout: { write: () => {} }, stderr: { write: (chunk) => { errOut += chunk; } },
   });
-  assert.ok(!existsSync(outPath), 'no file should be created when no records were exported');
+  assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
+  assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });

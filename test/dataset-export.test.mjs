@@ -254,10 +254,12 @@ test('buildDatasetRecords extracts output_text blocks, nested output messages, a
   assert.equal(geminiRecord.call.model_intent, 'Reading schema via Gemini.');
 });
 
-test('dataset export with --output does not create a file when there are no matching records', async (t) => {
+test('dataset export with --output creates an empty file and prints a stderr notice when there are no matching records', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-empty-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const outPath = join(dir, 'out.jsonl');
-  await exportDatasetCommand({ output: outPath }, { traces: [], env: {} });
-  assert.ok(!existsSync(outPath), 'no file should be created when no records were exported');
+  let errOut = '';
+  await exportDatasetCommand({ output: outPath }, { traces: [], env: {}, stderr: { write: (chunk) => { errOut += chunk; } } });
+  assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
+  assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });
