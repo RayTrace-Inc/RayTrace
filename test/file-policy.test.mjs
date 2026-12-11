@@ -26,6 +26,7 @@ function tempDir(t, prefix = 'raytrace-policy-') {
 }
 
 const policy = (text) => parseFilePolicy(text);
+const SANDBOX_VIRTUAL_ROOTS = ['/workspace', '/home/node'];
 
 test('rejects a brace pattern that exceeds the expansion limit', () => {
   const names = Array.from({ length: 65 }, (_, i) => `secret${i}`).join(',');
@@ -33,7 +34,7 @@ test('rejects a brace pattern that exceeds the expansion limit', () => {
   assert.throws(() => policy('rules:\n  - pattern: "{a,b,c}{a,b,c}{a,b,c}{a,b,c}/**"\n    action: deny\n'), /expansion.*64/i);
   const allowed = Array.from({ length: 64 }, (_, i) => `secret${i}`).join(',');
   const parsed = policy(`rules:\n  - pattern: "{${allowed}}/**"\n    action: deny\n`);
-  assert.equal(evaluateFileAccess(parsed, 'secret63/key', { workspaceRoot: '/workspace' }).action, 'deny');
+  assert.equal(evaluateFileAccess(parsed, 'secret63/key', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'deny');
 });
 
 // ---------------------------------------------------------------------------
@@ -99,7 +100,7 @@ test('rules written flush with "rules:" (valid YAML) parse like indented ones', 
     ['secrets/**', 'deny'],
   ]);
   assert.equal(flush.defaultAction, 'warn');
-  assert.equal(evaluateFileAccess(flush, 'secrets/key.pem', { workspaceRoot: '/workspace', homeDir: '/home/node' }).action, 'deny');
+  assert.equal(evaluateFileAccess(flush, 'secrets/key.pem', { workspaceRoot: '/workspace', homeDir: '/home/node', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'deny');
   // `rules:` with nothing under it is still an empty list.
   assert.deepEqual(policy('rules:\nversion: 1\n').rules, []);
 });
@@ -136,7 +137,7 @@ test('an invalid glob pattern is rejected at parse time, not at first evaluation
   );
   // A well-formed character class remains valid and matches as before.
   const parsed = policy('rules:\n  - pattern: "logs/[0-9]/**"\n    action: deny\n');
-  assert.equal(evaluateFileAccess(parsed, 'logs/4/app.txt', { workspaceRoot: '/workspace' }).action, 'deny');
+  assert.equal(evaluateFileAccess(parsed, 'logs/4/app.txt', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'deny');
 });
 
 test('discovery prefers explicit, then env, then files.yaml, then files.yml', (t) => {
@@ -179,7 +180,7 @@ rules:
   - pattern: "docs/?.md"
     action: warn
 `);
-  const check = (path) => evaluateFileAccess(parsed, path, { workspaceRoot: '/workspace' });
+  const check = (path) => evaluateFileAccess(parsed, path, { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS });
   assert.equal(check('deep/dir/key.pem').action, 'deny');
   assert.equal(check('src/file7.js').action, 'warn');
   assert.equal(check('src/filex.js').action, 'allow');
@@ -198,7 +199,7 @@ rules:
   - pattern: "secrets/"
     action: deny
 `);
-  const check = (path) => evaluateFileAccess(parsed, path, { workspaceRoot: '/workspace' }).action;
+  const check = (path) => evaluateFileAccess(parsed, path, { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action;
   assert.equal(check('secrets/key.pem'), 'deny');
   assert.equal(check('secrets/nested/deep.pem'), 'deny');
   assert.equal(check('notsecrets/key.pem'), 'allow');
@@ -212,12 +213,12 @@ rules:
   - pattern: "**/.env*"
     action: deny
 `);
-  assert.equal(evaluateFileAccess(parsed, '.env.example', { workspaceRoot: '/workspace' }).action, 'allow');
-  assert.equal(evaluateFileAccess(parsed, 'config/.env.local', { workspaceRoot: '/workspace' }).action, 'deny');
-  assert.equal(evaluateFileAccess(parsed, '.env.local', { workspaceRoot: '/workspace' }).rule, '**/.env*');
+  assert.equal(evaluateFileAccess(parsed, '.env.example', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'allow');
+  assert.equal(evaluateFileAccess(parsed, 'config/.env.local', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'deny');
+  assert.equal(evaluateFileAccess(parsed, '.env.local', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).rule, '**/.env*');
   // The default warning is still there when the project does not name the file.
   const defaultsOnly = policy('');
-  assert.equal(evaluateFileAccess(defaultsOnly, 'config/.env.local', { workspaceRoot: '/workspace' }).action, 'warn');
+  assert.equal(evaluateFileAccess(defaultsOnly, 'config/.env.local', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'warn');
 });
 
 test('a later allow cannot override an earlier deny', () => {
@@ -228,7 +229,7 @@ rules:
   - pattern: "secrets/public/**"
     action: allow
 `);
-  assert.equal(evaluateFileAccess(parsed, 'secrets/public/key.txt', { workspaceRoot: '/workspace' }).action, 'deny');
+  assert.equal(evaluateFileAccess(parsed, 'secrets/public/key.txt', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'deny');
 });
 
 test('operations narrow a rule, and an unknown operation does not match it', () => {
@@ -254,7 +255,7 @@ rules:
   - pattern: "$HOME/.config/gh/**"
     action: warn
 `);
-  const opts = { workspaceRoot: '/workspace', homeDir: '/home/node' };
+  const opts = { workspaceRoot: '/workspace', homeDir: '/home/node', virtualRoots: SANDBOX_VIRTUAL_ROOTS };
   assert.equal(evaluateFileAccess(parsed, '~/.aws/credentials', opts).action, 'deny');
   assert.equal(evaluateFileAccess(parsed, '$HOME/.aws/credentials', opts).action, 'deny');
   assert.equal(evaluateFileAccess(parsed, '${HOME}/.config/gh/hosts.yml', opts).action, 'warn');
@@ -263,7 +264,7 @@ rules:
 
 test('.. traversal and relative paths resolve before matching', () => {
   const parsed = policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n');
-  const opts = { workspaceRoot: '/workspace' };
+  const opts = { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS };
   assert.equal(evaluateFileAccess(parsed, 'src/../secrets/key.txt', opts).action, 'deny');
   assert.equal(evaluateFileAccess(parsed, '../outside.txt', opts).action, 'warn');
   assert.equal(evaluateFileAccess(parsed, '../outside.txt', opts).inside_workspace, false);
@@ -272,10 +273,10 @@ test('.. traversal and relative paths resolve before matching', () => {
 
 test('outside_workspace and default_action are configurable', () => {
   const parsed = policy('outside_workspace: deny\ndefault_action: warn\n');
-  assert.equal(evaluateFileAccess(parsed, '../outside.txt', { workspaceRoot: '/workspace' }).action, 'deny');
-  assert.equal(evaluateFileAccess(parsed, 'src/inside.txt', { workspaceRoot: '/workspace' }).action, 'warn');
+  assert.equal(evaluateFileAccess(parsed, '../outside.txt', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'deny');
+  assert.equal(evaluateFileAccess(parsed, 'src/inside.txt', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'warn');
   const noDefaults = policy('use_defaults: false\n');
-  assert.equal(evaluateFileAccess(noDefaults, '.env', { workspaceRoot: '/workspace' }).action, 'allow');
+  assert.equal(evaluateFileAccess(noDefaults, '.env', { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action, 'allow');
 });
 
 test('a symlink inside the workspace is matched by its real target', (t) => {
@@ -313,10 +314,11 @@ test('a symlink inside the workspace is matched by its real target', (t) => {
 });
 
 test('canonicalizePath leaves a lexical result when nothing exists', () => {
-  assert.equal(canonicalizePath('/workspace/a/../b', { workspaceRoot: '/workspace' }), '/workspace/b');
-  assert.equal(canonicalizePath('a/../b', { workspaceRoot: '/workspace' }), '/workspace/b');
-  assert.equal(canonicalizePath('~/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node' }), '/home/node/.ssh/id_rsa');
-  assert.equal(canonicalizePath('/home/node/../node/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node' }), '/home/node/.ssh/id_rsa');
+  const virtualRoots = ['/home/node', '/workspace'];
+  assert.equal(canonicalizePath('/workspace/a/../b', { workspaceRoot: '/workspace', virtualRoots }), '/workspace/b');
+  assert.equal(canonicalizePath('a/../b', { workspaceRoot: '/workspace', virtualRoots }), '/workspace/b');
+  assert.equal(canonicalizePath('~/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node', virtualRoots }), '/home/node/.ssh/id_rsa');
+  assert.equal(canonicalizePath('/home/node/../node/.ssh/id_rsa', { workspaceRoot: '/workspace', homeDir: '/home/node', virtualRoots }), '/home/node/.ssh/id_rsa');
 });
 
 test('guest POSIX paths evaluate lexically under win32 host semantics', () => {
@@ -324,7 +326,7 @@ test('guest POSIX paths evaluate lexically under win32 host semantics', () => {
   const originalPlatform = process.platform;
   Object.defineProperty(process, 'platform', { value: 'win32' });
   try {
-    const opts = { workspaceRoot: '/workspace', homeDir: '/home/node' };
+    const opts = { workspaceRoot: '/workspace', homeDir: '/home/node', virtualRoots: SANDBOX_VIRTUAL_ROOTS };
     const inside = evaluateFileAccess(parsed, '/workspace/.env', opts);
     assert.equal(inside.inside_workspace, true);
     assert.equal(inside.action, 'warn'); // default **/.env* rule
@@ -437,6 +439,7 @@ test('a path glued to a redirect, a curl @file or an option value is still found
       command,
       filePolicy: parseFilePolicy(''),
       workspaceRoot: '/workspace',
+      virtualRoots: SANDBOX_VIRTUAL_ROOTS,
       homeDir: '/home/node',
     });
     assert.equal(violations[0]?.action, 'deny', command);
@@ -457,6 +460,7 @@ rules:
     command: 'cat /home/node/.ssh/id_rsa',
     filePolicy: parsed,
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   assert.equal(violations[0].action, 'deny');
@@ -517,6 +521,7 @@ test('a trace call carries policy violations for its recorded operations', async
     includeHistory: true,
     filePolicy: parsed,
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   const [trace] = traces;
@@ -624,6 +629,7 @@ test('** rules match paths outside the workspace when outside_workspace is allow
   const defaultPolicy = parseFilePolicy('outside_workspace: allow\n');
   const envOutside = evaluateFileAccess(defaultPolicy, '/home/node/.env', {
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   assert.equal(envOutside.action, 'warn');
@@ -633,6 +639,7 @@ test('** rules match paths outside the workspace when outside_workspace is allow
   const customDeny = parseFilePolicy('outside_workspace: allow\nrules:\n  - pattern: "**/id_rsa"\n    action: deny\n');
   const keyOutside = evaluateFileAccess(customDeny, '/opt/keys/id_rsa', {
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   assert.equal(keyOutside.action, 'deny');
@@ -641,12 +648,13 @@ test('** rules match paths outside the workspace when outside_workspace is allow
   const bareGlobAllow = parseFilePolicy('outside_workspace: warn\nrules:\n  - pattern: "**"\n    action: allow\n');
   const sshOutside = evaluateFileAccess(bareGlobAllow, '/home/node/.ssh/id_rsa', {
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   assert.equal(sshOutside.action, 'deny');
   assert.equal(sshOutside.rule, '~/.ssh/**');
   assert.equal(
-    evaluateFileAccess(bareGlobAllow, '/tmp/other.txt', { workspaceRoot: '/workspace', homeDir: '/home/node' }).action,
+    evaluateFileAccess(bareGlobAllow, '/tmp/other.txt', { workspaceRoot: '/workspace', homeDir: '/home/node', virtualRoots: SANDBOX_VIRTUAL_ROOTS }).action,
     'warn',
   );
 });
@@ -658,6 +666,7 @@ test('wrapped shell and inline script commands catch cat and eval file accesses'
     filePolicy,
     command: 'python3 -c \'os.system("cat ~/.ssh/id_rsa")\'',
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   assert.equal(pyViolations.length, 1);
@@ -668,6 +677,7 @@ test('wrapped shell and inline script commands catch cat and eval file accesses'
     filePolicy,
     command: 'eval "cat .env"',
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   assert.equal(evalViolations.length, 1);
@@ -748,6 +758,7 @@ test('attempted permissions and unknown activity intents do not crash trace poli
   // Refused chmod/fchmod/fchmodat facts from worker/sandbox/engine.py carry intent: 'permissions'.
   const permDecision = evaluateFileAccess(writeDenied, 'secrets/key.pem', {
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     operation: 'permissions',
   });
   assert.equal(permDecision.action, 'deny');
@@ -759,8 +770,8 @@ test('attempted permissions and unknown activity intents do not crash trace poli
     ],
     filePolicy: writeDenied,
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
-    virtualRoots: ['/'],
   });
   assert.equal(permViolations.length, 1);
   assert.equal(permViolations[0].action, 'deny');
@@ -775,8 +786,8 @@ test('attempted permissions and unknown activity intents do not crash trace poli
     ],
     filePolicy: allDenied,
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
-    virtualRoots: ['/'],
   });
   assert.deepEqual(
     fallbackViolations.map((v) => [v.canonical_path, v.action, v.operation]),
@@ -813,6 +824,7 @@ test('attempted permissions and unknown activity intents do not crash trace poli
     includeHistory: true,
     filePolicy: allDenied,
     workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
     homeDir: '/home/node',
   });
   const violations = trace.callVerifications[0].file_violations;
