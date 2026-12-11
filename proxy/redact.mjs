@@ -87,8 +87,11 @@ export const DEFAULT_RULES = [
 // Scanned linearly around assignment operators (`:`, `=`, `:=`, `=>`) rather
 // than via an unanchored backtracking regex so huge alphanumeric/base64 runs
 // and repeated `secret_` identifiers stay strictly O(N).
-const SINGLE_SECRET_END = /(?:api|access|secret|private|auth)key$|clientsecret$|secret$|token$|passwd$|password$|pwd$|credentials?$/i;
-const COMPOUND_KEY_PREFIX = /(?:api|access|secret|private|auth)$/i;
+const SINGLE_SECRET_END = /(?:api|access|secret|private|auth)key$|clientsecret$|secret$|token$|passwd$|password$|passphrase$|pwd$|credentials?$/i;
+const COMPOUND_KEY_PREFIX = /(?:api|access|secret|private|auth|encryption|signing|master|hmac|jwt)$/i;
+// `SMTP_PASS`, `DB_PW`: short password names, only as the name's last segment,
+// so `BYPASS`, `PASS_RATE` and `pass_through` stay ordinary settings.
+const LAST_SEGMENT_SECRET = /^(?:pass|pw)$/i;
 
 const isAlnum = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 const isSep = (c) => c === 95 || c === 46 || c === 45; // _ . -
@@ -118,6 +121,7 @@ function secretPrefixStart(text, identEnd, floor) {
     }
   }
   const tailStart = segs[segs.length - 1][0];
+  if (LAST_SEGMENT_SECRET.test(text.slice(segs[0][0], segs[0][1]))) return tailStart;
   let midMatchStart = -1;
   for (let i = segs.length - 1; i >= 0; i -= 1) {
     const [s, e] = segs[i];
@@ -197,7 +201,7 @@ function redactAssignments(text, bump) {
     }
 
     const value = text.slice(valStart, valEnd);
-    const passwordish = /pass|pwd/i.test(text.slice(prefixStart, identEnd));
+    const passwordish = /pass|pwd|(?:^|[_.-])pw$/i.test(text.slice(prefixStart, identEnd));
     const secret = passwordish
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
       : looksLikeSecretValue(value);
@@ -332,7 +336,9 @@ const FLAG_SECRETS = [
   // docker & friends: `-p` is a password only for `login`.
   { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah)$/, needs: /^login$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
-  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|sshpass)$/, glued: true },
+  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
+  // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
+  { flag: '-p', programs: /^sshpass$/ },
   { flag: '-P', programs: /^sqlcmd$/ },
   { flag: '-a', programs: /^redis-cli$/ },
   { flag: '--pass', programs: /^redis-cli$/ },
@@ -425,7 +431,7 @@ function redactFlagSecrets(text, bump) {
       let valueStart = i + rule.flag.length;
       if (text.charAt(valueStart) === '=') valueStart += 1;
       const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart)) && !CODE_QUOTE(text.charCodeAt(valueStart));
-      // mysql and sshpass take the password glued; the spaced form is a port.
+      // mysql takes the password glued; the spaced form is a port.
       if (rule.glued && !glued) continue;
       if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
       if (valueStart >= n) continue;
