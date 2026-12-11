@@ -22,6 +22,13 @@ test('deadline formatting names the date and time left', () => {
   assert.match(text, /hours left/);
   assert.match(formatCreditDeadline(new Date(Date.now() - 1000).toISOString()), /expired/);
   assert.equal(formatCreditDeadline(null), '');
+  // sub-hour: rounds to 0 hours but must say "less than 1 hour", not "1 hour"
+  const subHour = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+  assert.match(formatCreditDeadline(subHour), /less than 1 hour/);
+  assert.doesNotMatch(formatCreditDeadline(subHour), /about 1 hour/);
+  // exactly 1 hour
+  const oneHour = new Date(Date.now() + 3_600_000).toISOString();
+  assert.match(formatCreditDeadline(oneHour), /about 1 hour/);
 });
 
 test('not signed in: redeem refuses before any API call is made', async () => {

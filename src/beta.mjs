@@ -30,7 +30,8 @@ export function formatCreditDeadline(iso, now = Date.now()) {
   const ms = when.getTime() - now;
   if (ms <= 0) return `${label} (expired)`;
   const hours = Math.round(ms / 3_600_000);
-  return `${label} (about ${hours <= 1 ? '1 hour' : `${hours} hours`} left)`;
+  const timeLeft = hours === 0 ? 'less than 1 hour' : hours === 1 ? '1 hour' : `${hours} hours`;
+  return `${label} (about ${timeLeft} left)`;
 }
 
 /** Signed-in check that never starts a login flow and never touches a code. */
