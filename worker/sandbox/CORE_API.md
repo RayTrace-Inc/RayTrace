@@ -122,6 +122,15 @@ Unless noted, a function raises `ValueError` on bad input and
 - `guardrails(sid, state, restricted=None, watched=None, blocked=None)` and
   `set_guardrails(sid, state, request)`: restricted, watched and blocked lists.
   Returns `{hook, read_only, restricted, watched, missing}`.
+- `set_egress(sid, policy)`: the sandbox's egress policy as the CLI parsed it
+  (`{mode, default, rules: [{action, cidr, ports, domain, label}]}`, or `None`
+  to remove it), checked by `egress.validate` and kept in
+  `/var/lib/raytace/egress/<sid>.json`. An `enforce` policy becomes the
+  sandbox's own `RT-EGRESS-*` chain, jumped to from `DOCKER-USER` for its
+  address; `start`, `stop` and `delete` reconcile the chains (`apply_egress()`),
+  and `start` stops a sandbox whose enforced policy could not be installed.
+  An `enforce` policy with a domain rule is refused (`ValueError`).
+  Returns `{mode, rules, enforced}`.
 - `snapshot_read(project)` and `read_snapshot(project, running)`.
 - `evidence(container, forget=False)` and
   `activity(container, since_ms=0, until_ms=0)`.
@@ -139,6 +148,8 @@ Unless noted, a function raises `ValueError` on bad input and
   `exec`, `collect-snapshots`, `stop`, and `delete`.
 - `version` prints `{core, core_api, evidence_schema, release, image}`, read from
   what is installed.
+- `set-egress <id>` reads the policy JSON (or `null`) on stdin and prints
+  `set_egress`'s result.
 
 ## `core.release` (`CORE_API` 1)
 
@@ -178,6 +189,7 @@ It then checks:
   - `/etc/raytace/gvisor.json`, `resolv.conf`, `upstream-dns`, `bridge`,
     `bridge-upstream`, `image` and `viewer-token`;
   - the `raytace-collector`, `raytace-viewer` and `raytace-dns` units;
+  - the `RT-EGRESS-*` iptables chains and their `DOCKER-USER` jumps;
   - `/var/lib/raytace/*`;
   - `--root`.
 - **The core only reads** `/etc/raytace/bridge-front`. It holds the port of a

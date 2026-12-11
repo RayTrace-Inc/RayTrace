@@ -1402,6 +1402,19 @@ def start(sid):
     if restricts:
         guardrails(sid, inspect(sid))
     remember(sid)
+    # Its address can be new: its egress policy's firewall rules follow it.
+    # An enforced policy that cannot be installed stops it rather than run it unenforced.
+    import egress
+    if egress.POLICIES.is_dir():
+        policy = egress.load(sid)
+        try:
+            enforced = sid in apply_egress()
+        except (OSError, subprocess.CalledProcessError):
+            enforced = False
+        if policy and policy.get('mode') == 'enforce' and not enforced:
+            run('docker', 'stop', '-t', '10', sid, stdout=subprocess.DEVNULL)
+            raise RuntimeError('The sandbox has an egress policy in enforce mode that could not be installed '
+                               'in the firewall, so it was stopped rather than run without it.')
 
 def shell(sid, agent=None, env_file=None):
     """An interactive shell in a started sandbox (start() first); with `agent`,
@@ -1438,6 +1451,39 @@ def shell(sid, agent=None, env_file=None):
 def stop(sid):
     inspect(sid)
     run('docker', 'stop', '-t', '10', sid)
+    import egress
+    if egress.POLICIES.is_dir():
+        apply_egress()   # its address may go to another sandbox: its rules go now
+
+def egress_addresses():
+    """The address of each running sandbox that has an egress policy, by id."""
+    import egress
+    found = {}
+    for path in sorted(egress.POLICIES.glob('*.json')) if egress.POLICIES.is_dir() else []:
+        try:
+            state = inspect(path.stem)
+        except (ValueError, subprocess.CalledProcessError):
+            continue
+        joined = (state.get('NetworkSettings', {}).get('Networks') or {}).get('raytace-egress') or {}
+        if state['State']['Running'] and joined.get('IPAddress'):
+            found[path.stem] = joined['IPAddress']
+    return found
+
+def apply_egress():
+    """Puts every kept egress policy in the firewall (egress.reconcile); returns
+    the ids whose policy is enforced now."""
+    import egress
+    return egress.reconcile(egress_addresses())
+
+def set_egress(sid, sent):
+    """set-egress: the sandbox's egress policy as the CLI parsed it (null: none).
+    Kept, and an enforced one installed now if the sandbox runs, else at start.
+    Returns {mode, rules, enforced}."""
+    import egress
+    policy = None if sent is None else egress.validate(sent)
+    egress.save(sid, policy)
+    enforced = sid in apply_egress() if egress.POLICIES.is_dir() else False
+    return {'mode': policy and policy['mode'], 'rules': len(policy['rules']) if policy else 0, 'enforced': enforced}
 
 # Called with the sandbox id by delete(), after its container is gone: a host
 # layer adds its own per-sandbox state here (register_delete_cleanup).
@@ -1465,6 +1511,10 @@ def delete(sid, forget_evidence=False):
         if root.returncode == 0:
             subprocess.run(['chattr', '-R', '-f', '-i', root.stdout.strip()], stderr=subprocess.DEVNULL)
         (GUARDRAILS / (sid+'.json')).unlink(missing_ok=True)
+    import egress
+    if egress.POLICIES.is_dir():
+        egress.save(sid, None)
+        apply_egress()
     for cleanup in DELETE_CLEANUP:
         cleanup(sid)
     for suffix in ('workspace', 'home', 'env'):
@@ -1566,7 +1616,7 @@ def set_guardrails(sid, state, sent):
 
 ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
            'set-token', 'enable-claude', 'evidence', 'activity', 'snapshot',
-           'set-guardrails', 'guardrails', 'version']
+           'set-guardrails', 'guardrails', 'set-egress', 'version']
 
 def version_payload():
     """What this host actually runs: the core, and the active release when there is one."""
@@ -1661,6 +1711,11 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
         return print(json.dumps(set_guardrails(opts.id, state, json.loads(sys.stdin.buffer.read(4 * 1024 * 1024)))))
     if opts.action == 'guardrails':
         return print(json.dumps(guardrails(opts.id, state)))
+    if opts.action == 'set-egress':
+        try:
+            return print(json.dumps(set_egress(opts.id, json.loads(sys.stdin.buffer.read(1024 * 1024)))))
+        except ValueError as error:
+            parser.error(str(error))
     if opts.action == 'set-token':
         set_token(opts.id, sys.stdin.buffer.read(201).decode().strip())
         print('Sandbox token set')

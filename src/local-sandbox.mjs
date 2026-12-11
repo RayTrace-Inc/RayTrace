@@ -24,6 +24,7 @@ import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
+import { egressForSandbox, loadEgressPolicy } from './egress-policy.mjs';
 import { connectScript, localRepo } from './github.mjs';
 
 const say = (line = '') => console.log(line);
@@ -378,6 +379,27 @@ async function applyFilePolicy(id, root, files) {
   return prepared;
 }
 
+/**
+ * The project's egress policy (.raytrace/egress.yaml) handed to the VM, which
+ * keeps it and, in enforce mode, installs it in its firewall from the next
+ * start (worker/sandbox/egress.py). No file: the sandbox's policy is removed.
+ * Before the sandbox starts, so it never runs without the policy it was given.
+ */
+export function applyEgressPolicy(id, root, { run = projects } = {}) {
+  const policy = root ? loadEgressPolicy({ projectRoot: root }) : null;
+  const named = policy?.mode === 'enforce' ? policy.rules.find((rule) => rule.domain) : null;
+  if (named) {
+    throw new Error(`Egress policy ${policy.sourcePath}: "${named.label}" names a domain, and a sandbox's firewall can enforce `
+      + 'IP/CIDR rules only so far. Use IP/CIDR rules, or mode: audit to record what would be blocked without blocking it.');
+  }
+  run(['set-egress', id], { input: JSON.stringify(egressForSandbox(policy)) });
+  if (policy) {
+    say(`Egress policy (${policy.mode}): ${policy.rules.length} rule(s), default ${policy.default}`
+      + (policy.mode === 'enforce' ? '; enforced in the sandbox firewall.' : '; recorded, not blocked.'));
+  }
+  return policy;
+}
+
 /** A local sandbox's id, from its id or name; with neither, the only one there is. */
 function pickId(ref) {
   const boxes = registry();
@@ -432,6 +454,7 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
     // files immutable. `allFiles` includes files the pack left out, so a
     // glob-denied file still reaches the hook and the lock.
     await applyFilePolicy(id, root, allFiles);
+    applyEgressPolicy(id, root);
     projects(['start', id]);
     projects(['enable-claude', id], { input: readFileSync(HOOK) });
     projects(['set-token', id], { input: token });
@@ -588,6 +611,7 @@ export async function start(id) {
   // While it is still stopped: this is when a denied project file can be
   // made immutable. The core also applies the stored locks before it starts.
   await applyFilePolicy(id, box.root, projectFileList(box.root));
+  applyEgressPolicy(id, box.root);
   startWithHook(id);
   await ensureBridge();
   say(`${box.name} running`);
