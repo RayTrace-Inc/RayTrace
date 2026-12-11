@@ -1,6 +1,6 @@
 # RayTrace Sandbox Adapters (Python)
 
-Provider-agnostic **L2 Guest-Kernel** evidence capture for third-party Linux microVM sandboxes (**E2B** and **Modal `runtime="vm"`**).
+Provider-agnostic **L2 Guest-Kernel** evidence capture for third-party Linux microVM sandboxes (**E2B**, **Floo**, and **Modal `runtime="vm"`**).
 
 Each adapter runs RayTrace's existing gVisor `runsc` + `collector.py` + `engine.py` recorder inside the microVM outside the agent's container boundary, without requiring `systemd` or Docker.
 
@@ -9,6 +9,7 @@ Each adapter runs RayTrace's existing gVisor `runsc` + `collector.py` + `engine.
 | Provider | Helper | Requirement | Assurance Level |
 |---|---|---|---|
 | **E2B** | `wrap_e2b(sandbox, ...)` | Standard E2B Firecracker microVM | **L2 (Guest-Kernel)** |
+| **Floo** | `wrap_floo(sandbox, ...)` | Floo micro-VM sandbox via the `floo-sandbox` SDK (`FLOO_API_KEY`) | **L2 (Guest-Kernel)** |
 | **Modal** | `wrap_modal(sandbox, ...)` | `modal.Sandbox.create(..., runtime="vm")` *(default `runtime="gvisor"` raises `UnsupportedModalRuntimeError`)* | **L2 (Guest-Kernel)** |
 
 ## Install
@@ -16,6 +17,9 @@ Each adapter runs RayTrace's existing gVisor `runsc` + `collector.py` + `engine.
 ```bash
 # Install with E2B support
 pip install -e "./adapters/python[e2b]"
+
+# Install with Floo support
+pip install -e "./adapters/python[floo]"
 
 # Install with Modal support
 pip install -e "./adapters/python[modal]"
@@ -37,6 +41,24 @@ try:
     print(bundle.verify_integrity(), bundle.verify_claim("run_tests", claimed_exit_code=0))
 finally:
     sbx.kill()
+```
+
+### Floo
+
+```python
+import floo_sandbox as floo
+from raytrace_adapters import wrap_floo
+
+app = floo.App.lookup("raytrace-demo", create_if_missing=True)
+img = floo.Image.debian_slim().apt_install("curl", "git", "ca-certificates")
+sbx = floo.Sandbox.create(app=app, image=img, timeout=600)
+try:
+    rt = wrap_floo(sbx, watched_paths=["calc.py"])
+    rt.exec("python3 -m unittest discover -v", call_id="run_tests")
+    bundle = rt.collect_evidence()
+    print(bundle.verify_integrity(), bundle.verify_claim("run_tests", claimed_exit_code=0))
+finally:
+    sbx.terminate()
 ```
 
 ### Modal (`runtime="vm"`)
