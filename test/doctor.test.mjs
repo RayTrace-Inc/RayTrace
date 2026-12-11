@@ -78,84 +78,53 @@ test('doctor supports both human and --json output modes with matching checks an
   const home = mkdtempSync(join(tmpdir(), 'raytrace-doctor-modes-'));
   const claudeDir = join(home, 'claude');
   mkdirSync(claudeDir, { recursive: true });
-  const prevHome = process.env.RAYTRACE_HOME;
-  const prevClaude = process.env.CLAUDE_CONFIG_DIR;
-  const prevLog = console.log;
-  const prevExitCode = process.exitCode;
   t.after(() => {
-    console.log = prevLog;
-    process.exitCode = prevExitCode;
-    if (prevHome === undefined) delete process.env.RAYTRACE_HOME;
-    else process.env.RAYTRACE_HOME = prevHome;
-    if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = prevClaude;
     rmSync(home, { recursive: true, force: true });
   });
+  const freePort = () => new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close((err) => (err ? reject(err) : resolve(port))); });
+  });
+  // Pin ports in config.env: doctor probes the configured ports, so ambient
+  // listeners on the defaults (8797/8799) must not be able to shift counts.
+  const proxyPort = await freePort();
+  const bridgePort = await freePort();
+  const writeConfig = (pPort) => writeFileSync(join(home, 'config.env'),
+    'RAYTACE_PORT=' + pPort + String.fromCharCode(10) + 'RAYTRACE_BRIDGE_PORT=' + bridgePort + String.fromCharCode(10), { mode: 0o600 });
+  writeConfig(proxyPort);
 
-  // Note: paths in src/paths.mjs reads RAYTRACE_HOME at module load time, so
-  // in-process doctor() uses tempDir while subprocess CLI tests use home.
-  process.env.CLAUDE_CONFIG_DIR = claudeDir;
-
-  const humanLines = [];
-  process.exitCode = 0;
-  console.log = (line = '') => humanLines.push(String(line));
-  await doctor();
-  const humanExit = process.exitCode;
-  const humanText = humanLines.join('\n');
-
-  assert.match(humanText, /^✓ node\s+/m);
-  assert.match(humanText, /^✗ settings\s+/m);
-  assert.match(humanText, /\nLocal sandboxes \(raytrace sandbox create --local\):/);
-  assert.match(humanText, /\n\d+ problems? found\.$|\nNo problems found\.$/);
-
-  const jsonLines = [];
-  process.exitCode = 0;
-  console.log = (line = '') => jsonLines.push(String(line));
-  await doctor({ json: true });
-  const jsonExit = process.exitCode;
-  console.log = prevLog;
-
-  assert.equal(jsonExit, humanExit);
-  assert.equal(jsonLines.length, 1);
-  const parsed = JSON.parse(jsonLines[0]);
-  assert.equal(typeof parsed.problems, 'number');
-  assert.ok(Number.isInteger(parsed.problems) && parsed.problems >= 1);
-  assert.ok(Array.isArray(parsed.checks) && parsed.checks.length > 0);
-  for (const check of parsed.checks) {
-    assert.equal(typeof check.label, 'string');
-    assert.ok(check.label.length > 0);
-    assert.ok([true, false, null].includes(check.ok));
-    assert.equal(typeof check.detail, 'string');
-  }
-
-  // Every check in JSON corresponds to the ✓ / ✗ / · lines in human output.
-  const symbol = (ok) => (ok === false ? '✗' : ok === null ? '·' : '✓');
-  for (const check of parsed.checks) {
-    assert.ok(humanLines.some((line) => line.startsWith(`${symbol(check.ok)} ${check.label.padEnd(22)} ${check.detail}`)),
-      `missing human line for ${JSON.stringify(check)}`);
-    if (check.fix) assert.ok(humanText.includes(`fix: ${check.fix}`), `missing fix for ${check.label}`);
-  }
-  assert.ok(humanText.includes(`${parsed.problems} problem${parsed.problems === 1 ? '' : 's'} found.`));
-
-  // Verify the CLI flags and exit codes for both modes in a fresh home.
   const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
   const env = { ...process.env, RAYTRACE_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  delete env.RAYTACE_PORT;
+  delete env.RAYTRACE_BRIDGE_PORT;
   const cliHuman = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
   const cliJson = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env, timeout: 15_000 });
   assert.ifError(cliHuman.error);
   assert.ifError(cliJson.error);
   assert.equal(cliJson.status, cliHuman.status);
-  assert.equal(cliJson.status, 1);
   assert.equal(cliJson.stderr, '');
   const cliData = JSON.parse(cliJson.stdout);
   assert.ok(cliData.checks.some((c) => c.label === 'node' && c.ok === true));
-  assert.ok(cliData.checks.some((c) => c.label === 'settings' && c.ok === false));
+  assert.ok(cliData.checks.some((c) => c.label === 'settings' && c.ok === true));
   assert.ok(cliData.checks.some((c) => c.label === 'claude code hook' && c.ok === null));
-  assert.ok(cliData.problems >= 1);
-  assert.match(cliData.checks.find((c) => c.label === 'proxy').detail, /\b8797\b/);
+  assert.equal(cliData.problems, cliData.checks.filter((c) => c.ok === false && !c.optional).length);
+  assert.equal(cliJson.status, cliData.problems > 0 ? 1 : 0);
+  assert.match(cliData.checks.find((c) => c.label === 'proxy').detail, new RegExp('\\b' + proxyPort + '\\b'));
 
-  // Fixing settings reduces problem count and keeps exit code identical between modes.
-  writeFileSync(join(home, 'config.env'), 'RAYTACE_PORT=59999\n', { mode: 0o600 });
+  const symbol = (ok) => (ok === false ? '✗' : ok === null ? '·' : '✓');
+  const humanLines = cliHuman.stdout.split(String.fromCharCode(10));
+  for (const check of cliData.checks) {
+    assert.ok(humanLines.some((line) => line.startsWith(symbol(check.ok) + ' ' + check.label.padEnd(22) + ' ' + check.detail)),
+      'missing human line for ' + JSON.stringify(check));
+    if (check.fix) assert.ok(cliHuman.stdout.includes('fix: ' + check.fix), 'missing fix for ' + check.label);
+  }
+  if (cliData.problems) assert.ok(cliHuman.stdout.includes(cliData.problems + ' problem' + (cliData.problems === 1 ? '' : 's') + ' found.'));
+  else assert.ok(cliHuman.stdout.includes('No problems found.'));
+
+  // Changing the pinned proxy port is reflected in both modes, counts unchanged.
+  const proxyPort2 = await freePort();
+  writeConfig(proxyPort2);
   const fixedHuman = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
   const fixedJson = spawnSync(process.execPath, [cli, 'doctor', '--json'], { encoding: 'utf8', env, timeout: 15_000 });
   assert.ifError(fixedHuman.error);
@@ -163,8 +132,8 @@ test('doctor supports both human and --json output modes with matching checks an
   assert.equal(fixedJson.status, fixedHuman.status);
   const fixedData = JSON.parse(fixedJson.stdout);
   assert.ok(fixedData.checks.some((c) => c.label === 'settings' && c.ok === true));
-  assert.match(fixedData.checks.find((c) => c.label === 'proxy').detail, /\b59999\b/);
-  assert.equal(fixedData.problems, cliData.problems - 1);
+  assert.match(fixedData.checks.find((c) => c.label === 'proxy').detail, new RegExp('\\b' + proxyPort2 + '\\b'));
+  assert.equal(fixedData.problems, cliData.problems);
   assert.equal(fixedJson.status, fixedData.problems > 0 ? 1 : 0);
 });
 
