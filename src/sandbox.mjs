@@ -671,6 +671,11 @@ export async function list(flags = {}) {
   }
 }
 
+export function storage(flags = {}) {
+  if (!flags.local) throw new Error('Storage diagnostics are available for local sandboxes only; pass --local.');
+  return local.storage(flags);
+}
+
 async function waitForRestore(sandboxId) {
   const pollMs = Math.max(10, Number(process.env.RAYTRACE_RESTORE_POLL_MS) || 2000);
   const deadline = Date.now() + 10 * 60_000;

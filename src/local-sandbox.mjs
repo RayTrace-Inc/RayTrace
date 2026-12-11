@@ -566,6 +566,57 @@ export async function list() {
   if (!running) say(`\nThe RayTrace VM is stopped; \`raytrace sandbox start <name>\` starts it.`);
 }
 
+/** Measure the filesystem that contains Docker's storage root in the shared
+ * local VM. This reports VM capacity; it cannot attribute blocks to a sandbox. */
+const STORAGE_QUERY = `import json, os, subprocess
+root = subprocess.check_output(['docker', 'info', '--format', '{{.DockerRootDir}}'], text=True).strip()
+if not root or not os.path.isabs(root):
+    raise ValueError('Docker returned no absolute storage root')
+stats = os.statvfs(root)
+total = stats.f_blocks * stats.f_frsize
+used = total - stats.f_bfree * stats.f_frsize
+available = stats.f_bavail * stats.f_frsize
+print(json.dumps({'path': root, 'total_bytes': total, 'used_bytes': used, 'available_bytes': available}))`;
+
+export function readLocalStorage({ status = vmStatus, run = inVm } = {}) {
+  if (status() !== 'Running') {
+    throw new Error('The local RayTrace VM is not running. Start it before checking shared storage.');
+  }
+  let result;
+  try {
+    result = run(['python3', '-c', STORAGE_QUERY]);
+  } catch (error) {
+    throw new Error('Cannot read Docker storage in the local VM. Check that Docker is running and try again.', { cause: error });
+  }
+  let data;
+  try { data = JSON.parse(result.stdout); }
+  catch (error) { throw new Error('The local VM returned invalid filesystem storage data.', { cause: error }); }
+  const { path, total_bytes: total, used_bytes: used, available_bytes: available } = data ?? {};
+  if (typeof path !== 'string' || !path.startsWith('/') ||
+      ![total, used, available].every(Number.isSafeInteger) ||
+      total <= 0 || used < 0 || available < 0 || used + available > total) {
+    throw new Error('The local VM returned invalid filesystem storage data.');
+  }
+  return { path, total_bytes: total, used_bytes: used, available_bytes: available,
+    usage_percent: used + available === 0 ? null : Math.ceil(100 * used / (used + available)) };
+}
+
+export function formatStorageBytes(bytes) {
+  return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+}
+
+export function storage({ json = false, status = vmStatus, run = inVm, write = say } = {}) {
+  const data = readLocalStorage({ status, run });
+  if (json) {
+    write(JSON.stringify(data));
+    return data;
+  }
+  write(`Shared local VM filesystem for Docker (${data.path}):`);
+  write(`Total: ${formatStorageBytes(data.total_bytes)}  Used: ${formatStorageBytes(data.used_bytes)}  Available: ${formatStorageBytes(data.available_bytes)}`);
+  write(`Usage: ${data.usage_percent === null ? 'unavailable' : `${data.usage_percent}%`} (shared, not per-sandbox)`);
+  return data;
+}
+
 /** Starts a sandbox and gives it this version's hook: the VM keeps the copy
  * the sandbox was created with, which a newer RayTrace has since changed. */
 function startWithHook(id) {

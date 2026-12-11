@@ -122,6 +122,7 @@ For local creation from a project, `--agent <name>` selects an agent. Run `raytr
 |---|---|
 | `raytrace connect [id] [--local] [--claude \| --codex \| --gemini \| --opencode \| --hermes]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, `--gemini`, `--opencode`, or `--hermes` launches that agent directly. |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
+| `raytrace sandbox storage --local [--json]` | Show total, used, and available capacity on the filesystem containing Docker's storage root in the local VM. This is shared VM capacity, not per-sandbox usage. It reads the running VM and Docker; it never starts the VM or contacts a cloud service. |
 | `raytrace sandbox start [id] [--local] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id] [--local]` | Stop a running sandbox while keeping its files. |
 | `raytrace sandbox keep-alive [id]` | Pause cloud idle auto-stop for 60 minutes. |
@@ -129,6 +130,8 @@ For local creation from a project, `--agent <name>` selects an agent. Run `raytr
 | `raytrace sandbox repos [id] [--add owner/name[:read\|write] ...] [--remove owner/name ...] [--connect]` | View or update attached GitHub repositories on a cloud sandbox. `--connect` with one `--add` clones it into `/workspace`. |
 | `raytrace sandbox env-profile [id] [<profile> \| --detach]` | View, attach, or detach an Env Profile on a live cloud sandbox. |
 | `raytrace sandbox files <name> [--restrict <path>] [--report <path>] [--clear <path>]` | View or update file guardrails on a local sandbox (cloud guardrails are configured in the dashboard's **Initial scan**). |
+
+The storage command's JSON output contains `path`, `total_bytes`, `used_bytes`, `available_bytes`, and `usage_percent`. Byte fields are exact integers. The percentage is `used / (used + available)`, rounded up; available space excludes filesystem-reserved blocks. Each invocation reads the current filesystem statistics. A stopped VM, unavailable Docker daemon, or invalid response produces an error instead of stale capacity.
 
 ---
 

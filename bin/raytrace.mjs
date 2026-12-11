@@ -59,6 +59,7 @@ Sandboxes (cloud or --local):
                                             open a shell (alias: raytrace sandbox shell [id]);
                                             --claude, --codex, --gemini, --opencode, or --hermes launches that agent
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
+  raytrace sandbox storage --local [--json] show shared local VM filesystem capacity
   raytrace sandbox start [id] [--size small|medium|large]
                                             start a stopped or archived sandbox (optionally resize)
   raytrace sandbox stop [id]                stop a running sandbox while keeping its files
@@ -332,6 +333,7 @@ if (command === 'sandbox') {
   const actions = {
     create: () => sandbox.create(parsed.values),
     list: () => sandbox.list(parsed.values),
+    storage: () => sandbox.storage(parsed.values),
     shell: () => sandbox.shell(id, parsed.values),
     start: () => sandbox.start(id, parsed.values),
     stop: () => sandbox.stop(id, parsed.values),
@@ -352,7 +354,7 @@ if (command === 'sandbox') {
   if (!action) { console.error(unknownCommand(sub, Object.keys(actions), 'sandbox')); process.exit(2); }
   // Each subcommand takes at most this many operands after its name. Without the check,
   // `sandbox destroy a b --yes` destroyed `a` and silently ignored `b`.
-  const maxOperands = { create: 0, list: 0, 'env-profile': 2, model: 2 }[sub] ?? 1;
+  const maxOperands = { create: 0, list: 0, storage: 0, 'env-profile': 2, model: 2 }[sub] ?? 1;
   rejectExtraOperands('sandbox', sub, parsed.positionals, maxOperands, SANDBOX_HELP);
   // On win32, drain instead of process.exit (see guard below); elsewhere
   // keep the explicit exit every other branch in this file uses.
