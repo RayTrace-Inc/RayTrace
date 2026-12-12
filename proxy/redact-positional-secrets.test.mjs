@@ -27,6 +27,22 @@ const LEAKS = [
   ['htpasswd -nb', `htpasswd -nb admin ${PW}`, PW],
   ['after another command', `cd app && npm config set //npm.corp.example/:_authToken ${PW}`, PW],
   ['JSON-wrapped', JSON.stringify({ cmd: `aws configure set aws_secret_access_key ${AWS}` }), AWS],
+  // A global option with a value before the subcommand (review on #594).
+  ['git -C before config', `git -C /repo config github.token ${PW}`, PW],
+  ['git -c before config', `git -c core.pager=cat config --global github.token ${PW}`, PW],
+  ['git --git-dir before config', `git --git-dir /repo/.git config hub.oauthtoken ${PW}`, PW],
+  ['aws --profile before configure', `aws --profile prod configure set aws_secret_access_key ${AWS}`, AWS],
+  ['aws --region and --output before configure', `aws --region eu-west-1 --output json configure set aws_session_token ${PW}`, PW],
+  ['npm --userconfig before config', `npm --userconfig /tmp/.npmrc config set //reg.example/:_authToken ${PW}`, PW],
+  ['pnpm -C / --dir before config', `pnpm -C packages/app --dir . config set //reg.example/:_authToken ${PW}`, PW],
+  ['npm --registry before set', `npm --registry https://reg.example/ set //reg.example/:_auth ${PW}`, PW],
+  ['rclone --config before config', `rclone --config /etc/rclone.conf config update nas pass ${PW}`, PW],
+  // A quoted value holding a command separator is still one value.
+  ['htpasswd quoted with ;', `htpasswd -b f admin 'Ab;cdefgh${PW}'`, `cdefgh${PW}`],
+  ['git quoted with &', `git config github.token "tok&${PW}"`, PW],
+  ['aws quoted with |', `aws configure set aws_secret_access_key 'k|${AWS}'`, AWS],
+  ['JSON-wrapped, double-quoted with ;', JSON.stringify({ cmd: `git config github.token "x;${PW}"` }), PW],
+  ['pretty JSON wrapper', `{ "cmd": "npm config set //reg.example/:_authToken ${PW}" }`, PW],
 ];
 
 for (const [name, input, secret] of LEAKS) {
@@ -71,6 +87,11 @@ const READABLE = [
   'htpasswd -v /etc/nginx/.htpasswd admin',
   'htpasswd -b /etc/nginx/.htpasswd admin $ADMIN_PASSWORD',
   'echo npm is fine; git config core.editor vim',
+  'git -C /repo config user.email ada@example.com',
+  'aws --profile prod configure set region eu-west-1',
+  'npm --userconfig /tmp/.npmrc config set registry https://reg.example/',
+  "git commit -m 'set github.token; see docs' && git push",
+  "htpasswd -b f admin 'it''s'",
 ];
 
 for (const input of READABLE) {
@@ -89,6 +110,20 @@ test('masking is idempotent and counted once', () => {
 
 test('a long line without separators stays fast', () => {
   const line = 'git config ' + 'a.b '.repeat(60000);
+  const started = process.hrtime.bigint();
+  assert.equal(redact(line).text, line);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);
+});
+
+test('a quoted password keeps its quotes and the commands around it', () => {
+  assert.equal(redact(`htpasswd -b f admin 'Ab;cdefgh${PW}' && nginx -s reload`).text,
+    "htpasswd -b f admin '[REDACTED:secret]' && nginx -s reload");
+  assert.equal(redact(`git -C /repo config github.token ${PW}; git -C /repo status`).text,
+    'git -C /repo config github.token [REDACTED:secret]; git -C /repo status');
+});
+
+test('a line full of unmatched quotes stays fast', () => {
+  const line = "git config a.b " + "x 'y ".repeat(30000);
   const started = process.hrtime.bigint();
   assert.equal(redact(line).text, line);
   assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);

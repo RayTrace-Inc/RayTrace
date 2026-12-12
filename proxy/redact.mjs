@@ -675,20 +675,21 @@ const POSITIONAL_SECRETS = [
   // `npm config set //registry.npmjs.org/:_authToken VALUE`, `npm set …`,
   // `yarn config set npmAuthToken VALUE`. Legacy npm tokens are UUIDs, so the
   // key, not the value's shape, decides.
-  { programs: /^(?:npm|pnpm|yarn)$/, find: (w) => {
+  { programs: /^(?:npm|pnpm|yarn)$/, takesValue: /^(?:-C|--prefix|--userconfig|--globalconfig|--registry|--dir|--cwd|--location|--workspace|-w|--filter|--cache)$/, find: (w) => {
     const k = w[0] === 'config' && w[1] === 'set' ? 2 : w[0] === 'set' ? 1 : -1;
     return k > 0 && NPM_SECRET_KEY.test(w[k] ?? '') ? [k + 1] : [];
   } },
   // `aws configure set aws_secret_access_key VALUE` (also `profile.x.aws_…`).
-  { programs: /^aws$/, find: (w) => (w[0] === 'configure' && w[1] === 'set' && AWS_SECRET_KEY.test(w[2] ?? '') ? [3] : []) },
+  { programs: /^aws$/, takesValue: /^(?:--profile|--region|--output|--endpoint-url|--query|--ca-bundle|--color|--cli-read-timeout|--cli-connect-timeout|--cli-binary-format)$/, find: (w) => (w[0] === 'configure' && w[1] === 'set' && AWS_SECRET_KEY.test(w[2] ?? '') ? [3] : []) },
   // `git config [--global] github.token VALUE`, and git 2.46's `git config set`.
-  { programs: /^git$/, takesValue: /^(?:-f|--file|--blob|--type|--default|--comment|--value)$/, find: (w) => {
+  // Global options before the subcommand take a value too: `git -C /repo`, `-c k=v`.
+  { programs: /^git$/, takesValue: /^(?:-C|-c|--git-dir|--work-tree|--namespace|--config-env|-f|--file|--blob|--type|--default|--comment|--value)$/, find: (w) => {
     if (w[0] !== 'config') return [];
     const k = w[1] === 'set' ? 2 : 1;
     return GIT_SECRET_KEY.test(w[k] ?? '') ? [k + 1] : [];
   } },
   // `rclone config create NAME TYPE key value …` / `config update NAME key value …`.
-  { programs: /^rclone$/, find: (w) => {
+  { programs: /^rclone$/, takesValue: /^(?:--config|--log-file|--log-level|--cache-dir)$/, find: (w) => {
     const first = w[0] !== 'config' ? -1 : w[1] === 'create' ? 4 : w[1] === 'update' ? 3 : -1;
     const hits = [];
     if (first > 0) for (let k = first; k + 1 < w.length; k += 2) if (RCLONE_SECRET_KEY.test(w[k])) hits.push(k + 1);
@@ -718,7 +719,43 @@ function redactPositionalSecrets(text, bump) {
   let wordStart = -1;
   const isBoundary = (c, i) => c === 32 || c === 9 || c === 34 || c === 39 || c === 96
     || (c === 92 && (text.charCodeAt(i + 1) === 34 || text.charCodeAt(i + 1) === 39));
+  // Once the command's program is known, a quoted argument (`'a;b'`, `"a|b"`,
+  // or JSON-escaped `\"a&b\"`) is one word, so `;`, `&` or `|` inside a
+  // password does not end the command. Before the program, quotes are only
+  // boundaries: `"cmd": "npm …"` must not become one word. `noClose` remembers
+  // where a quote of each kind was already found unmatched, so a line full of
+  // stray quotes is still read once.
+  let programSeen = false;
+  const noClose = { 34: -1, 39: -1, 92: -1 };
+  const quotedEnd = (i) => {
+    const c = text.charCodeAt(i);
+    const escaped = c === 92;
+    const q = escaped ? text.charCodeAt(i + 1) : c;
+    if (q !== 34 && q !== 39) return null;
+    const prev = i > 0 ? text.charCodeAt(i - 1) : 32;
+    if (!(prev === 32 || prev === 9 || prev === 61)) return null;
+    const kind = escaped ? 92 : q;
+    if (i < noClose[kind]) return null;
+    const open = escaped ? 2 : 1;
+    for (let j = i + open; j < n; j += 1) {
+      const d = text.charCodeAt(j);
+      if (d === 10 || d === 13) { noClose[kind] = j; return null; }
+      if (escaped ? (d === 92 && text.charCodeAt(j + 1) === q) : (d === q && text.charCodeAt(j - 1) !== 92)) {
+        return { start: i + open, end: j, next: j + open };
+      }
+    }
+    noClose[kind] = n;
+    return null;
+  };
+  const pushWord = (start, end) => {
+    words.push([start, end]);
+    if (!programSeen) {
+      const name = programOf(text.slice(start, end));
+      programSeen = POSITIONAL_SECRETS.some((h) => h.programs.test(name));
+    }
+  };
   const endCommand = () => {
+    programSeen = false;
     if (!words.length) return;
     let handler = null;
     let at = 0;
@@ -749,9 +786,17 @@ function redactPositionalSecrets(text, bump) {
   };
   for (let i = 0; i <= n; i += 1) {
     const c = i < n ? text.charCodeAt(i) : 10;
+    if (programSeen && wordStart < 0 && (c === 34 || c === 39 || c === 92)) {
+      const quoted = quotedEnd(i);
+      if (quoted) {
+        pushWord(quoted.start, quoted.end);
+        i = quoted.next - 1;
+        continue;
+      }
+    }
     const separator = c === 59 || c === 124 || c === 38 || c === 10 || c === 13;
     if (separator || isBoundary(c, i)) {
-      if (wordStart >= 0) { words.push([wordStart, i]); wordStart = -1; }
+      if (wordStart >= 0) { pushWord(wordStart, i); wordStart = -1; }
       if (separator) endCommand();
       continue;
     }
