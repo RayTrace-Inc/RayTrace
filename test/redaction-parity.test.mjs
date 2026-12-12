@@ -21,6 +21,9 @@ const TOKENS = [
   ['telegram', '7123456789' + ':A' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ01234567'],
   ['discord webhook', 'https://discord.com/api/' + 'webhooks/123456789012345678/' + 'aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789aBcDeFgHiJkLmNoPqRsTuVwXyZ'],
   ['google oauth', 'ya' + '29.' + 'a0AfB_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789'],
+  ['AWS ABIA access key', 'ABIA' + 'ABCDEFGHIJKLMNOP'],
+  ['AWS ACCA access key', 'ACCA' + 'ABCDEFGHIJKLMNOP'],
+  ['Slack xoxo token', 'xoxo-' + 'aBcDeFgHiJkL'],
 ];
 
 // Secrets the report already hid but stored traces kept as typed. The value
@@ -33,6 +36,17 @@ const IN_CONTEXT = [
   ['a bearer token outside a header', 'TOKEN="Bearer ' + SECRET + '"'],
   ['an Azure account key', 'DefaultEndpointsProtocol=https;AccountKey=' + SECRET.repeat(3).slice(0, 86) + '==;EndpointSuffix=core.windows.net'],
   ['a pre-signed URL signature', 'https://demo.blob.core.windows.net/c/f?sv=2022-11-02&sig=' + SECRET + '%3D'],
+  ['an SMTP password', 'export SMTP_PASS=' + SECRET],
+  ['a signing key', 'export SIGNING_KEY=' + SECRET],
+  ['a passphrase', 'export passphrase=' + SECRET],
+  ['JSON-escaped token', 'cmd {\\"token\\": \\"' + SECRET + '\\"}'],
+  ['an Authorization Basic header', 'curl -H "Authorization: Basic ' + SECRET + '" https://x'],
+  ['a Cookie header', 'curl -H "Cookie: sessionid=' + SECRET + '" https://x'],
+  ['a redis-cli password', 'redis-cli -a ' + SECRET],
+  ['an Azure account-key flag', 'az storage show --account-key ' + SECRET],
+  ['an openssl passphrase', 'openssl enc -pass pass:' + SECRET],
+  ['a token-only URL', 'https://' + SECRET + '@host'],
+  ['an empty-user URL', 'https://:' + SECRET + '@host'],
 ];
 
 for (const [name, text] of IN_CONTEXT) {
@@ -54,3 +68,15 @@ for (const [name, token] of TOKENS) {
     assert.ok(report.count >= 1, 'report counted nothing');
   });
 }
+
+test('report leaves an already-canonical-redacted value alone', () => {
+  for (const text of [
+    'export API_KEY=[REDACTED:secret]',
+    'curl -u deploy:[REDACTED:authorization]',
+    'curl -H "Authorization: Basic [REDACTED:authorization]" https://x',
+  ]) {
+    const report = redactSecrets(text);
+    assert.equal(report.text, text, 'report rewrote a canonical marker');
+    assert.equal(report.count, 0, 'report counted a canonical marker again');
+  }
+});

@@ -135,3 +135,30 @@ test('aws configure set masks a session token as well as a secret access key', (
     assert.equal(redactSecrets(`aws configure set ${setting} ${VALUE}`).text, `aws configure set ${setting} [REDACTED]`);
   }
 });
+
+// #318 required report to keep masking values the canonical redactor considers
+// ordinary. Extending the name list must not remove that strictness.
+test('report keeps strict masking the canonical redactor does not provide', () => {
+  for (const [command, secret] of [
+    ['token=12345678', '12345678'],
+    ['export API_KEY=x7Kq9pZ2', 'x7Kq9pZ2'],
+    ['export AUTH_TOKEN=correcthorsebatterystaple', 'correcthorsebatterystaple'],
+    ['curl --token mysecret123', 'mysecret123'],
+  ]) {
+    assert.ok(!redactSecrets(command).text.includes(secret), command);
+    assert.ok(redactSecrets(command).count >= 1, command);
+  }
+});
+
+test('extended names do not mask ordinary settings or flag names', () => {
+  for (const command of [
+    'export bypass=S3cr3tP4ssw0rd!',
+    'export MY_KEY=S3cr3tP4ssw0rd!',
+    'export PASS_RATE=S3cr3tP4ssw0rd!',
+    'git clone git@github.com:acme/app.git',
+    'https://oauth2@host',
+  ]) {
+    assert.equal(redactSecrets(command).text, command, command);
+    assert.equal(redactSecrets(command).count, 0, command);
+  }
+});

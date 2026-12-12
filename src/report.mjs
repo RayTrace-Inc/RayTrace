@@ -33,8 +33,8 @@ const SECRETS = [
   /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
   /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
   /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe secret and restricted keys
   /\bwhsec_[A-Za-z0-9]{16,}/g, // Stripe webhook signing secret
@@ -55,30 +55,45 @@ const SECRETS = [
   /(?<=\bAccountKey=)[A-Za-z0-9+/]{86}==/g, // Azure storage account key; the name stays
   /(?<=[?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/_-]{20,}={0,2}/gi, // pre-signed URL signature
 ];
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED\])[^\s"'&]{8,}/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED)[^\s"'&]{8,}/gi;
+// Report keeps its own strict 8+ character name=value masking for public PR
+// comments (see #318). These extend that list; they never replace it. Boundaries
+// keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
+// long command text cannot trigger backtracking.
+const EXTENDED_NAMED_SECRET = /((?<![A-Za-z0-9])(?:pass(?:phrase)?|pw|credentials?|(?:private|encryption|signing|master|hmac|jwt|secret)[_-]?key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
+const JSON_NAMED_SECRET = /((?:\\*")(?:(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|password|passwd|pwd|private[_-]?key|signing[_-]?key|encryption[_-]?key|hmac[_-]?key|jwt[_-]?key|master[_-]?key|secret[_-]?key|credentials?|pass(?:phrase)?|pw))(?:\\*")?\s*:\s*(?:\\*")?)(?!\[REDACTED|\$)[^\s"'&\\]{8,}/gi;
 // The same names as a command-line flag with a space: `--token VALUE`. A
 // `$VAR` or `${VAR}` is a reference, not a secret, so it stays readable.
 // `-p` and a flag that names the secret itself (`aws_secret_access_key`) count
 // too: `docker login -p <pw>` and `aws configure set aws_secret_access_key <key>`
 // put the value straight on the command line. A flag whose name merely starts
 // with one of these (`--password-stdin`, `--token-limit`) has no value to mask.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd))\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd))\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
-const STANDALONE_P = /(?<=^|[\s(])(-p\s+["']?)(?!\[REDACTED\]|\$|-|[./~])[^\s"'&]{8,}/gi;
+const STANDALONE_P = /(?<=^|[\s(])(-p\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;
 const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bmysql(?:dump|admin)?\b|\bmariadb\b|\bsshpass\b/i;
 // `-pSECRET` glued to the flag: mysql, mariadb and sshpass only.
-const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED\]|\s)([^\s"'&]{8,})/gi;
+const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED|\s)([^\s"'&]{8,})/gi;
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
-const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+["']?)(?!\[REDACTED\]|\$)[^\s"'&]{8,}/gi;
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+["']?)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
-const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED\]|\$)[^\s@/]+(?=@)/gi;
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,
 // `--user`, `--proxy-user`. `curl -u user` alone asks for the password and a
 // `$VAR` is a reference, so both stay readable. Only curl and wget take a
 // password there: `docker run -u 1000:1000` names a user and a group.
-const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|--user|--proxy-user)(?:\s*=\s*|\s+)(?:[\\]?["'])?[^\s:"'`:\\]{1,128}:)(?![\\]?["']?\$)(?![\\]?["']?\[REDACTED\])[^\s"'`]{1,256}/g;
+const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|--user|--proxy-user)(?:\s*=\s*|\s+)(?:[\\]?["'])?[^\s:"'`:\\]{1,128}:)(?![\\]?["']?\$)(?![\\]?["']?\[REDACTED)[^\s"'`]{1,256}/g;
 const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
+// Canonical also masks these shapes; report sees the same command text.
+const AUTH_HEADER = /((?:\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?:Basic|Token|Bot)\s+)(?!\[REDACTED|\$)[A-Za-z0-9._~+/=-]{8,}/gi;
+const COOKIE_SECRET = /((?:Cookie|Set-Cookie):\s*[A-Za-z0-9_-]+=)(?!\[REDACTED|\$)[^\s;"'&]{8,}/gi;
+const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
+const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
+const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
+const OPENSSL_PASS_FLAG = /(\bopenssl\s+\S+\s+-pass\s+)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
+const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
+const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(?=@)/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
@@ -95,6 +110,16 @@ export function redactSecrets(text) {
   }
   out = out.replace(AWS_CONFIG_SECRET, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(OPENSSL_PASS_FLAG, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(OPENSSL_PASS, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(COOKIE_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  out = out.replace(REDIS_AUTH, () => { count += 1; return '[REDACTED]'; });
+  out = out.replace(AZURE_ACCOUNT_KEY, () => { count += 1; return '[REDACTED]'; });
+  out = out.replace(URL_TOKEN_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(URL_EMPTY_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   for (const line of out.split('\n')) {
     if (!AUTH_COMMAND.test(line)) continue;
     const masked = line.replace(BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
