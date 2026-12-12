@@ -42,6 +42,9 @@ const IN_CONTEXT = [
   ['JSON-escaped token', 'cmd {\\"token\\": \\"' + SECRET + '\\"}'],
   ['an Authorization Basic header', 'curl -H "Authorization: Basic ' + SECRET + '" https://x'],
   ['a Cookie header', 'curl -H "Cookie: sessionid=' + SECRET + '" https://x'],
+  ['a multi-pair Cookie with a short first value', 'curl -H "Cookie: theme=dark; sessionid=' + SECRET + '" https://x'],
+  ['a multi-pair Cookie with a long first value', 'curl -H "Cookie: _ga=GA1.2.1234567; sessionid=' + SECRET + '" https://x'],
+  ['a Set-Cookie header', 'Set-Cookie: sessionid=' + SECRET + '; Path=/; HttpOnly'],
   ['a redis-cli password', 'redis-cli -a ' + SECRET],
   ['an Azure account-key flag', 'az storage show --account-key ' + SECRET],
   ['an openssl passphrase', 'openssl enc -pass pass:' + SECRET],
@@ -74,6 +77,7 @@ test('report leaves an already-canonical-redacted value alone', () => {
     'export API_KEY=[REDACTED:secret]',
     'curl -u deploy:[REDACTED:authorization]',
     'curl -H "Authorization: Basic [REDACTED:authorization]" https://x',
+    'Cookie: sessionid=[REDACTED:secret]',
   ]) {
     const report = redactSecrets(text);
     assert.equal(report.text, text, 'report rewrote a canonical marker');

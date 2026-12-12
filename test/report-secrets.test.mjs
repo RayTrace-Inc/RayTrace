@@ -157,6 +157,8 @@ test('extended names do not mask ordinary settings or flag names', () => {
     'export PASS_RATE=S3cr3tP4ssw0rd!',
     'git clone git@github.com:acme/app.git',
     'https://oauth2@host',
+    'Cookie: { secure: true }',
+    'myCookie: theme=dark; sessionid=S3cr3tP4ssw0rd!',
   ]) {
     assert.equal(redactSecrets(command).text, command, command);
     assert.equal(redactSecrets(command).count, 0, command);

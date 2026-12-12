@@ -61,7 +61,7 @@ const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passw
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
 // long command text cannot trigger backtracking.
 const EXTENDED_NAMED_SECRET = /((?<![A-Za-z0-9])(?:pass(?:phrase)?|pw|credentials?|(?:private|encryption|signing|master|hmac|jwt|secret)[_-]?key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
-const JSON_NAMED_SECRET = /((?:\\*")(?:(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|password|passwd|pwd|private[_-]?key|signing[_-]?key|encryption[_-]?key|hmac[_-]?key|jwt[_-]?key|master[_-]?key|secret[_-]?key|credentials?|pass(?:phrase)?|pw))(?:\\*")?\s*:\s*(?:\\*")?)(?!\[REDACTED|\$)[^\s"'&\\]{8,}/gi;
+const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|password|passwd|pwd|private[_-]?key|signing[_-]?key|encryption[_-]?key|hmac[_-]?key|jwt[_-]?key|master[_-]?key|secret[_-]?key|credentials?|pass(?:phrase)?|pw))\\{0,4}"?\s*:\s*\\{0,4}"?)(?!\[REDACTED|\$)[^\s"'&\\]{8,}/gi;
 // The same names as a command-line flag with a space: `--token VALUE`. A
 // `$VAR` or `${VAR}` is a reference, not a secret, so it stays readable.
 // `-p` and a flag that names the secret itself (`aws_secret_access_key`) count
@@ -87,7 +87,10 @@ const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|--user|--proxy-user)(?:\s*=\s*|\s+)(?:[
 const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
 // Canonical also masks these shapes; report sees the same command text.
 const AUTH_HEADER = /((?:\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?:Basic|Token|Bot)\s+)(?!\[REDACTED|\$)[A-Za-z0-9._~+/=-]{8,}/gi;
-const COOKIE_SECRET = /((?:Cookie|Set-Cookie):\s*[A-Za-z0-9_-]+=)(?!\[REDACTED|\$)[^\s;"'&]{8,}/gi;
+// A Cookie header's value is a `; `-separated list of pairs: mask the whole
+// value. Set-Cookie keeps its first pair masked and its attributes readable.
+const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi;
+const SET_COOKIE_SECRET = /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi;
 const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
 const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
 const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
@@ -115,7 +118,16 @@ export function redactSecrets(text) {
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
-  out = out.replace(COOKIE_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  out = out.replace(COOKIE_SECRET, (match, prefix, value) => {
+    if (/\[REDACTED/.test(value) || !/[^=\s;]=[^=\s;]/.test(value)) return match;
+    count += 1;
+    return `${prefix}[REDACTED]`;
+  });
+  out = out.replace(SET_COOKIE_SECRET, (match, prefix) => {
+    if (/\[REDACTED/.test(match)) return match;
+    count += 1;
+    return `${prefix}[REDACTED]`;
+  });
   out = out.replace(REDIS_AUTH, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(AZURE_ACCOUNT_KEY, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(URL_TOKEN_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
