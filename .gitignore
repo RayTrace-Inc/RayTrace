@@ -8,7 +8,3 @@ python/dist/
 python/.cache/
 __pycache__/
 *.pyc
-
-# Before/after evidence text (regenerate with .evidence/gen.mjs)
-.evidence/before.txt
-.evidence/after.txt
