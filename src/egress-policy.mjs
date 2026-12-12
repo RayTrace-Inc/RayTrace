@@ -76,15 +76,35 @@ function parseCidr(raw) {
 }
 
 function normalizePorts(rawPort, rawPorts, lineNo) {
-  const raw = rawPorts !== undefined ? rawPorts : rawPort;
-  if (raw === undefined) return null;
-  const list = Array.isArray(raw) ? raw : [raw];
-  if (!list.length) throw new Error(`egress policy line ${lineNo}: port list cannot be empty`);
-  return list.map((item) => {
+  if (rawPort === undefined && rawPorts === undefined) return null;
+  // Both keys accept a list as well as a scalar -- `assignRuleField` treats
+  // `port` the same as `ports`, and `parseValue` returns an array for `[...]`
+  // or a block sequence. Flatten first so the old list-under-`port` form keeps
+  // parsing; only a genuine disagreement is an error.
+  const asList = (value) => (value === undefined ? [] : (Array.isArray(value) ? value : [value]));
+  const numbers = (list, key) => list.map((item) => {
     const n = typeof item === 'number' ? item : Number(String(item).trim());
     if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error(`egress policy line ${lineNo}: invalid port "${item}"`);
     return n;
   });
+  // Each key is de-duplicated on its own: `ports: [80, 80]` says 80 once, and
+  // comparing a de-duplicated list against a raw one would call that a conflict.
+  const fromPorts = [...new Set(numbers(asList(rawPorts), 'ports'))];
+  const fromPort = [...new Set(numbers(asList(rawPort), 'port'))];
+  if (!fromPorts.length && !fromPort.length) throw new Error(`egress policy line ${lineNo}: port list cannot be empty`);
+  if (!fromPort.length) return fromPorts;
+  if (!fromPorts.length) return fromPort;
+  // Both keys present. `ports` is the list, so it already covers everything the
+  // rule says; a `port` whose value is in it adds nothing and is not a conflict
+  // -- that is what the old code did too. A `port` value that is *not* in the
+  // list is the case the old code threw away, and it is an error because either
+  // the author meant two different things or wrote a port that never matches.
+  const lost = fromPort.filter((n) => !fromPorts.includes(n));
+  if (lost.length) {
+    throw new Error(`egress policy line ${lineNo}: rule sets both "port" and "ports" with different ports ` +
+      `("port" has ${lost.join(', ')}, which "ports" [${fromPorts.join(', ')}] does not)`);
+  }
+  return fromPorts;
 }
 
 function normalizeDomain(raw, lineNo) {
@@ -109,6 +129,16 @@ function validateRule(rule, lineNo) {
   const hasDomain = rule.domain !== undefined && String(rule.domain).trim() !== '';
   const rawCidr = rule.cidr ?? rule.ip;
   const hasCidr = rawCidr !== undefined && String(rawCidr).trim() !== '';
+  // Same hazard as `port`/`ports`: `cidr` and `ip` are two spellings of one
+  // value, and `??` keeps the first. Compare what they parse to, not the text,
+  // so the same network written two ways is not a conflict.
+  if (hasCidr && rule.cidr !== undefined && rule.ip !== undefined) {
+    const asCidr = parseCidr(rule.cidr);
+    const asIp = parseCidr(rule.ip);
+    if (!asCidr || !asIp || asCidr.network !== asIp.network || asCidr.mask !== asIp.mask) {
+      throw new Error(`egress policy line ${lineNo}: rule sets both "cidr" and "ip" with different networks ("${rule.cidr}" vs "${rule.ip}")`);
+    }
+  }
   if (!hasDomain && !hasCidr) throw new Error(`egress policy line ${lineNo}: rule must specify "domain" or "cidr"/"ip"`);
   const domain = hasDomain ? normalizeDomain(rule.domain, lineNo) : null;
   const cidr = hasCidr ? parseCidr(rawCidr) : null;

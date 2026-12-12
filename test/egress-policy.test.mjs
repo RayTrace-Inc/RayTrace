@@ -298,3 +298,43 @@ test('a policy that will not parse is reported on the trace instead of reading a
     assert.match(resolve(null).error, /invalid domain/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a rule that sets both aliases keeps both, and refuses to drop one', () => {
+  // `port`/`ports` and `cidr`/`ip` are two spellings of one value, so a rule
+  // normally carries one. When it carried both, the second was silently ignored:
+  // `port: 80` with `ports: [443]` kept only 443. For a deny rule that means it
+  // quietly stopped denying what its author wrote.
+  const rule = (body) => `rules:\n  - action: deny\n${body}`;
+
+  // `port` accepts a list too, inline and as a block. It did before, and it
+  // still must: a change here would turn a working policy into a parse error,
+  // and a parse error drops the whole policy.
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    port: [80, 443]\n')).rules[0].ports, [80, 443]);
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    port:\n      - 80\n      - 443\n')).rules[0].ports, [80, 443]);
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    port: 80\n')).rules[0].ports, [80]);
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    ports: [80, 443]\n')).rules[0].ports, [80, 443]);
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    ports: 443\n')).rules[0].ports, [443]);
+
+  // `ports` is the list, so a `port` it already contains adds nothing.
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    port: 80\n    ports: [80, 443]\n')).rules[0].ports, [80, 443]);
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    port: [80, 443]\n    ports: [80, 443]\n')).rules[0].ports, [80, 443]);
+  // A duplicate inside one key is that key saying 80 once, not a conflict.
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    ports: [80, 80]\n')).rules[0].ports, [80]);
+  assert.deepEqual(parseEgressPolicy(rule('    domain: a.com\n    port: 80\n    ports: [80, 80]\n')).rules[0].ports, [80]);
+
+  // A `port` value the list does not contain is the case the old code threw
+  // away, and the error names it.
+  assert.throws(() => parseEgressPolicy(rule('    domain: a.com\n    port: 80\n    ports: [443]\n')),
+    /line 2: rule sets both "port" and "ports" with different ports \("port" has 80/);
+  assert.throws(() => parseEgressPolicy(rule('    domain: a.com\n    port: 443\n    ports: [80, 80]\n')),
+    /"port" has 443/);
+  assert.throws(() => parseEgressPolicy(rule('    domain: a.com\n    port: [80, 443]\n    ports: [80]\n')),
+    /"port" has 443/);
+
+  // `cidr` / `ip`, compared by what they parse to rather than by text.
+  assert.throws(() => parseEgressPolicy(rule('    cidr: 10.0.0.0/8\n    ip: 192.168.0.0/16\n')),
+    /line 2: rule sets both "cidr" and "ip"/);
+  assert.equal(parseEgressPolicy(rule('    cidr: 10.0.0.0/8\n    ip: 10.0.0.0/8\n')).rules[0].cidr.network,
+    parseEgressPolicy(rule('    cidr: 10.0.0.0/8\n')).rules[0].cidr.network);
+  assert.equal(parseEgressPolicy(rule('    cidr: 10.1.2.3/32\n    ip: 10.1.2.3\n')).rules[0].cidr.raw, '10.1.2.3/32');
+});
