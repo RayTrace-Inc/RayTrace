@@ -170,6 +170,11 @@ test('xargs pipe stage is described, not silently dropped', () => {
     describeCommand('find . | xargs -I {} rm {}'),
     'looked for files under ., then deleted each result',
   );
+  assert.equal(
+    describeCommand('find . | xargs rm | xargs chmod +x'),
+    'looked for files under ., then deleted each result, then changed permissions on each result',
+  );
+  assert.equal(describeCommand('find . | xargs rm | xargs unknown-command'), null);
 });
 
 test('an unknown command returns null rather than a guess', () => {

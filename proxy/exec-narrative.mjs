@@ -653,7 +653,6 @@ export function describeCommand(command) {
       } else {
         return null;
       }
-      break;
     }
     if (saying && described.at(-1) !== saying) described.push(saying);
   }
