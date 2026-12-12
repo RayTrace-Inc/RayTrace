@@ -207,7 +207,7 @@ export function searchCommand(query = '', {
   let result;
   try {
     if (signatures) {
-      const list = store.failureSignatures({ fromMs, toMs, session: sessionFilter, limit: boundedLimit });
+      const list = store.failureSignatures({ fromMs, toMs, session: sessionFilter, limit: boundedLimit, offset: boundedOffset });
       result = redactValue({ mode: 'signatures', signatures: list }, redactOpts).value;
     } else {
       const sessionClause = sessionFilter

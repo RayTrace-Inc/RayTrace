@@ -484,7 +484,7 @@ export function runSearch(db, { q = '', fromMs = null, toMs = null, limit = 50, 
 }
 
 /** Top failure clusters (the failures home). */
-export function topFailureSignatures(db, { fromMs = null, toMs = null, session = null, limit = 20 } = {}) {
+export function topFailureSignatures(db, { fromMs = null, toMs = null, session = null, limit = 20, offset = 0 } = {}) {
   const clauses = ["outcome = 'failed'", 'failure_signature IS NOT NULL'];
   const params = [];
   if (fromMs != null) { clauses.push('ts_ms >= ?'); params.push(fromMs); }
@@ -499,7 +499,7 @@ export function topFailureSignatures(db, { fromMs = null, toMs = null, session =
         MAX(signature_label) AS label,
         COUNT(*) AS count, MIN(ts_ms) AS first_ms, MAX(ts_ms) AS last_ms,
         GROUP_CONCAT(DISTINCT tool_name) AS tools, GROUP_CONCAT(DISTINCT exit_code) AS exit_codes
-      FROM filtered GROUP BY failure_signature ORDER BY count DESC, last_ms DESC LIMIT ?
+      FROM filtered GROUP BY failure_signature ORDER BY count DESC, last_ms DESC LIMIT ? OFFSET ?
     )
     SELECT g.signature, COALESCE(s.signature_label, g.label) AS label, g.count, g.first_ms, g.last_ms, g.tools, g.exit_codes,
       s.turn_id AS sample_turn, s.external_call_id AS sample_call
@@ -511,7 +511,7 @@ export function topFailureSignatures(db, { fromMs = null, toMs = null, session =
       LIMIT 1
     )
     ORDER BY g.count DESC, g.last_ms DESC`)
-    .all(...params, boundedInteger(limit, 20, 1, 100));
+    .all(...params, boundedInteger(limit, 20, 1, 100), boundedInteger(offset, 0, 0, 1_000_000));
   return rows.map((row) => ({ ...row,
     tools: (row.tools ?? '').split(',').filter(Boolean).slice(0, 4),
     exit_codes: (row.exit_codes ?? '').split(',').filter(Boolean).slice(0, 4),

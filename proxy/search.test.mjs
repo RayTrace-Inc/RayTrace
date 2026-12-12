@@ -341,3 +341,31 @@ test('an enumerated field rejects a value the store can never contain', () => wi
   assert.deepEqual(parseSearchQuery('tool:Bash').errors, []);
   assert.deepEqual(parseSearchQuery('model:gpt-5').errors, []);
 }));
+
+test('failureSignatures honours an offset, so --signatures can page', async () => withStore((store) => {
+  // `raytrace search --signatures` accepts --offset and passed it nowhere: the
+  // query had no OFFSET and the function had no `offset` parameter, so page two
+  // of the clusters was page one again, silently.
+  const db = store.db;
+  const ins = db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, session_id, turn_id, tool_name, outcome, outcome_reported, outcome_observed,
+     failure_signature, signature_label, indexed_at_ms)
+    VALUES (?, 'call', ?, ?, ?, 'Bash', 'failed', 'failed', 'failed', ?, ?, 1)`);
+  // Counts differ, so ORDER BY count DESC is stable: epsilon 5x ... alpha 1x.
+  ['alpha', 'beta', 'gamma', 'delta', 'epsilon'].forEach((sig, i) => {
+    for (let n = 0; n <= i; n += 1) {
+      ins.run(`id-${sig}-${n}`, 1000 + i * 10 + n, 's1', `t-${sig}`, sig, `label ${sig}`);
+    }
+  });
+
+  const all = store.failureSignatures({ limit: 20 });
+  assert.deepEqual(all.map((s) => s.signature), ['epsilon', 'delta', 'gamma', 'beta', 'alpha']);
+
+  const firstPage = store.failureSignatures({ limit: 2, offset: 0 });
+  const secondPage = store.failureSignatures({ limit: 2, offset: 2 });
+  assert.deepEqual(firstPage.map((s) => s.signature), ['epsilon', 'delta']);
+  // Before the fix this returned epsilon, delta again -- the same page twice.
+  assert.deepEqual(secondPage.map((s) => s.signature), ['gamma', 'beta']);
+  const lastPage = store.failureSignatures({ limit: 2, offset: 4 });
+  assert.deepEqual(lastPage.map((s) => s.signature), ['alpha']);
+}));
