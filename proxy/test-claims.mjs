@@ -242,7 +242,7 @@ function isSegmentTestRunner(words, depth = 0) {
 /** True when a shell command string invokes a recognized test runner. */
 export function isTestRunnerCommand(command, depth = 0) {
   if (typeof command !== 'string' || !command.trim() || depth > MAX_SHELL_DEPTH) return false;
-  const trimmed = command.trim();
+  const trimmed = command.replace(/\\\r?\n/g, '').trim();
   const segments = splitShellSegments(trimmed);
   for (const segment of segments) {
     const words = tokenizeShellWords(segment.text);

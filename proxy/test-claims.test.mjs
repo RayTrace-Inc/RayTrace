@@ -235,6 +235,8 @@ test('isTestRunnerCommand ignores quoted separators and unwraps nested inline sh
     'bash -eo pipefail -c "npm test"',
     'bash -euo pipefail -c "pytest -q"',
     'sh -c \'echo ok\' && sh -c \'vitest run\'',
+    'cd app && \\\nnpm test',
+    'cd app && \\\n  npm test',
   ]) {
     assert.equal(isTestRunnerCommand(wrappedTest), true, wrappedTest);
     assert.deepEqual(checkTestClaims('All tests pass.', [{ kind: 'command', name: 'Bash', proposed: wrappedTest, exit_code: 0, verified: true }]), [], wrappedTest);
