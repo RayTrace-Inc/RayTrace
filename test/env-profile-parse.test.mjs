@@ -6,6 +6,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseEnvFile, parseVarPairs } from '../src/env-profile.mjs';
 
+test('inline comments do not become part of imported environment values', () => {
+  assert.deepEqual(parseEnvFile('KEY=abc123 # rotated\nGREETING="hello # world" # note\nOTHER=abc#123\nEMPTY= # note\n'),
+    { KEY:'abc123', GREETING:'hello # world', OTHER:'abc#123', EMPTY:'' });
+  assert.deepEqual(parseEnvFile("KEY='keep # inside' # comment"), { KEY:'keep # inside' });
+  assert.throws(() => parseEnvFile('KEY="unclosed # comment'), /unbalanced quote/);
+});
+
 test('parseEnvFile: reads KEY=VALUE, export, comments and blank lines', () => {
   const text = [
     '# a comment',

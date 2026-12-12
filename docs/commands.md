@@ -159,6 +159,8 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 | `raytrace env-profile update <id-or-name> [--set KEY=VALUE ...] [--unset KEY ...] [--from-file <path>] [--description <text>] [--admin-only \| --member-usable]` | Rotate keys, add/remove variables, or update metadata. Changes take effect immediately for new shells and commands. |
 | `raytrace env-profile delete <id-or-name> [--yes]` | Delete a profile and detach it from any sandboxes using it. |
 
+For `--from-file`, a `#` after whitespace starts an inline comment. Quote a value to keep a literal space followed by `#`; a `#` inside a quoted value is preserved.
+
 ---
 
 ## Traces, Sharing & PR Reports

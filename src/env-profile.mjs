@@ -25,7 +25,7 @@ export function parseEnvFile(text) {
     const key = stripped.slice(0, eq).trim();
     let value = stripped.slice(eq + 1);
     // A value is quoted only when it *opens* with a quote, and then the same
-    // quote must close it. The old check also unquoted a value that merely
+    // quote must close it before an optional comment. The old check also unquoted a value that merely
     // ended with one, so `KEY="` — a single character, where startsWith and
     // endsWith are both true — was swallowed into an empty string instead of
     // a visible mistake. Only a value that opens with a quote can be malformed
@@ -33,13 +33,14 @@ export function parseEnvFile(text) {
     // ordinary text (`GREETING=say "hi"`, and generated tokens that end in one).
     const quote = value.charAt(0);
     if (quote === '"' || quote === "'") {
-      if (value.length < 2 || !value.endsWith(quote)) {
+      const match = value.match(/^(["'])(.*?)\1(?:\s*#.*)?$/);
+      if (!match) {
         // Name the line, not the value: this message is printed, and the
         // value is a secret.
         throw new Error(`Invalid env line (unbalanced quote around the value of ${key}): line ${lineNumber} of the file does not close it`);
       }
-      value = value.slice(1, -1);
-    }
+      value = match[2];
+    } else value = value.replace(/\s+#.*$/, '');
     setVariable(vars, key, value);
   }
   return vars;
