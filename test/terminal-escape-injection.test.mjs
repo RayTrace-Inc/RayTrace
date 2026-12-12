@@ -73,7 +73,8 @@ const run = (home, args) => {
 
 test('raytrace traces, search and export print recorded escape sequences as text', (t) => {
   const { home, turnId } = makeHome(t);
-  for (const args of [['traces'], ['search', 'build'], ['search', 'readme'], ['export', turnId, '--format', 'markdown']]) {
+  for (const args of [['traces'], ['search', 'build'], ['search', 'readme'], ['search', '--signatures'],
+    ['export', turnId, '--format', 'markdown'], ['export', turnId, '--format', 'html'], ['export', turnId, '--format', 'otlp']]) {
     const out = run(home, args);
     assert.doesNotMatch(out, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/, `raw control character in: raytrace ${args.join(' ')}`);
   }

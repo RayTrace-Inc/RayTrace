@@ -310,7 +310,8 @@ export async function exportCommand(traceId, { format = 'markdown', output = nul
   trace = redactor.redactValue(trace).value;
 
   const content = cleanFormat === 'json' ? formatTraceJson(trace)
-    : cleanFormat === 'html' ? formatTraceHtml(trace)
+    // Printed to a terminal when there is no --output, like markdown.
+    : cleanFormat === 'html' ? visibleControls(formatTraceHtml(trace))
       : cleanFormat === 'otlp' ? formatTraceOtlp(trace)
       : formatTraceMarkdown(trace);
 
