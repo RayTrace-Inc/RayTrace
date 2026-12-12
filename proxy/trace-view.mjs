@@ -623,11 +623,23 @@ export async function readTraces(db, {
       .filter((item) => item.call_id && typeof item.succeeded === 'boolean')
       .map((item) => [item.call_id, item.succeeded]));
     for (const call of trace.callVerifications) {
-      if (call && typeof call.succeeded === 'boolean') continue;
-      if (call && succeededByCall.has(call.call_id) && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
-        call.succeeded = succeededByCall.get(call.call_id);
-      }
-    }
+  if (call && typeof call.succeeded !== 'boolean'
+      && succeededByCall.has(call.call_id)
+      && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
+    call.succeeded = succeededByCall.get(call.call_id);
+  }
+
+  // A native write may have no stored tool-call context. Once its
+  // successful result is recovered from trace evidence, use its own
+  // arguments as corroboration for matching file claims.
+  if (call?.succeeded === true && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
+    const evidence = callFileEvidence.get(call) ?? {};
+    callFileEvidence.set(call, {
+      ...evidence,
+      nativeTargets: nativeFileClaimTargets(call.name, call.args),
+    });
+  }
+}
     // Compare only with snapshots and calls from earlier exchanges; later
     // runs cannot corroborate a claim the model already made.
     const preceding = [];
