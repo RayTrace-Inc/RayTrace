@@ -1,4 +1,12 @@
 import test from 'node:test';
+test('rejects duplicate egress keys instead of silently replacing deny rules', () => {
+  assert.throws(() => parseEgressPolicy('default: deny\ndefault: allow\nrules: []\n'), /line 2: duplicate key "default"/);
+  assert.throws(() => parseEgressPolicy('rules:\n  - action: deny\n    action: allow\n    domain: example.com\n'), /line 3: duplicate rule key "action"/);
+  assert.throws(() => parseEgressPolicy('rules: []\nrules: []\n'), /line 2: duplicate key "rules"/);
+  const valid = parseEgressPolicy('rules:\n  - action: deny\n    domain: example.com\n    ports:\n      - 80\n      - 443\n  - action: allow\n    domain: other.example\n');
+  assert.equal(valid.rules.length, 2);
+  assert.deepEqual(valid.rules[0].ports, [80, 443]);
+});
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

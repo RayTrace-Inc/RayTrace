@@ -126,12 +126,14 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
   let currentLine = 0;
   let listKey = null;
   let listIndent = -1;
+  const topKeys = new Set();
   const flush = () => {
     if (current) { doc.rules.push(validateRule(current, currentLine)); current = null; }
     listKey = null;
     listIndent = -1;
   };
-  const assignRuleField = (k, v, indent) => {
+  const assignRuleField = (k, v, indent, lineNo) => {
+    if (Object.hasOwn(current, k)) throw new Error(`egress policy line ${lineNo}: duplicate rule key "${k}"`);
     if (v === '' && (k === 'ports' || k === 'port')) {
       current[k] = [];
       listKey = k;
@@ -160,6 +162,8 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
       inRules = false;
       const [key, val] = parseKv(trimmed);
       if (!TOP_KEYS.has(key)) throw new Error(`egress policy line ${lineNo}: unknown key "${key}"`);
+      if (topKeys.has(key)) throw new Error(`egress policy line ${lineNo}: duplicate key "${key}"`);
+      topKeys.add(key);
       if (key === 'rules') {
         if (val && val !== '[]') throw new Error(`egress policy line ${lineNo}: "rules" must be a list`);
         inRules = true;
@@ -178,12 +182,12 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
       currentLine = lineNo;
       if (afterDash) {
         const [k, v] = parseKv(afterDash);
-        assignRuleField(k, v, indent);
+        assignRuleField(k, v, indent, lineNo);
       }
     } else {
       if (!current) throw new Error(`egress policy line ${lineNo}: expected "-" for rule item`);
       const [k, v] = parseKv(trimmed);
-      assignRuleField(k, v, indent);
+      assignRuleField(k, v, indent, lineNo);
     }
   }
   flush();
