@@ -831,3 +831,31 @@ test('attempted permissions and unknown activity intents do not crash trace poli
   assert.ok(violations.some((v) => v.canonical_path === '/workspace/secrets/key.pem' && v.action === 'deny' && v.operation === 'write'));
   assert.ok(violations.some((v) => v.canonical_path === '/workspace/secrets/other.pem' && v.action === 'deny' && v.operation === 'access'));
 });
+
+test('operations: [all] and [any] cover every operation, not just access', () => {
+  // `all`/`any` were aliased to the single `access` operation, so a deny written
+  // with them never matched a read, write, delete or execute. `policy validate`
+  // called such a file valid, and the docs only ever name the five operations —
+  // an omitted list is what means "every operation". The aliases must mean the
+  // same thing an omitted list does.
+  const everyOperation = ['read', 'write', 'delete', 'execute', 'access'];
+  for (const alias of ['all', 'any']) {
+    const parsed = policy(`rules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [${alias}]\n`);
+    const omitted = policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n');
+    for (const operation of everyOperation) {
+      const options = { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS, operation };
+      assert.equal(evaluateFileAccess(parsed, 'secrets/key', options).action, 'deny', `${alias} -> ${operation}`);
+      // The alias must behave exactly like leaving the list out.
+      assert.deepEqual(
+        evaluateFileAccess(parsed, 'secrets/key', options),
+        evaluateFileAccess(omitted, 'secrets/key', options),
+        `${alias} must match an omitted list for ${operation}`,
+      );
+    }
+  }
+  // A real single operation is still scoped to just that operation.
+  const readOnly = policy('rules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [read]\n');
+  const base = { workspaceRoot: '/workspace', virtualRoots: SANDBOX_VIRTUAL_ROOTS };
+  assert.equal(evaluateFileAccess(readOnly, 'secrets/key', { ...base, operation: 'read' }).action, 'deny');
+  assert.equal(evaluateFileAccess(readOnly, 'secrets/key', { ...base, operation: 'write' }).action, 'allow');
+});

@@ -285,6 +285,16 @@ function normalizeOperation(value) {
 function normalizeOperations(value, ruleNumber) {
   if (value === undefined || value === null || value === '') return null;
   const list = Array.isArray(value) ? value : String(value).split(',');
+  // `all` and `any` mean "every operation", which is exactly what an omitted
+  // `operations` list already means. Mapping them to a single operation made a
+  // rule scoped to that one operation, so `operations: [all]` on a deny covered
+  // `access` alone and quietly stopped covering reads, writes, deletes and
+  // executes.
+  const every = list.some((item) => {
+    const op = String(item ?? '').trim().toLowerCase();
+    return op === 'all' || op === 'any';
+  });
+  if (every) return null;
   const normalized = list.map((item) => normalizeOperation(item)).filter(Boolean);
   if (!normalized.length) throw new FilePolicyError(`Rule #${ruleNumber} has an empty "operations" list.`);
   return [...new Set(normalized)];
