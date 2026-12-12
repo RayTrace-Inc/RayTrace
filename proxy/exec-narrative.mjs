@@ -410,6 +410,26 @@ export function attributeMarked(commands) {
   return commands;
 }
 
+/** The words of `args` with every option (and any separate value it takes)
+ * dropped, in order: `--prefix app run build` becomes `['run', 'build']`. A
+ * package manager names its script after its options, so the first word is not
+ * always the script. */
+const VALUED_OPTIONS = new Set([
+  '--prefix', '-C', '--dir', '-w', '--workspace', '-F', '--filter', '--filter-prod',
+  '--reporter', '-r', '--registry', '--cache', '--userconfig', '--tag', '--omit',
+  '--include', '--save-prefix', '--loglevel', '--depth', '--location', '--scope',
+]);
+function bareWords(args) {
+  const words = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (!arg.startsWith('-') || arg === '-') { words.push(arg); continue; }
+    // `--prefix=app` carries its own value; `--prefix app` takes the next word.
+    if (!arg.includes('=') && VALUED_OPTIONS.has(arg) && i + 1 < args.length && !args[i + 1].startsWith('-')) i += 1;
+  }
+  return words;
+}
+
 /**
  * One clause (`pwd`, `ls -la src/`) in plain English. Returns '' for shell
  * set-up that does no work of its own (`set -e`), and null when the clause
@@ -498,11 +518,18 @@ function describeClause(clause) {
       return sub ? (GIT_PLAIN[sub] ?? `ran git ${sub}`) : null;
     }
     case 'npm': case 'yarn': case 'pnpm': {
-      const script = args[0] === 'run' ? args[1] : args[0];
+      // `npm --prefix app run build` names the script after its options, so an
+      // option that takes a value takes the value with it; reading the first
+      // word blindly called this "ran the --prefix script".
+      const words = bareWords(args);
+      const script = words[0] === 'run' ? words[1] : words[0];
       if (!script) return null;
       if (script === 'install' || script === 'i' || script === 'ci' || script === 'add') return 'installed dependencies';
       if (script === 'test') return 'ran the test script';
-      if (prog === 'npm' && (script === 'exec' || script === 'x')) return args[1] ? `ran ${args[1]} (via npm exec)` : null;
+      if (prog === 'npm' && (script === 'exec' || script === 'x')) {
+        const at = words.indexOf(script);
+        return words[at + 1] ? `ran ${words[at + 1]} (via npm exec)` : null;
+      }
       return `ran the ${script} script`;
     }
     case 'npx': return first ? `ran ${first} (via npx)` : null;
