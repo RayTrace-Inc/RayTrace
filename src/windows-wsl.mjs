@@ -80,7 +80,7 @@ export function wslPreflight(distribution, run = spawnSync) {
     ? { ok: true, label: 'wsl qemu', detail: found.qemu }
     : { ok: false, label: 'wsl qemu', detail: `QEMU not found in ${distribution}`, fix: `${shell} -- sudo apt install -y qemu-system-x86 qemu-utils` });
   if (found.kvm === 'ok') rows.push({ ok: true, label: 'wsl kvm', detail: '/dev/kvm' });
-  else if (found.kvm === 'denied') rows.push({ ok: false, label: 'wsl kvm', detail: `no access to /dev/kvm in ${distribution}`, fix: `${shell} -- sudo usermod -aG kvm '$USER', then wsl --shutdown` });
+  else if (found.kvm === 'denied') rows.push({ ok: false, label: 'wsl kvm', detail: `no access to /dev/kvm in ${distribution}`, fix: `in ${distribution} (${shell}), run sudo usermod -aG kvm $USER; then wsl --shutdown` });
   else rows.push({ ok: null, label: 'wsl kvm', detail: `no /dev/kvm in ${distribution}: the VM will be very slow (needs Windows 11 and virtualization turned on)` });
   // The sandbox reports to 192.168.5.2:8799, the localhost of wherever Lima runs.
   // Under NAT, WSL's localhost is not Windows': fine with RayTrace run inside WSL,
