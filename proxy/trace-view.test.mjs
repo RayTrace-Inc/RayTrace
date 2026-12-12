@@ -373,6 +373,28 @@ test('runtime evidence matches the claim operation and is gated by the syscall e
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
 });
 
+test('openat write intent and rename destinations come from the recorded syscall, not the name alone', async () => {
+  const openat = (flags) => claimTarget({
+    syscall_name: 'openat', observed_path: '/workspace/output.txt',
+    arguments_json: JSON.stringify({ dirfd: -100, fd_path: '/workspace', pathname: 'output.txt', flags, mode: 438 }),
+  });
+  const rows = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `output.txt`.');
+
+  // 577 = O_WRONLY|O_CREAT|O_TRUNC, the flags strace records for `printf >`.
+  let [trace] = await readTraces(claimDb(rows, [openat(577)]), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+
+  // O_RDONLY is a read, so it cannot clear the claim.
+  [trace] = await readTraces(claimDb(rows, [openat(0)]), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'output.txt', observedSnapshots: 1 }]);
+
+  // A rename destination is the new file; the source role is a delete.
+  const moved = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `src/app.js`.');
+  [trace] = await readTraces(claimDb(moved, [claimTarget({ syscall_name: 'renameat2', target_role: 'destination' })]), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+});
+
 test('runtime evidence does not turn an unrecognized claim form into a warning', async () => {
   const rows = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `src\\app.js`.');
   const [trace] = await readTraces(claimDb(rows, [claimTarget({ observed_path: '/workspace/src/other.js' })]), { includeHistory: true });
@@ -395,4 +417,44 @@ test('native write evidence needs a captured successful result', async () => {
   [trace] = await readTraces(db({ is_error: true }), { includeHistory: true });
   assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
+
+// The review's false positive: a snapshot for src/app.js must count for a
+// claim that names only app.js, and the same whole-segment rule applies to
+// native and runtime representations of that write.
+const snapshotOf = (path) => async () => new Map([['call', {
+  taken_at: '2026-01-01T00:00:02Z', changes: [{ path }],
+}]]);
+
+test('a snapshot of src/app.js suppresses a claim for app.js through readTraces', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Write', '{}', 'Updated `app.js`.');
+  const [trace] = await readTraces(claimDb(rows, [], { snapshotsForCalls: snapshotOf('src/app.js') }), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+});
+
+test('a native Edit of src/app.js suppresses a claim for app.js through readTraces', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Edit', JSON.stringify({ file_path: 'src/app.js' }), 'Updated `app.js`.');
+  const db = claimDb(rows, [], {
+    snapshotsForCalls: snapshotOf('src/other.js'),
+    toolCallContexts: async () => new Map([['call', {
+      tool_name: 'Edit', args: { file_path: 'src/app.js' },
+      result: { is_error: false, content: 'The file has been updated successfully.' },
+    }]]),
+  });
+  const [trace] = await readTraces(db, { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+});
+
+test('a runtime write of /workspace/src/app.js suppresses a claim for app.js through readTraces', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `app.js`.');
+  const db = claimDb(rows, [claimTarget()], { snapshotsForCalls: snapshotOf('src/other.js') });
+  const [trace] = await readTraces(db, { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+});
+
+test('a snapshot of lib/ab.js does not suppress a claim for b.js through readTraces', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Write', '{}', 'Updated `b.js`.');
+  const [trace] = await readTraces(claimDb(rows, [], { snapshotsForCalls: snapshotOf('lib/ab.js') }), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'b.js', observedSnapshots: 1 }]);
 });

@@ -2,22 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readTraces } from './trace-view.mjs';
 
-test('runtime file evidence verifies a file claim when no snapshot was taken (#553)', async () => {
+test('runtime file evidence corroborates a claim against an unrelated snapshot (#553)', async () => {
   const request = { payload: { model: 'test', input: [] } };
   const rows = [
-    { span_id: 'first', trace_id: 'trace-553', session_id: 'session-553', provider: 'test',
+    { span_id: 'first', trace_id: 'trace-553', session_id: 'rtp-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', provider: 'test',
       timestamp: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:01Z', promptTitle: 'edit', request,
       response: { payload: { output: [{ type: 'function_call', call_id: 'call', name: 'Write', arguments: '{}' }] } } },
-    { span_id: 'second', trace_id: 'trace-553', session_id: 'session-553', provider: 'test',
+    { span_id: 'second', trace_id: 'trace-553', session_id: 'rtp-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', provider: 'test',
       timestamp: '2026-01-01T00:00:03Z', completed_at: '2026-01-01T00:00:04Z', promptTitle: 'edit', request,
       response: { payload: { output: [{ type: 'message', content: 'Updated `src/app.js`.' }] } } },
   ];
-  // No snapshots at all, but the kernel recorded the write for that call.
+  // The snapshot saw another file, but the kernel recorded this write.
   const db = {
     exchangeRows: async () => rows, divergence: async () => [], descendants: async () => [],
-    snapshotsForCalls: async () => new Map(),
+    snapshotsForCalls: async () => new Map([['call', {
+      taken_at: '2026-01-01T00:00:02Z', changes: [{ path: 'src/other.js' }],
+    }]]),
     fileTargetsForCalls: async () => new Map([['call', [
-      { target_role: 'write', supplied_path: 'src/app.js', observed_path: 'src/app.js', outcome: 'succeeded' },
+      { target_role: 'target', syscall_name: 'creat', supplied_path: 'src/app.js',
+        observed_path: '/workspace/src/app.js', resolution_status: 'runtime_resolved',
+        outcome: 'succeeded', exit_received_at_ms: Date.parse('2026-01-01T00:00:01.500Z') },
     ]]]),
   };
   const [trace] = await readTraces(db, { includeHistory: true });
@@ -26,13 +30,13 @@ test('runtime file evidence verifies a file claim when no snapshot was taken (#5
 
 });
 
-test('runtime file evidence for another file still flags the claim (#553)', async () => {
+test('runtime file evidence for another file does not contradict a claim with no snapshot (#553 review)', async () => {
   const rows = [
-    { span_id: 'first', trace_id: 'trace-553-mismatch', session_id: 'session-553-mismatch', provider: 'test',
+    { span_id: 'first', trace_id: 'trace-553-mismatch', session_id: 'rtp-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', provider: 'test',
       timestamp: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:01Z', promptTitle: 'edit',
       request: { payload: { model: 'test', input: [] } },
       response: { payload: { output: [{ type: 'function_call', call_id: 'call', name: 'Write', arguments: '{}' }] } } },
-    { span_id: 'second', trace_id: 'trace-553-mismatch', session_id: 'session-553-mismatch', provider: 'test',
+    { span_id: 'second', trace_id: 'trace-553-mismatch', session_id: 'rtp-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', provider: 'test',
       timestamp: '2026-01-01T00:00:03Z', completed_at: '2026-01-01T00:00:04Z', promptTitle: 'edit',
       request: { payload: { model: 'test', input: [] } },
       response: { payload: { output: [{ type: 'message', content: 'Updated `src/app.js`.' }] } } },
@@ -41,7 +45,9 @@ test('runtime file evidence for another file still flags the claim (#553)', asyn
     exchangeRows: async () => rows, divergence: async () => [], descendants: async () => [],
     snapshotsForCalls: async () => new Map(),
     fileTargetsForCalls: async () => new Map([['call', [
-      { target_role: 'write', supplied_path: 'src/other.js', observed_path: 'src/other.js', outcome: 'succeeded' },
+      { target_role: 'target', syscall_name: 'creat', supplied_path: 'src/other.js',
+        observed_path: '/workspace/src/other.js', resolution_status: 'runtime_resolved',
+        outcome: 'succeeded', exit_received_at_ms: Date.parse('2026-01-01T00:00:01.500Z') },
     ]]]),
   };
   const [trace] = await readTraces(db, { includeHistory: true });
@@ -55,7 +61,7 @@ test('runtime file evidence for another file still flags the claim (#553)', asyn
   // a snapshot is the evidence allowed to contradict.
   db.snapshotsForCalls = async () => new Map([['call', { taken_at: '2026-01-01T00:00:02Z', changes: [{ path: 'src/other.js' }] }]]);
   const [withSnapshot] = await readTraces({ ...db, exchangeRows: async () => rows.map((row) => ({
-    ...row, trace_id: 'trace-553-snap', session_id: 'session-553-snap',
+    ...row, trace_id: 'trace-553-snap', session_id: 'rtp-cccccccccccccccccccccccccccccccc',
     request: { payload: { model: 'test', input: [] } },
     response: { payload: { output: JSON.parse(JSON.stringify(row.response.payload.output)) } },
   })) }, { includeHistory: true });
@@ -67,12 +73,12 @@ test('runtime file evidence for another file still flags the claim (#553)', asyn
 // reads and writes, so the tool name alone cannot say a file was written; the
 // call's category can (#553 review).
 const viewRows = () => [
-  { span_id: 'first', trace_id: 'trace-553-view', session_id: 'session-553-view', provider: 'test',
+  { span_id: 'first', trace_id: 'trace-553-view', session_id: 'rtp-dddddddddddddddddddddddddddddddd', provider: 'test',
     timestamp: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:01Z', promptTitle: 'read',
     request: { payload: { model: 'test', input: [] } },
     response: { payload: { output: [{ type: 'function_call', call_id: 'call', name: 'str_replace_editor',
       arguments: JSON.stringify({ command: 'view', path: 'src/app.js' }) }] } } },
-  { span_id: 'second', trace_id: 'trace-553-view', session_id: 'session-553-view', provider: 'test',
+  { span_id: 'second', trace_id: 'trace-553-view', session_id: 'rtp-dddddddddddddddddddddddddddddddd', provider: 'test',
     timestamp: '2026-01-01T00:00:03Z', completed_at: '2026-01-01T00:00:04Z', promptTitle: 'edit',
     // The successful result of that call, voided but present, as a later
     // request carries it.
@@ -103,7 +109,7 @@ test('a successful edit is corroborated even when no store kept the result (#553
   // change: the field only existed on `trace.evidence`, so the native-path
   // branch never fired and a real `Edit` with a snapshot that predates it was
   // reported as a lie. Both halves of that are asserted here.
-  const rows = viewRows().map((row) => ({ ...row, trace_id: 'trace-553-succ', session_id: 'session-553-succ' }));
+  const rows = viewRows().map((row) => ({ ...row, trace_id: 'trace-553-succ', session_id: 'rtp-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' }));
   rows[0].response.payload.output[0].arguments = JSON.stringify({ command: 'str_replace', path: 'src/app.js' });
   // No `toolCallContexts` at all: the trace has to work the outcome out itself.
   const db = {

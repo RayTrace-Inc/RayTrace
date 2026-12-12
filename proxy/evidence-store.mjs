@@ -847,7 +847,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const list = [...new Set((externalCallIds ?? []).filter((id) => typeof id === 'string' && id))];
       if (!list.length) return new Map();
       let sql = `SELECT c.external_call_id AS call_id, t.id, t.target_role, t.supplied_path, t.observed_path,
-          t.base_path, t.resolution_status, sc.syscall_name, sc.outcome,
+          t.base_path, t.resolution_status, sc.syscall_name, sc.arguments_json, sc.outcome,
           exit_ev.received_at_ms AS exit_received_at_ms
         FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
@@ -886,6 +886,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
           base_path: row.base_path ?? null,
           resolution_status: row.resolution_status,
           syscall_name: row.syscall_name ?? null,
+          // The collector's decoded open flags live here; without them an
+          // openat cannot be told from a read. This is the producer's JSON
+          // object, not a field the reader invents.
+          arguments_json: row.arguments_json ?? null,
           outcome: row.outcome ?? null,
           exit_received_at_ms: row.exit_received_at_ms ?? null,
         });

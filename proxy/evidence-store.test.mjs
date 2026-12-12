@@ -195,7 +195,9 @@ test('fileTargetsForCalls reads recorded file operations for accepted attributio
     .run(process.sandbox_id, process.id);
   store.db.prepare(`INSERT INTO runtime_syscall_calls
     (id, sandbox_id, process_id, tid, syscall_name, syscall_number, entry_event_id, arguments_json, outcome, correlation_status, normalizer_version)
-    VALUES ('sc-1', ?, ?, 108, 'openat', 257, 'ev-sc-1', '{}', 'unknown', 'entry_only', 'test')`)
+    VALUES ('sc-1', ?, ?, 108, 'openat', 257, 'ev-sc-1',
+      '{"dirfd":-100,"fd_path":"/workspace","pathname":".env","flags":577,"mode":438}',
+      'unknown', 'entry_only', 'test')`)
     .run(process.sandbox_id, process.id);
   store.db.prepare(`INSERT INTO file_operation_targets
     (id, syscall_call_id, sandbox_id, target_role, observed_path, resolution_status)
@@ -212,6 +214,7 @@ test('fileTargetsForCalls reads recorded file operations for accepted attributio
     base_path: null,
     resolution_status: 'runtime_resolved',
     syscall_name: 'openat',
+    arguments_json: '{"dirfd":-100,"fd_path":"/workspace","pathname":".env","flags":577,"mode":438}',
     outcome: 'unknown',
     exit_received_at_ms: null,
   }]);
@@ -251,6 +254,7 @@ test('fileTargetsForCalls reads the syscall exit time and deduplicates accepted 
     base_path: null,
     resolution_status: 'runtime_resolved',
     syscall_name: 'creat',
+    arguments_json: '{}',
     outcome: 'succeeded',
     exit_received_at_ms: 4321,
   }]]]));

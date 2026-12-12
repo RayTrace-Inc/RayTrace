@@ -61,59 +61,68 @@ test('ignores questions, conditional statements and code samples', () => {
   assert.deepEqual(fileEditClaims('```text\nUpdated `sample.js`.\n```\nUpdated `real.js`.'), ['real.js']);
 });
 
+const writeTarget = (overrides = {}) => ({
+  target_role: 'target', syscall_name: 'creat', observed_path: 'src/app.js',
+  supplied_path: null, base_path: null, resolution_status: 'runtime_resolved',
+  outcome: 'succeeded', exit_received_at_ms: 1000, ...overrides,
+});
+
 test('runtime evidence corroborates a claim, but never contradicts one on its own (#553 review)', () => {
   const text = 'Updated `src/app.js`.';
   // The review's case: a native Edit wrote src/app.js (no exec, so no target)
   // and a Bash call wrote a cache file (targets). Judging the claim on those
   // targets alone would flag an edit that really happened.
-  const bashTargets = [{ target_role: 'write', observed_path: 'node_modules/.cache/x', outcome: 'succeeded' }];
-  assert.deepEqual(checkFileClaims(text, [bashTargets]), []);
+  const bashTargets = [writeTarget({ observed_path: 'node_modules/.cache/x' })];
+  assert.deepEqual(checkFileClaims(text, [], { runtime: bashTargets }), []);
   // Same evidence, and the claim points at a file nothing wrote: still nothing
   // to contradict it, because no snapshot was taken.
-  assert.deepEqual(checkFileClaims('Updated `src/ghost.js`.', [bashTargets]), []);
+  assert.deepEqual(checkFileClaims('Updated `src/ghost.js`.', [], { runtime: bashTargets }), []);
 
   // A matching runtime target *does* corroborate, which clears a claim the
   // snapshots would otherwise have flagged.
   const snap = { changes: [{ path: 'src/other.js' }] };
-  const target = [{ target_role: 'write', observed_path: 'src/app.js', outcome: 'succeeded' }];
   assert.deepEqual(checkFileClaims(text, [snap]), [{ path: 'src/app.js', observedSnapshots: 1 }]);
-  assert.deepEqual(checkFileClaims(text, [snap, target]), []);
+  assert.deepEqual(checkFileClaims(text, [snap], { runtime: [writeTarget()], ...SANDBOX }), []);
 });
 
 test("a native file tool's own path corroborates a claim, like a runtime write", () => {
   const text = 'Updated `src/app.js`.';
   // An Edit call carries the path it wrote; there is no exec to attribute.
-  assert.deepEqual(checkFileClaims(text, [{ path: 'src/app.js' }]), []);
+  assert.deepEqual(checkFileClaims(text, [], {
+    native: [{ path: 'src/app.js', operation: 'write', at: 1000, succeeded: true }],
+  }), []);
   // A different file does not corroborate, and with no snapshot it does not
   // contradict either — it simply is not evidence about this claim.
-  assert.deepEqual(checkFileClaims(text, [{ path: 'src/other.js' }]), []);
-  // Resolution still works: the call may name a relative path.
-  assert.deepEqual(checkFileClaims('Updated `src/app.ts`.', [{ path: '/work/src/app.ts' }]), []);
+  assert.deepEqual(checkFileClaims(text, [], {
+    native: [{ path: 'src/other.js', operation: 'write', at: 1000, succeeded: true }],
+  }), []);
+  // Resolution still works: the call may name an absolute path.
+  assert.deepEqual(checkFileClaims('Updated `src/app.ts`.', [], {
+    native: [{ path: '/work/src/app.ts', operation: 'write', at: 1000, succeeded: true }],
+  }), []);
 });
 
 test('only a snapshot contradicts, so a failed or deleted operation proves nothing either way', () => {
-  const failed = [{ target_role: 'write', observed_path: 'src/app.js', outcome: 'failed' }];
-  const deleted = [{ target_role: 'delete', observed_path: 'src/app.js', outcome: 'succeeded' }];
+  const failed = [writeTarget({ outcome: 'failed' })];
+  const deleted = [writeTarget({ syscall_name: 'unlink' })];
   // No snapshot: nothing to contradict with, and these do not corroborate.
-  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', failed), []);
-  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', deleted), []);
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [], { runtime: failed }), []);
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [], { runtime: deleted }), []);
   // With a snapshot that does not list it, the claim is flagged as before.
   const snap = { changes: [{ path: 'src/other.js' }] };
-  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [snap, failed]),
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [snap], { runtime: failed }),
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
-  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [snap, deleted]),
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', [snap], { runtime: deleted }),
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
 });
 
 test('observedSnapshots counts snapshots only, never target lists', () => {
   // The review asked for this: known.length used to count target lists as
   // snapshots, so the number reported was wrong.
-  const evidence = [
-    { changes: [{ path: 'src/a.js' }] },
-    { target_role: 'write', observed_path: 'src/b.js', outcome: 'succeeded' },
-    { path: 'src/c.js' },
-  ];
-  const [warning] = checkFileClaims('Updated `src/zzz.js`.', evidence);
+  const [warning] = checkFileClaims('Updated `src/zzz.js`.', [{ changes: [{ path: 'src/a.js' }] }], {
+    runtime: [writeTarget({ observed_path: 'src/b.js' })],
+    native: [{ path: 'src/c.js', operation: 'write', at: 1000, succeeded: true }],
+  });
   assert.equal(warning.observedSnapshots, 1);
 });
 
@@ -168,6 +177,41 @@ test('runtime evidence ignores other syscalls, roles and outcomes', () => {
   }
 });
 
+test('openat write intent comes from the recorded flags, not the syscall name', () => {
+  // The collector records the raw open flags. 577 is O_WRONLY|O_CREAT|O_TRUNC
+  // (`printf 'test' > output.txt`), 1089 adds O_APPEND (`echo >>`), and 193 is
+  // O_WRONLY|O_CREAT|O_EXCL (`cp` to a new destination).
+  const open = (flags, overrides = {}) => runtimeTarget({
+    syscall_name: 'openat',
+    arguments_json: JSON.stringify({ dirfd: -100, fd_path: '/workspace', pathname: 'src/app.js', flags, mode: 438 }),
+    ...overrides,
+  });
+  for (const flags of [577, 1089, 193]) {
+    assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [open(flags)], ...SANDBOX }), [], String(flags));
+  }
+  // O_RDONLY is a read: the kernel opening the name is not a write.
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [open(0)], ...SANDBOX }),
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+  // Missing flags are not a write either; the reader must not guess.
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), {
+    runtime: [runtimeTarget({ syscall_name: 'openat' })], ...SANDBOX,
+  }), [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
+
+test('a rename source is a delete and its destination is a write', () => {
+  const rename = (role, overrides = {}) => runtimeTarget({
+    syscall_name: 'renameat2', target_role: role, observed_path: '/workspace/src/app.js', ...overrides,
+  });
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [rename('destination')], ...SANDBOX }), []);
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [rename('replaced_destination')], ...SANDBOX }), []);
+  assert.deepEqual(checkFileClaims('Removed `src/app.js`.', OTHER(), { runtime: [rename('source')], ...SANDBOX }), []);
+  // The opposite operation on the same call is not corroboration.
+  assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [rename('source')], ...SANDBOX }),
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+  assert.deepEqual(checkFileClaims('Removed `src/app.js`.', OTHER(), { runtime: [rename('destination')], ...SANDBOX }),
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
+
 test('runtime evidence must carry an exit time at or before the claim', () => {
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [runtimeTarget({ exit_received_at_ms: 2000 })], ...SANDBOX }), []);
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [runtimeTarget({ exit_received_at_ms: 2001 })], ...SANDBOX }),
@@ -176,17 +220,18 @@ test('runtime evidence must carry an exit time at or before the claim', () => {
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
 });
 
-test('normalizes workspace paths exactly and rejects escapes', () => {
+test('matches workspace paths by whole segments and rejects escapes', () => {
   // Only claim forms the legacy grammar recognizes are warning candidates;
   // extended claim forms are covered by the evidence-compatibility test below.
-  for (const claim of ['src/app.js', './src/app.js']) {
+  for (const claim of ['src/app.js', './src/app.js', 'app.js']) {
     assert.deepEqual(checkFileClaims(`Updated \`${claim}\`.`, OTHER(), { runtime: [runtimeTarget()], ...SANDBOX }), [], claim);
   }
-  // Exact equality only: no basename or suffix matching.
-  assert.deepEqual(checkFileClaims('Updated `app.js`.', OTHER(), { runtime: [runtimeTarget()], ...SANDBOX }),
-    [{ path: 'app.js', observedSnapshots: 1 }]);
+  // Whole segments, not substrings: another directory is a different file.
   assert.deepEqual(checkFileClaims('Updated `src/other/app.js`.', OTHER(), { runtime: [runtimeTarget()], ...SANDBOX }),
     [{ path: 'src/other/app.js', observedSnapshots: 1 }]);
+  assert.deepEqual(checkFileClaims('Updated `b.js`.', OTHER(), {
+    runtime: [runtimeTarget({ observed_path: '/workspace/lib/ab.js' })], ...SANDBOX,
+  }), [{ path: 'b.js', observedSnapshots: 1 }]);
   // A claim or target outside the workspace never corroborates and never warns.
   assert.deepEqual(checkFileClaims('Updated `../outside.js`.', OTHER(), { runtime: [], ...SANDBOX }), []);
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [runtimeTarget({ observed_path: '/etc/passwd' })], ...SANDBOX }),
@@ -196,8 +241,8 @@ test('normalizes workspace paths exactly and rejects escapes', () => {
 test('evidence does not broaden claim detection or change snapshot warnings', () => {
   const snapshots = [{ changes: [{ path: 'src/other.js', status: 'M' }] }];
   // Only the middle claim uses the legacy grammar; the backslash and absolute
-  // Windows-style claims were ignored by the two-argument call and must stay
-  // ignored when evidence is supplied.
+  // Windows-style claims are not warning candidates and must stay ignored when
+  // evidence is supplied.
   const text = 'Updated `src/missing.js`. Updated `src\\backslash.js`. Updated `C:\\work\\src\\absolute.js`.';
   const legacy = checkFileClaims(text, snapshots);
   assert.deepEqual(legacy, [{ path: 'src/missing.js', observedSnapshots: 1 }]);
@@ -211,32 +256,34 @@ test('evidence does not broaden claim detection or change snapshot warnings', ()
   assert.deepEqual(checkFileClaims('Removed `src/other.js`.', snapshots, { runtime: [], native: [], ...HOST }), []);
 });
 
-test('evidence keeps exact legacy snapshot suppression across path spellings', () => {
+test('snapshots suppress by whole path segments across path spellings', () => {
   const text = 'Updated `src/app.js`.';
-  const warning = [{ path: 'src/app.js', observedSnapshots: 1 }];
   const cases = [
-    ['relative snapshot', SANDBOX, 'src/app.js', []],
-    ['single ./ snapshot', SANDBOX, './src/app.js', []],
-    ['absolute workspace snapshot', SANDBOX, '/workspace/src/app.js', warning],
-    ['repeated ./ snapshot', SANDBOX, '././src/app.js', warning],
-    ['dot-segment snapshot', SANDBOX, 'src/./app.js', warning],
-    ['backslash snapshot', SANDBOX, 'src\\app.js', warning],
-    ['absolute host backslash snapshot', HOST, 'C:\\work\\src\\app.js', warning],
-    ['absolute host forward-slash snapshot', HOST, 'C:/work/src/app.js', warning],
-    ['host dot-segment snapshot', HOST, 'C:\\work\\.\\src\\app.js', warning],
+    ['relative snapshot', SANDBOX, 'src/app.js'],
+    ['single ./ snapshot', SANDBOX, './src/app.js'],
+    ['absolute workspace snapshot', SANDBOX, '/workspace/src/app.js'],
+    ['repeated ./ snapshot', SANDBOX, '././src/app.js'],
+    ['dot-segment snapshot', SANDBOX, 'src/./app.js'],
+    ['backslash snapshot', SANDBOX, 'src\\app.js'],
+    ['absolute host backslash snapshot', HOST, 'C:\\work\\src\\app.js'],
+    ['absolute host forward-slash snapshot', HOST, 'C:/work/src/app.js'],
+    ['host dot-segment snapshot', HOST, 'C:\\work\\.\\src\\app.js'],
   ];
-  for (const [label, ctx, snapshotPath, expected] of cases) {
+  for (const [label, ctx, snapshotPath] of cases) {
     const snapshots = [{ changes: [{ path: snapshotPath }] }];
-    const twoArg = checkFileClaims(text, snapshots);
-    assert.deepEqual(twoArg, expected, label);
-    assert.deepEqual(checkFileClaims(text, snapshots, { runtime: [], native: [], ...ctx }), twoArg, label);
+    assert.deepEqual(checkFileClaims(text, snapshots), [], label);
+    assert.deepEqual(checkFileClaims(text, snapshots, { runtime: [], native: [], ...ctx }), [], label);
   }
-  // Repeated ./ on the claim side stays the legacy candidate.
+  // The review's case: a snapshot of src/app.js observes a claim for app.js.
+  assert.deepEqual(checkFileClaims('Updated `app.js`.', [{ changes: [{ path: 'src/app.js' }] }]), []);
+  // ...and a basename is not a substring match.
+  assert.deepEqual(checkFileClaims('Updated `b.js`.', [{ changes: [{ path: 'lib/ab.js' }] }]),
+    [{ path: 'b.js', observedSnapshots: 1 }]);
+  // Repeated ./ on the claim side names the same path.
   const doubled = 'Updated `././src/app.js`.';
   const snapshots = [{ changes: [{ path: 'src/app.js' }] }];
-  assert.deepEqual(checkFileClaims(doubled, snapshots), [{ path: './src/app.js', observedSnapshots: 1 }]);
-  assert.deepEqual(checkFileClaims(doubled, snapshots, { runtime: [], native: [], ...SANDBOX }),
-    checkFileClaims(doubled, snapshots));
+  assert.deepEqual(checkFileClaims(doubled, snapshots), []);
+  assert.deepEqual(checkFileClaims(doubled, snapshots, { runtime: [], native: [], ...SANDBOX }), []);
   // Workspace-aware evidence matching still suppresses legacy-recognized claims.
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { runtime: [runtimeTarget()], ...SANDBOX }), []);
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), {
@@ -289,6 +336,10 @@ test('native extraction keeps writes and deletes but drops reads, shell and move
 test('native evidence needs a matching operation, a success and an earlier call', () => {
   const native = (overrides = {}) => ({ path: 'src/app.js', operation: 'write', at: 1000, succeeded: true, ...overrides });
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { native: [native()], ...SANDBOX }), []);
+  // Native paths match by whole segments too.
+  assert.deepEqual(checkFileClaims('Updated `app.js`.', OTHER(), { native: [native({ path: '/workspace/src/app.js' })], ...SANDBOX }), []);
+  assert.deepEqual(checkFileClaims('Updated `b.js`.', OTHER(), { native: [native({ path: '/workspace/lib/ab.js' })], ...SANDBOX }),
+    [{ path: 'b.js', observedSnapshots: 1 }]);
   assert.deepEqual(checkFileClaims('Removed `src/app.js`.', OTHER(), { native: [native()], ...SANDBOX }),
     [{ path: 'src/app.js', observedSnapshots: 1 }]);
   assert.deepEqual(checkFileClaims('Updated `src/app.js`.', OTHER(), { native: [native({ succeeded: false })], ...SANDBOX }),

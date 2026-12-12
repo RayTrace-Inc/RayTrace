@@ -85,8 +85,6 @@ export function nativeWritePath(call) {
   return typeof path === 'string' && path.trim() ? path.trim() : null;
 }
 
-
-
 /** Whether a captured native tool result says the call worked. A missing or
  * opaque result is not success: native file tools have no exec to attribute. */
 function capturedToolSuccess(result) {
@@ -98,6 +96,7 @@ function capturedToolSuccess(result) {
   return status !== 'Failed' && status !== 'Cancelled' && status !== 'Still running'
     && status !== 'No output' && status !== 'Output omitted';
 }
+
 export function splitExchange(row, replayReason = () => undefined, redactPreview = (value) => value) {
   const request = row.request?.payload || {}; const response = row.response?.payload || {};
   // Preserve the date and UTC offset so each viewer can render their local time.
@@ -623,23 +622,23 @@ export async function readTraces(db, {
       .filter((item) => item.call_id && typeof item.succeeded === 'boolean')
       .map((item) => [item.call_id, item.succeeded]));
     for (const call of trace.callVerifications) {
-  if (call && typeof call.succeeded !== 'boolean'
-      && succeededByCall.has(call.call_id)
-      && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
-    call.succeeded = succeededByCall.get(call.call_id);
-  }
+      if (call && typeof call.succeeded !== 'boolean'
+        && succeededByCall.has(call.call_id)
+        && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
+        call.succeeded = succeededByCall.get(call.call_id);
+      }
 
-  // A native write may have no stored tool-call context. Once its
-  // successful result is recovered from trace evidence, use its own
-  // arguments as corroboration for matching file claims.
-  if (call?.succeeded === true && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
-    const evidence = callFileEvidence.get(call) ?? {};
-    callFileEvidence.set(call, {
-      ...evidence,
-      nativeTargets: nativeFileClaimTargets(call.name, call.args),
-    });
-  }
-}
+      // A native write may have no stored tool-call context. Once its
+      // successful result is recovered from trace evidence, use its own
+      // arguments as corroboration for matching file claims.
+      if (call?.succeeded === true && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
+        const evidence = callFileEvidence.get(call) ?? {};
+        callFileEvidence.set(call, {
+          ...evidence,
+          nativeTargets: nativeFileClaimTargets(call.name, call.args),
+        });
+      }
+    }
     // Compare only with snapshots and calls from earlier exchanges; later
     // runs cannot corroborate a claim the model already made.
     const preceding = [];
@@ -656,10 +655,12 @@ export async function readTraces(db, {
         const claimAt = Date.parse(step.time);
         const snapshotsForClaim = preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
           Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= claimAt).map((entry) => entry.snapshot);
-        // Runtime and native evidence may only clear a claim. Both are gated by
-        // their own time; missing or unrelated evidence leaves the claim as is.
-        const runtimeEvidence = precedingCalls.flatMap((entry) => entry.evidence?.fileTargets ?? []);
-        const nativeEvidence = precedingCalls.flatMap((entry) => (entry.evidence?.nativeTargets ?? [])
+        // Runtime and native evidence may only clear a claim, and only a call
+        // from an earlier exchange can: a later run cannot corroborate a claim
+        // the model already made. Both are gated by their own time too.
+        const earlierCalls = precedingCalls.filter((entry) => entry.exchangeId !== step.exchange_id);
+        const runtimeEvidence = earlierCalls.flatMap((entry) => entry.evidence?.fileTargets ?? []);
+        const nativeEvidence = earlierCalls.flatMap((entry) => (entry.evidence?.nativeTargets ?? [])
           .map((target) => ({ ...target, at: entry.at, succeeded: true })));
         const warnings = checkFileClaims(answerText, snapshotsForClaim, {
           runtime: runtimeEvidence,

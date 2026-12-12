@@ -74,53 +74,38 @@ export function fileEditClaims(text) {
 }
 
 /**
- * Preserve the reviewed two-argument API: mixed evidence may corroborate,
- * but only snapshots can contradict. The three-argument form adds strict
- * operation-aware, workspace-scoped and chronological corroboration.
+ * Whether an edit claim is corroborated by a snapshot, runtime file operation or
+ * native file tool. Evidence may only clear a claim, never create one, so a
+ * trace with no snapshots produces no warnings.
+ *
+ * One API for every caller: snapshots are the only evidence that can contradict,
+ * because a native `Edit` has no process and therefore no runtime target. All
+ * three kinds match by whole path segments, so `src/app.js` observes `app.js`
+ * without letting `b.js` match `lib/ab.js`.
  */
-export function checkFileClaims(text, snapshotsOrEvidence, evidence) {
-  if (arguments.length < 3) {
-    const known = (snapshotsOrEvidence ?? []).filter(Boolean);
-    if (!known.length) return [];
-    const claims = fileEditClaims(text);
-
-    // Snapshot changes are observations, not independent write attribution.
-    // Do not let their paths enter the corroboration set: absolute snapshot
-    // paths would otherwise suffix-match a relative claim and hide its warning.
-    const corroborated = corroboratingPaths(known.filter((entry) =>
-      !(entry && (Array.isArray(entry.changes) || Array.isArray(entry.snapshot?.changes)))
-    ));
-    const snapshots = snapshotPaths(known);
-
-    return claims
-      .filter((path) => !isObserved(path, corroborated))
-      // Preserve the legacy snapshot contract: only an exact path (after the
-      // single leading './' normalization above) suppresses a warning. A
-      // workspace-absolute or differently spelled path is not an exact match.
-      .filter((path) => snapshots.length > 0 && !snapshots.includes(path))
-      .map((path) => ({ path, observedSnapshots: snapshots.length }));
-  }
-
-  const known = (snapshotsOrEvidence ?? []).filter(Boolean);
+export function checkFileClaims(text, snapshots = [], evidence = null) {
+  const known = (snapshots ?? []).filter(Boolean);
   if (!known.length) return [];
-  if (evidence == null) {
-    const files = new Set(known.flatMap((snapshot) => (snapshot.changes ?? []).map((change) => String(change.path ?? '').replace(/^\.\//, ''))));
-    return fileEditClaims(text).filter((path) => !files.has(path)).map((path) => ({ path, observedSnapshots: known.length }));
-  }
 
   const ctx = evidenceContext(evidence);
-  const snapshotLegacy = new Set(known.flatMap((snapshot) => (snapshot.changes ?? []).map((change) => String(change.path ?? '').replace(/^\.\//, ''))));
-  const runtime = (Array.isArray(evidence.runtime) ? evidence.runtime : []).map((target) => runtimeEvidencePath(target, ctx)).filter(Boolean);
-  const native = (Array.isArray(evidence.native) ? evidence.native : []).map((entry) => nativeEvidencePath(entry, ctx)).filter(Boolean);
+  const observedSnapshots = snapshotPaths(known);
+  const runtime = (Array.isArray(evidence?.runtime) ? evidence.runtime : [])
+    .map((target) => runtimeEvidencePath(target, ctx)).filter(Boolean);
+  const native = (Array.isArray(evidence?.native) ? evidence.native : [])
+    .map((entry) => nativeEvidencePath(entry, ctx)).filter(Boolean);
   const warned = [];
 
   for (const claim of fileClaimOperations(text)) {
-    if (snapshotLegacy.has(claim.path)) continue;
+    const claimPath = normalise(claim.path);
+    if (isObserved(claimPath, observedSnapshots)) continue;
+
+    // An unnormalizable legacy claim keeps its warning: without a workspace
+    // path there is nothing evidence could safely be compared against.
     const normalized = normalizeWithin(claim.path, ctx);
     if (!normalized) { warned.push(claim.path); continue; }
 
-    const corroborated = runtime.some((entry) => entry.operation === claim.operation && entry.posix === normalized.posix)
-      || native.some((entry) => entry.operation === claim.operation && entry.posix === normalized.posix);
+    const corroborated = runtime.some((entry) => entry.operation === claim.operation && isObserved(claimPath, [entry.posix]))
+      || native.some((entry) => entry.operation === claim.operation && isObserved(claimPath, [entry.posix]));
 
     if (!corroborated) warned.push(claim.path);
   }
@@ -128,48 +113,19 @@ export function checkFileClaims(text, snapshotsOrEvidence, evidence) {
   return [...new Set(warned)].map((path) => ({ path, observedSnapshots: known.length }));
 }
 
-/** The paths one piece of evidence says were written, if it can prove a write. */
-function writtenPaths(entry) {
-  if (!entry) return [];
-  // A trace-side entry wraps what it collected for one call under `files`.
-  if (Array.isArray(entry)) return entry.flatMap(writtenPaths);
-  if (Array.isArray(entry.changes)) return entry.changes.map((change) => change?.path);
-  if (Array.isArray(entry.files)) return entry.files.flatMap(writtenPaths);
-  // A native file tool's own argument. `Edit`/`Write`/`MultiEdit` write from the
-  // agent's process, so they have no exec and therefore no runtime target —
-  // their call carries the path it wrote instead.
-  if (typeof entry.path === 'string') return [entry.path];
-  // A runtime target that failed never touched the file, and a delete is not an
-  // edit — neither one shows the file was written.
-  if (entry.outcome && entry.outcome !== 'succeeded') return [];
-  if (entry.target_role && entry.target_role !== 'write') return [];
-  return [entry.observed_path, entry.supplied_path];
-}
-
-const normalise = (path) => String(path ?? '').replace(/^\.\//, '');
+const normalise = (path) => toPosix(path)
+  .trim()
+  .replace(/^(?:\.\/)+/, '')
+  .replace(/\/\.(?=\/|$)/g, '');
 
 /**
- * Paths this evidence shows were written, for deciding whether an edit claim is
- * corroborated. Runtime targets and native tool paths count here.
+ * Paths a snapshot observed. A snapshot is the only kind of evidence allowed to
+ * contradict a claim; it and the claim are compared by whole path segments.
  */
-function corroboratingPaths(evidence) {
-  return (evidence ?? []).flatMap(writtenPaths).filter((path) => typeof path === 'string' && path).map(normalise);
-}
-
-/**
- * Paths a snapshot observed, which is the only evidence allowed to contradict a
- * claim. A runtime target records what a *process* wrote, and a native file tool
- * has no process: judging a claim on those alone would say an `Edit` that really
- * happened was a lie (#553 review).
- */
-function snapshotPaths(evidence) {
-  return (evidence ?? [])
-    .flatMap((entry) => (Array.isArray(entry) ? entry : [entry]))
-    // The trace view wraps a snapshot under `snapshot`; a bare snapshot is
-    // also accepted so callers can pass one directly.
-    .flatMap((entry) => [entry, entry?.snapshot])
-    .filter((entry) => entry && Array.isArray(entry.changes))
-    .flatMap((entry) => entry.changes.map((change) => change?.path))
+function snapshotPaths(snapshots) {
+  return (snapshots ?? [])
+    .flatMap((snapshot) => (Array.isArray(snapshot.changes) ? snapshot.changes : []))
+    .map((change) => change?.path)
     .filter((path) => typeof path === 'string' && path)
     .map(normalise);
 }
@@ -182,6 +138,12 @@ const isObserved = (claimed, observed) => observed.some((file) => file === claim
 
 const WRITE_SYSCALLS = new Set(['creat', 'truncate', 'ftruncate']);
 const DELETE_SYSCALLS = new Set(['unlink', 'unlinkat', 'rmdir']);
+const OPEN_SYSCALLS = new Set(['open', 'openat', 'openat2']);
+const RENAME_SYSCALLS = new Set(['rename', 'renameat', 'renameat2']);
+const O_ACCMODE = 0x3;
+const O_CREAT = 0x40;
+const O_TRUNC = 0x200;
+const WRITE_RENAME_ROLES = new Set(['destination', 'replaced_destination']);
 const NATIVE_WRITE_TOOL = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|create_file|write_file|edit_file|write|edit|patch|multiedit|str_replace_editor)$/i;
 const NATIVE_DELETE_TOOL = /^(?:Delete|Remove|delete_file|remove_file)$/i;
 
@@ -258,11 +220,45 @@ function suppliedOnlyWithin(target, ctx) {
   return { canonical, posix };
 }
 
+function syscallArguments(target) {
+  const value = target?.arguments_json;
+  if (!value) return {};
+  if (typeof value === 'object' && !Array.isArray(value)) return value;
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Whether an open call's recorded flags show a write, not merely a read.
+ * `creat`, truncate and rename carry their intent in the syscall name/role;
+ * `open`/`openat` only do in the flags the collector records. */
+function openedForWriting(target) {
+  const flags = Number(syscallArguments(target)?.flags);
+  if (!Number.isInteger(flags)) return false;
+  return (flags & O_ACCMODE) !== 0 || (flags & (O_CREAT | O_TRUNC)) !== 0;
+}
+
 function runtimeOperation(target) {
-  if (!target || target.target_role !== 'target') return null;
+  if (!target) return null;
   const syscall = String(target.syscall_name ?? '').toLowerCase();
+  const role = target.target_role;
+
+  // A rename names both ends: the source is gone from its old name (a delete
+  // claim), the destination is the new file (a write claim). gVisor reports
+  // the call by number; the watcher supplies these roles and paths.
+  if (RENAME_SYSCALLS.has(syscall)) {
+    if (role === 'source') return 'delete';
+    if (WRITE_RENAME_ROLES.has(role)) return 'write';
+    return null;
+  }
+
+  if (role !== 'target') return null;
   if (WRITE_SYSCALLS.has(syscall)) return 'write';
   if (DELETE_SYSCALLS.has(syscall)) return 'delete';
+  if (OPEN_SYSCALLS.has(syscall) && openedForWriting(target)) return 'write';
   return null;
 }
 
