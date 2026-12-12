@@ -62,7 +62,8 @@ test('inside WSL2: what is there passes, what is missing says how to fix it', ()
   assert.equal(rows['wsl qemu'].ok, false);
   assert.match(rows['wsl qemu'].fix, /wsl -d "Ubuntu 24.04" -- sudo apt install -y qemu-system-x86 qemu-utils/);
   assert.equal(rows['wsl kvm'].ok, false);
-  assert.match(rows['wsl kvm'].fix, /usermod -aG kvm '\$USER', then wsl --shutdown/);
+  // Run inside the distribution: neither PowerShell nor a quoted $USER expands it right from Windows.
+  assert.match(rows['wsl kvm'].fix, /^in Ubuntu 24.04 \(wsl -d "Ubuntu 24.04"\), run sudo usermod -aG kvm \$USER; then wsl --shutdown$/);
   assert.equal(rows['wsl networking'].ok, null);
   assert.match(rows['wsl networking'].fix, /networkingMode=mirrored/);
   assert.equal(rows['wsl lima'].ok, null);
