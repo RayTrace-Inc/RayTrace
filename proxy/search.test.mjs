@@ -313,3 +313,31 @@ test('a known field with no value names the problem instead of answering zero', 
   assert.deepEqual(parseSearchQuery('after:').errors, ['Invalid after date: (empty)']);
   assert.deepEqual(parseSearchQuery('before:').errors, ['Invalid before date: (empty)']);
 }));
+
+test('an enumerated field rejects a value the store can never contain', () => withStore(() => {
+  // outcome/reported/observed hold failed|ok|unknown and kind holds
+  // call|turn|proxy_error — both are CHECK constraints in schema/search.sql.
+  // A misspelling compiled to an equality that matched nothing, so `outcome:fail`
+  // answered "no matching events" instead of saying the value was wrong.
+  const cases = [
+    ['outcome:fail', 'outcome'],
+    ['outcome:bogus', 'outcome'],
+    ['reported:success', 'reported'],
+    ['observed:zzz', 'observed'],
+    ['kind:calls', 'kind'],
+  ];
+  for (const [query, field] of cases) {
+    const errors = parseSearchQuery(query).errors;
+    assert.equal(errors.length, 1, query);
+    assert.match(errors[0], new RegExp(`^Invalid ${field} value: `), query);
+  }
+  // Every documented value still parses, and so do the two wildcard forms.
+  for (const query of ['outcome:failed', 'outcome:ok', 'outcome:unknown', 'outcome:*',
+    'outcome:f*', 'reported:failed', 'reported:ok', 'observed:unknown',
+    'kind:call', 'kind:turn', 'kind:proxy_error', 'kind:*', 'kind:p*']) {
+    assert.deepEqual(parseSearchQuery(query).errors, [], query);
+  }
+  // Free-text fields are untouched: any value is still a value.
+  assert.deepEqual(parseSearchQuery('tool:Bash').errors, []);
+  assert.deepEqual(parseSearchQuery('model:gpt-5').errors, []);
+}));

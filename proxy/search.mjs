@@ -129,6 +129,17 @@ const FIELD_ALIASES = { status: 'outcome', exit: 'exit_code', http: 'http_status
 const KNOWN_FIELDS = new Set(['outcome', 'reported', 'observed', 'tool', 'model', 'category', 'kind',
   'provider', 'agent', 'exit_code', 'http_status', 'signature', 'file', 'session', 'after', 'before']);
 
+// The values these columns can hold, mirrored from the CHECK constraints in
+// schema/search.sql and the field list in the docstring above. A value outside
+// them compiles to an equality that can never match, so the query answered
+// "no matching events" for something the user plainly misspelled.
+const ENUM_VALUES = {
+  outcome: ['failed', 'ok', 'unknown'],
+  reported: ['failed', 'ok', 'unknown'],
+  observed: ['failed', 'ok', 'unknown'],
+  kind: ['call', 'turn', 'proxy_error'],
+};
+
 function splitPipe(input) {
   let quoted = false;
   for (let i = 0; i < input.length; i += 1) {
@@ -195,6 +206,17 @@ export function parseSearchQuery(input = '') {
           if (!fieldMatch[2].trim() && field !== 'after' && field !== 'before'
             && field !== 'exit_code' && field !== 'http_status') {
             errors.push(`Invalid ${field} filter: (empty)`);
+          }
+          // The value itself can also be one the column can never hold.
+          const allowed = ENUM_VALUES[field];
+          if (allowed) {
+            const value = fieldMatch[2].trim().toLowerCase();
+            // `*` and a trailing `*` are the documented prefix form.
+            const prefix = value.endsWith('*');
+            const bare = prefix ? value.slice(0, -1) : value;
+            if (bare && !allowed.some((option) => (prefix ? option.startsWith(bare) : option === bare))) {
+              errors.push(`Invalid ${field} value: ${fieldMatch[2]} (expected ${allowed.join(', ')})`);
+            }
           }
           filters.push({ field, value: fieldMatch[2], negated: token.negated });
           continue;
