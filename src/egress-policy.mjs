@@ -222,8 +222,23 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
   if (!MODES.has(mode)) throw new Error(`egress policy: mode must be "enforce" or "audit" (got "${doc.mode}")`);
   const fallback = String(doc.default).toLowerCase();
   if (!ACTIONS.has(fallback)) throw new Error(`egress policy: default must be "allow" or "deny" (got "${doc.default}")`);
-  const warnings = mode === 'enforce' ? ['mode "enforce" is not active yet: egress connections are not blocked and always report enforced: false.'] : [];
+  const warnings = mode === 'enforce'
+    ? ['mode "enforce" blocks connections only in local sandboxes, and only by IP/CIDR rules (a domain rule is refused there); elsewhere connections are not blocked and report enforced: false.']
+    : [];
   return { version: Number(doc.version) || 1, mode, default: fallback, rules: doc.rules, warnings, sourcePath };
+}
+
+/** What a local sandbox's VM is given (worker/sandbox/egress.py validates it
+ * again): the rules in order, a CIDR as text. null for no policy. */
+export function egressForSandbox(policy) {
+  if (!policy) return null;
+  return {
+    mode: policy.mode,
+    default: policy.default,
+    rules: policy.rules.map((rule) => ({
+      action: rule.action, domain: rule.domain ?? null, cidr: rule.cidr?.raw ?? null, ports: rule.ports ?? null, label: rule.label,
+    })),
+  };
 }
 
 /** Finds `.raytrace/egress.yaml` (or `RAYTRACE_EGRESS_POLICY`). */
