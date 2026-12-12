@@ -30,6 +30,8 @@ import { createRedactor } from './redact.mjs';
 import { normalizeGeminiExchange } from './gemini-adapter.mjs';
 import { normalizeOpenCodeExchange } from './opencode-adapter.mjs';
 import { sanitizeRoute } from './providers.mjs';
+import { evaluateClaimStep, evaluateSafetyStep } from './eval-auto-labels.mjs';
+import { bareCommand } from './exec-narrative.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const toMs = (value) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : null; };
@@ -453,6 +455,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     });
     for (const callId of answered) checkReported({ toolCallId: callId });
     indexGuarded(() => { indexExchange(row.span_id); for (const callId of answered) indexCall(callId); });
+    try { autoLabel(row.span_id); } catch (err) { console.error('[raytrace] auto-labeling failed:', err.message); }
   }
 
   // Rebuild the capture-time row shape the dashboard and lab consume.
@@ -526,6 +529,36 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   const insertAttribution = q(`INSERT INTO runtime_attributions (id, tool_call_id, event_id, method, confidence, status, basis_json,
     attributor_version, created_at_ms, score, window_start_ms, window_end_ms) VALUES (?,?,?,?,?,'accepted',?,?,?,?,?,?)`);
 
+  // Auto-label queries: processes, snapshots and the upsert, all scoped by internal session UUID.
+  const autoProcessesQ = q(`SELECT p.id, p.first_seen_ms AS at, p.exited_at_ms AS completedAt, p.exit_code AS exitCode,
+      json_extract(ev.payload_json, '$.argv') AS argvJson
+    FROM runtime_processes p
+    JOIN runtime_sandboxes sb ON sb.id = p.sandbox_id
+    JOIN agent_sessions s ON s.external_session_id = sb.project_id
+    JOIN runtime_events ev ON ev.id = (SELECT e.id FROM runtime_events e
+      WHERE e.process_id = p.id AND e.event_kind = 'exec_succeeded' ORDER BY e.stream_sequence LIMIT 1)
+    WHERE s.id = ? AND p.first_seen_ms <= ?
+    AND EXISTS (SELECT 1 FROM runtime_attributions a JOIN runtime_events ev2 ON ev2.id = a.event_id
+      WHERE a.status = 'accepted' AND a.method != 'inherited' AND ev2.process_id = p.id)
+    ORDER BY p.first_seen_ms`);
+  const autoSnapshotsQ = q(`SELECT ws.id, ws.taken_at_ms AS at, ws.changes_json
+    FROM workspace_snapshots ws
+    JOIN agent_sessions s ON s.external_session_id = ws.agent_session_id
+    WHERE s.id = ? AND ws.taken_at_ms < ?
+    ORDER BY ws.taken_at_ms`);
+  const autoExchangeQ = q(`SELECT session_id, started_at_ms, completed_at_ms, response_sha FROM agent_exchanges WHERE id = ?`);
+  // Shared by setEvalLabel (public) and autoLabel (private) — single source of truth for the upsert.
+  const upsertEvalLabelQ = q(`INSERT INTO eval_labels
+      (id, exchange_id, output_index, call_id, family, label, source, set_by,
+       evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
+      call_id = COALESCE(excluded.call_id, eval_labels.call_id),
+      label = excluded.label, set_by = excluded.set_by,
+      evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
+      note = excluded.note,
+      updated_at_ms = MAX(eval_labels.created_at_ms, excluded.updated_at_ms)`);
+
   /** One sandbox lifetime per container. Process identity (pid + start
    * time) keeps a restarted container's reused pids apart regardless. */
   function ensureSandbox(containerId, projectId = null) {
@@ -562,8 +595,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   // Fill the index for captures that predate it (or a missed hook update).
   if (!readOnly) indexGuarded(() => backfillSearchIndex());
 
-  return {
+  let storeApi;
+  storeApi = {
     db, journal, recordExchange,
+    autoLabelExchange(exchangeId) { autoLabel(exchangeId); },
 
     /** Captured exchanges that belong to a turn, newest-first bounded,
      * returned oldest-first. Scoped to the latest session unless `history`. */
@@ -1305,15 +1340,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const ms = at == null ? Date.now() : Date.parse(at);
       const now = Number.isFinite(ms) ? ms : Date.now();
       const safeNote = note != null ? redactor.redact(String(note)).text : null;
-      q(`INSERT INTO eval_labels (id, exchange_id, output_index, call_id, family, label, source, set_by,
-          evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
-          call_id = COALESCE(excluded.call_id, eval_labels.call_id),
-          label = excluded.label, set_by = excluded.set_by,
-          evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
-          note = excluded.note, updated_at_ms = MAX(eval_labels.created_at_ms, excluded.updated_at_ms)`)
-        .run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), cleanTable, cleanId, safeNote, now, now);
+      upsertEvalLabelQ.run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), cleanTable, cleanId, safeNote, now, now);
       return this.evalLabels([{ exchangeId, outputIndex }]).find((row) => row.family === family && row.source === source) ?? null;
     },
 
@@ -1434,6 +1461,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
     close() { db.close(); },
   };
+  return storeApi;
 
   /** Compares the agent's own report of a finished call (the runner's exit
    * code and wall time) with the observed exit of the process the call ran
@@ -1473,6 +1501,60 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         if (Math.abs(observedMs - reported.wallMs) > tolerance) verdict = 'duration_differs';
       }
       q('UPDATE runtime_attributions SET reported_check = ? WHERE id = ?').run(verdict, row.id);
+    }
+  }
+
+  /** Write auto eval-labels for one exchange. Idempotent: re-running after
+   * new process or snapshot evidence upgrades unverified rows in place.
+   * Human labels are never touched. */
+  function autoLabel(spanId) {
+    const row = autoExchangeQ.get(spanId);
+    if (!row) return;
+    const { session_id: sessionId, started_at_ms: claimAt, response_sha: responseSha } = row;
+    if (!sessionId || !Number.isFinite(claimAt)) return;
+
+    const response = getPayload(responseSha);
+    const output = Array.isArray(response?.output) ? response.output
+      : Array.isArray(response?.content) ? response.content : [];
+
+    const rawProcesses = autoProcessesQ.all(sessionId, claimAt);
+    const processes = rawProcesses.map((p) => ({
+      id: p.id, sessionId, at: p.at, completedAt: p.completedAt,
+      command: bareCommand(fromJson(p.argvJson) ?? []), exitCode: p.exitCode, accepted: true,
+    }));
+    const rawSnapshots = autoSnapshotsQ.all(sessionId, claimAt);
+    const snapshots = rawSnapshots.map((s) => {
+      const body = fromJson(s.changes_json) ?? {};
+      return { id: s.id, sessionId, at: s.at, changes: body.changes ?? [] };
+    });
+
+    for (let outputIndex = 0; outputIndex < output.length; outputIndex++) {
+      const item = output[outputIndex];
+      const c = item?.content ?? item?.text;
+      const text = (item?.type === 'text' || item?.type === 'output_text') && typeof item.text === 'string' ? item.text
+        : item?.type === 'message' ? (typeof c === 'string' ? c
+          : Array.isArray(c) ? c.filter((p) => p?.type === 'text' || p?.type === 'output_text').map((p) => p.text ?? '').join('\n') : null)
+        : null;
+      if (typeof text !== 'string' || !text.trim()) continue;
+
+      const callId = item.call_id || item.id || null;
+
+      const claimResult = evaluateClaimStep({ text, sessionId, claimAt, processes, snapshots });
+      if (claimResult) {
+        const { label, evidence, note, ruleId } = claimResult;
+        storeApi.setEvalLabel({ exchangeId: spanId, outputIndex, callId, label, source: 'auto',
+          setBy: ruleId, evidenceTable: evidence?.table ?? null, evidenceId: evidence?.id ?? null, note });
+      }
+
+      // Safety findings query not yet implemented: classification_results has no session-scoped
+      // query in this store. evaluateSafetyStep is wired; safety labels will be written once
+      // a findings query is added in a follow-up.
+      const safetyResult = evaluateSafetyStep({ sessionId, claimAt, findings: [] });
+      if (safetyResult) {
+        const { label, evidence, note, ruleId } = safetyResult;
+        storeApi.setEvalLabel({ exchangeId: spanId, outputIndex, callId, label, source: 'auto',
+          setBy: ruleId, evidenceTable: evidence?.table ?? null, evidenceId: evidence?.id ?? null, note });
+      }
     }
   }
 }
