@@ -501,6 +501,23 @@ const FLAG_SECRETS = [
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
   { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
+  // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`.
+  { flag: '-p', programs: /^(?:cf|oc)$/, needs: /^login$/, exact: true },
+  // `ssh-keygen -N NEW_PASSPHRASE` / `-P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
+  { flag: '-N', programs: /^ssh-keygen$/, exact: true },
+  { flag: '-P', programs: /^ssh-keygen$/, exact: true },
+  // OpenLDAP clients bind with `-w PASSWORD`; ldappasswd also takes the old (`-a`) and new (`-s`) one.
+  { flag: '-w', programs: /^ldap(?:search|modify|add|delete|passwd|whoami|compare|modrdn|exop|url)$/, exact: true },
+  { flag: '-a', programs: /^ldappasswd$/, exact: true },
+  { flag: '-s', programs: /^ldappasswd$/, exact: true },
+  // `psexec \\\\host -u NAME -p PASSWORD`, `mongosh -u NAME -p PASSWORD`, `ncftp -p PASSWORD`.
+  { flag: '-p', programs: /^(?:psexec|psexec64|psexec\.exe|psexec64\.exe|mongosh|mongo|ncftp|ncftpget|ncftpput)$/i, exact: true },
+  // Mosquitto's MQTT clients: `-P PASSWORD`.
+  { flag: '-P', programs: /^mosquitto_(?:pub|sub|rr)$/, exact: true },
+  // PuTTY's command-line tools: `plink -pw PASSWORD`, `pscp`, `psftp`.
+  { flag: '-pw', programs: /^(?:plink|pscp|psftp)(?:\.exe)?$/i, exact: true },
+  // `lftp -u NAME,PASSWORD`: the user stays, the part after `,` is masked.
+  { flag: '-u', programs: /^lftp$/, after: ',', exact: true },
   // The secret is the value of a named header, not the argument after `-H`.
   { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
   { flag: '--header', programs: /^curl$/, header: /^cookie\s*:\s*/i },
@@ -695,6 +712,7 @@ const POSITIONAL_SECRETS = [
   } },
   // `rclone config create NAME TYPE key value …` / `config update NAME key value …`.
   { programs: /^rclone$/, takesValue: /^(?:--config|--log-file|--log-level|--cache-dir)$/, find: (w) => {
+    if (w[0] === 'obscure') return [1];
     const first = w[0] !== 'config' ? -1 : w[1] === 'create' ? 4 : w[1] === 'update' ? 3 : -1;
     const hits = [];
     if (first > 0) for (let k = first; k + 1 < w.length; k += 2) if (RCLONE_SECRET_KEY.test(w[k])) hits.push(k + 1);
@@ -707,6 +725,43 @@ const POSITIONAL_SECRETS = [
     if (!short.includes('b')) return [];
     return [short.includes('n') ? 1 : 2];
   } },
+  // `cf auth NAME PASSWORD`.
+  { programs: /^cf$/, takesValue: /^--origin$/, find: (w) => (w[0] === 'auth' ? [2] : []) },
+  // `rabbitmqctl add_user NAME PASSWORD`, `change_password NAME PASSWORD`.
+  { programs: /^rabbitmqctl$/, takesValue: /^(?:-n|--node|-t|--timeout|--vhost|-p)$/, find: (w) => (/^(?:add_user|change_password)$/.test(w[0] ?? '') ? [2] : []) },
+  // Windows `net user NAME PASSWORD [/add]` and `net use [X:] \\\\server\\share PASSWORD
+  // [/user:NAME]`. Its options start with `/`, so they are dropped here; `*` prompts.
+  { programs: /^net(?:\.exe)?$/i, find: (all) => {
+    const at = all.flatMap((word, k) => (word[0] === '/' ? [] : [k]));
+    const w = at.map((k) => all[k]);
+    let k = -1;
+    if (/^user$/i.test(w[0] ?? '') && w.length >= 3) k = 2;
+    if (/^use$/i.test(w[0] ?? '')) {
+      let share = 1;
+      if (/^(?:[a-z]:|\*|lpt\d:)$/i.test(w[share] ?? '')) share += 1;
+      if ((w[share] ?? '').startsWith('\\\\')) k = share + 1;
+    }
+    if (k < 0 || !w[k] || w[k] === '*') return [];
+    return [at[k]];
+  } },
+  // FreeRDP: `xfreerdp /u:NAME /p:PASSWORD` (and `/gp:` for the gateway); the option name stays.
+  { programs: /^(?:xfreerdp3?|wlfreerdp3?|sdl-freerdp3?|sdl3-freerdp|wfreerdp(?:\.exe)?)$/i,
+    find: (w) => w.flatMap((word, k) => (/^\/g?p:./i.test(word) ? [k] : [])),
+    span: (word) => [word.indexOf(':') + 1, word.length] },
+  // `sqlplus NAME/PASSWORD@db`: the part between `/` and `@`; `/nolog` and `/ as sysdba` have none.
+  { programs: /^(?:sqlplus|sqlldr|expdp|impdp|rman)(?:\.exe)?$/i,
+    find: (w) => (/^[A-Za-z0-9_$#.]+\/[^@/]/.test(w[0] ?? '') ? [0] : []),
+    span: (word) => [word.indexOf('/') + 1, word.includes('@') ? word.indexOf('@') : word.length] },
+  // MinIO client: `mc alias set NAME URL ACCESS SECRET`, older `mc config host add NAME URL ACCESS SECRET`.
+  { programs: /^mc$/, find: (w) => {
+    if (w[0] === 'alias' && w[1] === 'set') return [5];
+    if (w[0] === 'config' && w[1] === 'host' && w[2] === 'add') return [6];
+    return [];
+  } },
+  // NetworkManager: `nmcli dev wifi connect SSID password PASSWORD`, `… wifi-sec.psk PASSWORD`.
+  { programs: /^nmcli$/, find: (w) => w.flatMap((word, k) => (/^(?:password|wifi-sec\.psk|802-1x\.password)$/.test(word) ? [k + 1] : [])) },
+  // `wpa_passphrase SSID PASSPHRASE`.
+  { programs: /^wpa_passphrase$/, find: (w) => [1] },
 ];
 
 /**
@@ -880,7 +935,13 @@ function redactPositionalSecrets(text, bump, { positional = true, stdin = true, 
       const values = positional.map((k) => text.slice(words[k][0], words[k][1]));
       for (const index of handler.find(values, flags)) {
         if (index >= positional.length) continue;
-        const [start, end] = words[positional[index]];
+        let [start, end] = words[positional[index]];
+        if (handler.span) {
+          const [from, to] = handler.span(text.slice(start, end));
+          if (from <= 0 || to <= from) continue;
+          end = start + to;
+          start += from;
+        }
         const value = text.slice(start, end);
         if (end - start < 6 || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) continue;
         found.push([start, end]);
