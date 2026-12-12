@@ -5,12 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "raytrace-adapters"
 version = "0.1.0"
-description = "RayTrace kernel-level evidence adapters for third-party MicroVM sandboxes (E2B, Modal runtime='vm')."
+description = "RayTrace kernel-level evidence adapters for third-party MicroVM sandboxes (E2B, Floo, Modal runtime='vm')."
 requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
 e2b = ["e2b>=2.0.0"]
+floo = ["floo-sandbox>=0.2.0"]
 modal = ["modal>=1.5.0"]
 dev = ["pytest>=8.0.0"]
 
