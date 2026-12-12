@@ -553,14 +553,30 @@ function redactFlagSecrets(text, bump) {
   let wordIndex = 0;
   let wordStart = -1;
 
+  // The rows a word names as their program, remembered per word: a long line
+  // repeats the same few words, and each is tested against the table once.
+  const rowsByWord = new Map();
+  const rowsFor = (word) => {
+    let rows = rowsByWord.get(word);
+    if (!rows) {
+      rows = [];
+      for (let r = 0; r < FLAG_SECRETS.length; r += 1) if (FLAG_SECRETS[r].programs.test(word)) rows.push(r);
+      if (rowsByWord.size < 4096) rowsByWord.set(word, rows);
+    }
+    return rows;
+  };
+  // The rows whose program this command has named, so only they are reset.
+  const named = [];
   const note = (word) => {
     if (word) {
-      for (let r = 0; r < FLAG_SECRETS.length; r += 1) {
+      for (const r of named) {
         const rule = FLAG_SECRETS[r];
         const seen = state[r];
-        if (seen.at < 0) { if (rule.programs.test(word)) seen.at = wordIndex; }
-        else if (rule.needs && !seen.needsSeen && rule.needs.test(word)
+        if (rule.needs && !seen.needsSeen && rule.needs.test(word)
           && (!rule.adjacent || wordIndex === seen.at + 1)) seen.needsSeen = true;
+      }
+      for (const r of rowsFor(word)) {
+        if (state[r].at < 0) { state[r].at = wordIndex; named.push(r); }
       }
     }
     wordIndex += 1;
@@ -569,7 +585,8 @@ function redactFlagSecrets(text, bump) {
     if (wordStart >= 0) { note(programOf(text.slice(wordStart, at))); wordStart = -1; }
   };
   const newCommand = () => {
-    for (const seen of state) { seen.at = -1; seen.needsSeen = false; }
+    for (const r of named) { state[r].at = -1; state[r].needsSeen = false; }
+    named.length = 0;
     wordIndex = 0;
   };
 
