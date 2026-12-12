@@ -187,6 +187,15 @@ export function parseSearchQuery(input = '') {
           if ((field === 'exit_code' || field === 'http_status') && numericBound(fieldMatch[2]) == null) {
             errors.push(`Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`);
           }
+          // A known field with no value compiled to a filter nothing could
+          // satisfy — `tool:` became `tool_name = ''`, and `file:` became
+          // `LIKE '%%'`, which matched everything. Either way the query answered
+          // confidently and wrongly. Dates and numbers already named the empty
+          // value; the rest now do too.
+          if (!fieldMatch[2].trim() && field !== 'after' && field !== 'before'
+            && field !== 'exit_code' && field !== 'http_status') {
+            errors.push(`Invalid ${field} filter: (empty)`);
+          }
           filters.push({ field, value: fieldMatch[2], negated: token.negated });
           continue;
         }

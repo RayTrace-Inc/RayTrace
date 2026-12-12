@@ -294,3 +294,22 @@ test('-failed and -failure negate outcome:failed rather than matching only liter
   assert.equal(withoutFailed.hits.some((h) => h.exchange_id === 'fail_turn_no_word'), false);
   assert.equal(withoutFailed.hits.some((h) => h.exchange_id === 'pass_turn'), true);
 }));
+
+test('a known field with no value names the problem instead of answering zero', () => withStore(() => {
+  // `tool:` compiled to `tool_name = ''` and matched nothing, while `file:`
+  // compiled to `LIKE '%%'` and matched everything. Both answered confidently
+  // and wrongly. Dates and numbers already named the empty value.
+  for (const field of ['tool', 'outcome', 'reported', 'observed', 'model', 'category',
+    'kind', 'provider', 'session', 'file', 'signature']) {
+    const expected = [`Invalid ${field} filter: (empty)`];
+    assert.deepEqual(parseSearchQuery(`${field}:`).errors, expected, `${field}:`);
+    assert.deepEqual(parseSearchQuery(`-${field}:`).errors, expected, `-${field}:`);
+  }
+  // A field with a value is untouched.
+  assert.deepEqual(parseSearchQuery('tool:Bash').errors, []);
+  assert.deepEqual(parseSearchQuery('outcome:failed').errors, []);
+  // The existing date and number messages are unchanged.
+  assert.deepEqual(parseSearchQuery('exit_code:').errors, ['Invalid exit_code number: (empty)']);
+  assert.deepEqual(parseSearchQuery('after:').errors, ['Invalid after date: (empty)']);
+  assert.deepEqual(parseSearchQuery('before:').errors, ['Invalid before date: (empty)']);
+}));
