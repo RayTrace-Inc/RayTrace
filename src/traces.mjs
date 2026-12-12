@@ -8,7 +8,7 @@ import { promptAsWritten } from '../proxy/prompt-traces.mjs';
 import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { registry } from './local-sandbox.mjs';
 import { paths } from './paths.mjs';
-import { safeOneLine as oneLine } from './text-safe.mjs';
+import { safeOneLine as oneLine, visibleControls } from './text-safe.mjs';
 
 const SANDBOX_ID = /^rt[pf]-[a-f0-9]{32}$/;
 
@@ -173,7 +173,7 @@ export function tracesCommand({ sandbox = null, limit = 20, json = false, dbPath
     ].filter(Boolean);
     const callSummary = `${t.tool_calls} call${t.tool_calls === 1 ? '' : 's'}${flags.length ? ` (${flags.join(', ')})` : ''}`;
     const cost = t.cost_usd != null ? `  $${t.cost_usd.toFixed(4)}` : '';
-    console.log(`${t.id}  ${shortTime(t.started_at)}  ${scope}  ${t.model || '-'}  ${callSummary}${cost}`);
+    console.log(`${t.id}  ${shortTime(t.started_at)}  ${oneLine(scope, 64)}  ${oneLine(t.model || '-', 64)}  ${callSummary}${cost}`);
     console.log(`  ${oneLine(t.title, 100)}`);
   }
   console.log('\nInspect one: raytrace report <trace-id> | raytrace export <trace-id> --format json');
@@ -235,7 +235,7 @@ export function searchCommand(query = '', {
     console.log(`Failure signatures (${result.signatures.length}):\n`);
     for (const sig of result.signatures) {
       const meta = [
-        sig.tools?.length ? `tools: ${sig.tools.join(', ')}` : null,
+        sig.tools?.length ? `tools: ${oneLine(sig.tools.join(', '), 120)}` : null,
         sig.exit_codes?.length ? `exits: ${sig.exit_codes.join(', ')}` : null,
         sig.sample_turn ? `trace: ${sig.sample_turn}` : null,
       ].filter(Boolean).join(' · ');
@@ -249,7 +249,7 @@ export function searchCommand(query = '', {
     console.log(`Stats (${result.agg}${result.by ? ` by ${result.by}` : ''}):`);
     for (const row of result.rows) {
       const value = row.value == null ? 'n/a' : row.value;
-      console.log(`  ${String(row.key).padEnd(28)}  ${value}${result.agg !== 'count' ? ` (${row.count} events)` : ''}`);
+      console.log(`  ${oneLine(String(row.key), 200).padEnd(28)}  ${value}${result.agg !== 'count' ? ` (${row.count} events)` : ''}`);
     }
     return result;
   }
@@ -275,7 +275,7 @@ export function searchCommand(query = '', {
       ? (hit.reported_check === 'exit_code_differs' ? 'exit code' : hit.reported_check === 'duration_differs' ? 'duration' : hit.reported_check.replace(/_/g, ' '))
       : null;
     const badge = outcomeMismatch ? `MISMATCH(${hit.outcome_reported}/${hit.outcome_observed})` : differs ? `DIFFERS(${differs})` : String(hit.outcome || 'unknown').toUpperCase();
-    const label = hit.tool_name || hit.kind;
+    const label = oneLine(hit.tool_name || hit.kind, 64);
     const exitPart = hit.exit_code != null ? ` exit=${hit.exit_code}` : '';
     const tracePart = hit.turn_id ? `  trace:${hit.turn_id}` : '';
     console.log(`${shortTime(hit.ts)}  ${badge.padEnd(10)}  ${label}${exitPart}${tracePart}`);

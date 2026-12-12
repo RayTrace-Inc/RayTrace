@@ -7,9 +7,23 @@ export function safeSlice(text, max) {
   return code >= 0xd800 && code <= 0xdbff ? str.slice(0, max - 1) : str.slice(0, max);
 }
 
-/** Normalizes whitespace to a single line and truncates safely on a whole code point. */
+// Control characters a terminal acts on: C0 except tab and newline, a carriage
+// return that does not end a CRLF line, DEL and C1. Recorded text (a prompt, a
+// file the agent read, the model's reply) can carry `ESC ]52;` (writes the
+// clipboard), `ESC ]0;` (window title), `ESC [2J` (clears the screen) or
+// `ESC ]8;;URL` (a link whose text is not its target).
+const TERMINAL_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|\r(?!\n)/g;
+
+/** Shows control characters as text (`ESC` becomes `\x1b`), so recorded text
+ * printed to a terminal is read, never run. Tabs and line breaks are kept. */
+export function visibleControls(text) {
+  return String(text ?? '').replace(TERMINAL_CONTROLS, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
+/** Normalizes whitespace to a single line and truncates safely on a whole code
+ * point. Control characters are shown as text, as in visibleControls(). */
 export function safeOneLine(text, max = 96) {
-  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const flat = visibleControls(String(text ?? '').replace(/\s+/g, ' ').trim());
   return flat.length > max ? `${safeSlice(flat, max - 1)}…` : flat;
 }
 

@@ -7,6 +7,7 @@ import { formatTraceHtml, timelineEventDetails } from './export-html.mjs';
 import { netFileChanges } from './report.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
+import { visibleControls } from './text-safe.mjs';
 import { createRedactor, redactionSettings } from '../proxy/redact.mjs';
 import { localEgressResolver, localPolicyResolver } from './traces.mjs';
 
@@ -248,7 +249,9 @@ export function formatTraceMarkdown(trace) {
     lines.push('');
   }
 
-  return lines.join('\n');
+  // Markdown is read in a terminal as often as in an editor: recorded text
+  // must not be able to drive it. JSON already escapes these characters.
+  return visibleControls(lines.join('\n'));
 }
 
 /** One short hint line listing the export formats other than `format`. */
