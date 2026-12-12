@@ -170,6 +170,28 @@ const isSpace = (c, text, idx) => c === 32 || c === 9 || c === 10 || c === 13 ||
 const isValueStop = (c, text, idx) => isSpace(c, text, idx)
   || c === 34 || c === 39 || c === 96 || c === 44 || c === 59 || c === 41 || c === 125 || c === 93 || c === 92;
 
+/**
+ * Pulls `valueEnd` back over `;`, `|` or `&` glued to the end of an unquoted
+ * value, so `-storepass X; ls` masks `X` and keeps `; ls` rather than joining
+ * the next command onto this one. Only a separator that closes the word is
+ * trimmed (followed by whitespace, a quote, a JSON escape or the end of the
+ * text): observed commands are argv joined with spaces, so `Pa55&w0rd` has no
+ * quotes to show the `&` belongs to the password, and it is masked whole.
+ */
+function trimTrailingShellSeparators(text, valueStart, valueEnd) {
+  if (valueEnd < text.length) {
+    const next = text.charCodeAt(valueEnd);
+    if (!isSpace(next, text, valueEnd) && next !== 34 && next !== 39 && next !== 96 && next !== 92) return valueEnd;
+  }
+  let end = valueEnd;
+  while (end > valueStart) {
+    const c = text.charCodeAt(end - 1);
+    if (c !== 59 && c !== 124 && c !== 38) break;
+    end -= 1;
+  }
+  return end;
+}
+
 /** Checks whether the identifier immediately before an operator contains a
  * secret-word segment (`api_key`, `token`, `password`, etc.) in O(|ident|).
  * Returns the matched prefix start index, or -1 if none. */
@@ -323,7 +345,8 @@ function redactSpacedFlags(text, bump) {
     // An optional quote, JSON-escaped or not, then the value.
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    if (j < n && isQuote(text.charCodeAt(j))) j += 1;
+    const quoted = j < n && isQuote(text.charCodeAt(j));
+    if (quoted) j += 1;
     else j = qStart;
     const valStart = j;
     // Already masked: the marker's `]` would otherwise end the value early.
@@ -333,6 +356,7 @@ function redactSpacedFlags(text, bump) {
     if (text.charCodeAt(valStart) === 45) continue;
     let valEnd = valStart;
     while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
     const secret = /pass|pwd/i.test(name)
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
@@ -449,7 +473,9 @@ function redactBasicAuth(text, bump) {
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
+    const valueAt = k;
     while (k < n && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    const quoted = k > valueAt;
     let colon = -1;
     for (let j = k; j < n; j += 1) {
       const v = text.charCodeAt(j);
@@ -458,7 +484,8 @@ function redactBasicAuth(text, bump) {
     }
     if (colon < 0) continue;
     const start = startOf(colon + 1, n);
-    const end = start < 0 ? -1 : endOf(start);
+    let end = start < 0 ? -1 : endOf(start);
+    if (end > start && !quoted) end = trimTrailingShellSeparators(text, start, end);
     if (end > start) mask(start, end, 'authorization');
   }
   return outCursor > 0 ? out + text.slice(outCursor) : text;
@@ -686,6 +713,7 @@ function redactFlagSecrets(text, bump) {
         } else if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
         valueEnd += 1;
       }
+      if (!quote) valueEnd = trimTrailingShellSeparators(text, valueStart, valueEnd);
       // `user%password`: only what follows the separator is the secret.
       if (rule.after) {
         // Searched inside this value only, so the scan stays linear.
