@@ -14,7 +14,7 @@ import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { safeOneLine as oneLine } from './text-safe.mjs';
-import { redactStdinSecrets } from '../proxy/redact.mjs';
+import { redactCommandSecrets, redactStdinSecrets } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -189,12 +189,16 @@ const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)
 // A valueless flag (`-v`, `--verbose`) must not eat the key, so the options
 // that take a value are named and the rest may only stand alone.
 const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|--?sdk|--?runtime)$/;
-const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
+const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
+  // First the stored trace's per-command rules (a program's own password flag,
+  // a secret given as an operand), so the report never shows a command's
+  // secret that the trace hides. They write the report's own marker, and the
+  // patterns below skip anything already `[REDACTED`.
   let count = 0;
-  let out = String(text ?? '');
+  let out = redactCommandSecrets(String(text ?? ''), () => { count += 1; }, '[REDACTED]');
   for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(FLAG_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });

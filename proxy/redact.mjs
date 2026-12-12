@@ -612,7 +612,7 @@ function redactCurlCookies(text, bump) {
   return out.join('');
 }
 
-function redactFlagSecrets(text, bump) {
+function redactFlagSecrets(text, bump, replacement = marker('secret')) {
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
@@ -776,7 +776,7 @@ function redactFlagSecrets(text, bump) {
   let outCursor = 0;
   for (const [start, end] of found) {
     bump('secret');
-    out += text.slice(outCursor, start) + marker('secret');
+    out += text.slice(outCursor, start) + replacement;
     outCursor = end;
   }
   return out + text.slice(outCursor);
@@ -1091,7 +1091,7 @@ function positionalSecretSpans(text, passes) {
           start += from;
         }
         const value = text.slice(start, end);
-        if (end - start < 6 || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) continue;
+        if (end - start < 6 || value.startsWith('[REDACTED') || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) continue;
         found.push([start, end]);
       }
       if (found.length > before) break;
@@ -1130,6 +1130,18 @@ function positionalSecretSpans(text, passes) {
 /** Masks secrets piped via echo/printf or fed via <<< here-strings to commands that read them from stdin. */
 export function redactStdinSecrets(text, bump = () => {}, replacement = marker('secret')) {
   return redactPositionalSecrets(text, bump, { positional: false, stdin: true, replacement });
+}
+
+/**
+ * Only the command-structure rules: a program's own password flag
+ * (`keytool -storepass`, `zip -P`, `smbclient -U user%pw`) and a secret given
+ * as an operand (`git config github.token VALUE`, `htpasswd -b FILE USER PW`).
+ * The pull-request report keeps its own pattern list (src/report.mjs) and runs
+ * these too, so a command whose secret the trace masks is masked there as well.
+ */
+export function redactCommandSecrets(text, bump = () => {}, replacement = marker('secret')) {
+  const out = redactFlagSecrets(String(text ?? ''), bump, replacement);
+  return redactPositionalSecrets(out, bump, { positional: true, stdin: false, replacement });
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
