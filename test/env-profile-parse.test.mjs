@@ -10,6 +10,9 @@ test('inline comments do not become part of imported environment values', () => 
   assert.deepEqual(parseEnvFile('KEY=abc123 # rotated\nGREETING="hello # world" # note\nOTHER=abc#123\nEMPTY= # note\n'),
     { KEY:'abc123', GREETING:'hello # world', OTHER:'abc#123', EMPTY:'' });
   assert.deepEqual(parseEnvFile("KEY='keep # inside' # comment"), { KEY:'keep # inside' });
+  assert.deepEqual(parseEnvFile('THEME="{"color":"#fff"}"\nKEY="ab"#cd"'),
+    { THEME:'{"color":"#fff"}', KEY:'ab"#cd' });
+  assert.throws(() => parseEnvFile('KEY="abc"#comment'), /unbalanced quote/);
   assert.throws(() => parseEnvFile('KEY="unclosed # comment'), /unbalanced quote/);
 });
 

@@ -33,13 +33,15 @@ export function parseEnvFile(text) {
     // ordinary text (`GREETING=say "hi"`, and generated tokens that end in one).
     const quote = value.charAt(0);
     if (quote === '"' || quote === "'") {
-      const match = value.match(/^(["'])(.*?)\1(?:\s*#.*)?$/);
-      if (!match) {
+      const match = value.endsWith(quote) && value.length >= 2
+        ? value.slice(1, -1)
+        : value.match(/^(["'])(.*?)\1\s+#.*$/)?.[2];
+      if (match === undefined) {
         // Name the line, not the value: this message is printed, and the
         // value is a secret.
         throw new Error(`Invalid env line (unbalanced quote around the value of ${key}): line ${lineNumber} of the file does not close it`);
       }
-      value = match[2];
+      value = match;
     } else value = value.replace(/\s+#.*$/, '');
     setVariable(vars, key, value);
   }
