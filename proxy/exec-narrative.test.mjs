@@ -503,3 +503,22 @@ test('wc -m says characters and wc with no flag says lines, words and bytes', ()
   // No flag: wc reports all three counts; "lines" alone is misleading.
   assert.equal(describeCommand('wc file.txt'), 'counted the lines, words and bytes in file.txt');
 });
+
+test('describeCommand unwraps sudo/timeout flags and chained inline sh/bash -c wrappers', () => {
+  assert.equal(
+    describeCommand('bash -lc "cd app && npm test" && echo done'),
+    'changed folder to app, then ran the test script, then printed "done"',
+  );
+  assert.equal(
+    describeCommand("sh -c 'git status' && sh -c 'npm test'"),
+    'checked which files have unsaved changes (git status), then ran the test script',
+  );
+  assert.equal(
+    describeCommand('sudo -E npm test'),
+    'ran the test script',
+  );
+  assert.equal(
+    describeCommand('timeout 30s bash -eo pipefail -c "pytest -q"'),
+    'ran the Python tests',
+  );
+});

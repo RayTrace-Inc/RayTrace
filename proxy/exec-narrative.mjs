@@ -497,7 +497,22 @@ function describeClause(clause) {
   const settings = [];
   while (words.length && /^[A-Za-z_]\w*=/.test(words[0])) settings.push(words.shift().split('=')[0]);
   if (!words.length) return settings.length ? `set the ${settings.join(', ')} environment setting${settings.length > 1 ? 's' : ''}` : null;
-  if (words[0] === 'sudo') words.shift();
+  while (words.length) {
+    const head = words[0];
+    if (head === 'sudo') {
+      words.shift();
+      while (words.length && words[0].startsWith('-')) words.splice(0, ['-u', '-g', '-C'].includes(words[0]) ? 2 : 1);
+      continue;
+    }
+    if (head === 'nohup' || head === 'time') { words.shift(); continue; }
+    if (head === 'timeout') {
+      words.shift();
+      while (words.length && words[0].startsWith('-')) words.splice(0, ['-k', '--kill-after', '-s', '--signal'].includes(words[0]) ? 2 : 1);
+      if (words.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(words[0])) words.shift();
+      continue;
+    }
+    break;
+  }
   if (!words.length) return null;
   const prog = words[0].split('/').filter(Boolean).at(-1) ?? words[0];
   const args = words.slice(1);
@@ -622,9 +637,15 @@ function describeClause(clause) {
     }
     case 'sleep': return first ? `waited ${first}` : null;
     case 'set': case 'shopt': case 'true': return '';
-    case 'sh': case 'bash': case 'zsh': case 'dash': {
-      const dashC = args.findIndex((arg) => /^-[a-z]*c$/.test(arg));
-      if (dashC >= 0) return args[dashC + 1] ? describeCommand(args[dashC + 1]) : null;
+    case 'sh': case 'bash': case 'zsh': case 'dash': case 'ash': case 'ksh': {
+      let i = 0;
+      while (i < args.length) {
+        const arg = args[i];
+        if (arg === '--' || !arg.startsWith('-')) break;
+        if (/^-[a-z]*c[a-z]*$/i.test(arg)) return args[i + 1] ? describeCommand(args[i + 1]) : null;
+        if (/^[-+][a-z]*o$/i.test(arg)) { i += 2; continue; }
+        i += 1;
+      }
       const file = args.find((arg) => arg.endsWith('.sh'));
       return file ? `ran the shell script ${shortPath(file)}` : null;
     }
@@ -680,12 +701,17 @@ function describeHeredoc(text) {
  * included. If any clause cannot be proved, the whole sentence is withheld.
  */
 export function describeCommand(command) {
-  // Strip the shell wrapper, then any quotes it left behind: `sh -c "npm test"`
-  // becomes `npm test`, so the rules see the command rather than the quoting.
-  let text = String(command ?? '')
-    .replace(SHELL_WRAPPER, '')
-    .replace(/^(["'])([\s\S]*)\1$/, '$2')
-    .trim();
+  const raw = String(command ?? '').trim();
+  if (!raw) return null;
+  // Strip outer `sh -c "..."` only when it wraps the whole command, so
+  // chained wrappers like `sh -c 'git status' && sh -c 'npm test'` stay split cleanly.
+  let text = raw;
+  if (SHELL_WRAPPER.test(raw) && splitShell(raw).length === 1) {
+    text = raw.replace(SHELL_WRAPPER, '').replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
+  } else if (splitShell(raw).length === 1 && raw.length >= 2 && raw[0] === raw.at(-1) && (raw[0] === '"' || raw[0] === "'")) {
+    const words = shellWords(raw);
+    if (words.length === 1 && /\s/.test(words[0])) text = words[0].trim();
+  }
   if (!text) return null;
   // `for c in npm yarn pnpm; do command -v "$c" …; done`: one check, many names.
   const loop = text.match(/^for\s+\w+\s+in\s+([^;]+?)\s*;\s*do\s+command\s+-v\b/);
