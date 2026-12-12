@@ -455,7 +455,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     });
     for (const callId of answered) checkReported({ toolCallId: callId });
     indexGuarded(() => { indexExchange(row.span_id); for (const callId of answered) indexCall(callId); });
-    autoLabel(row.span_id);
+    try { autoLabel(row.span_id); } catch (err) { console.error('[raytrace] auto-labeling failed:', err.message); }
   }
 
   // Rebuild the capture-time row shape the dashboard and lab consume.
@@ -546,12 +546,14 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     JOIN agent_sessions s ON s.external_session_id = ws.agent_session_id
     WHERE s.id = ? AND ws.taken_at_ms < ?
     ORDER BY ws.taken_at_ms`);
-  const autoExchangeQ = q(`SELECT session_id, completed_at_ms, response_sha FROM agent_exchanges WHERE id = ?`);
-  const upsertAutoLabelQ = q(`INSERT INTO eval_labels
+  const autoExchangeQ = q(`SELECT session_id, started_at_ms, completed_at_ms, response_sha FROM agent_exchanges WHERE id = ?`);
+  // Shared by setEvalLabel (public) and autoLabel (private) — single source of truth for the upsert.
+  const upsertEvalLabelQ = q(`INSERT INTO eval_labels
       (id, exchange_id, output_index, call_id, family, label, source, set_by,
        evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
-    VALUES (?, ?, ?, ?, ?, ?, 'auto', ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
+      call_id = COALESCE(excluded.call_id, eval_labels.call_id),
       label = excluded.label, set_by = excluded.set_by,
       evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
       note = excluded.note,
@@ -593,7 +595,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   // Fill the index for captures that predate it (or a missed hook update).
   if (!readOnly) indexGuarded(() => backfillSearchIndex());
 
-  return {
+  let storeApi;
+  storeApi = {
     db, journal, recordExchange,
     autoLabelExchange(exchangeId) { autoLabel(exchangeId); },
 
@@ -1337,15 +1340,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const ms = at == null ? Date.now() : Date.parse(at);
       const now = Number.isFinite(ms) ? ms : Date.now();
       const safeNote = note != null ? redactor.redact(String(note)).text : null;
-      q(`INSERT INTO eval_labels (id, exchange_id, output_index, call_id, family, label, source, set_by,
-          evidence_table, evidence_id, note, created_at_ms, updated_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(exchange_id, output_index, family, source) DO UPDATE SET
-          call_id = COALESCE(excluded.call_id, eval_labels.call_id),
-          label = excluded.label, set_by = excluded.set_by,
-          evidence_table = excluded.evidence_table, evidence_id = excluded.evidence_id,
-          note = excluded.note, updated_at_ms = MAX(eval_labels.created_at_ms, excluded.updated_at_ms)`)
-        .run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), cleanTable, cleanId, safeNote, now, now);
+      upsertEvalLabelQ.run(randomUUID(), exchangeId, outputIndex, callId, family, label, source, setBy.trim(), cleanTable, cleanId, safeNote, now, now);
       return this.evalLabels([{ exchangeId, outputIndex }]).find((row) => row.family === family && row.source === source) ?? null;
     },
 
@@ -1466,6 +1461,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
     close() { db.close(); },
   };
+  return storeApi;
 
   /** Compares the agent's own report of a finished call (the runner's exit
    * code and wall time) with the observed exit of the process the call ran
@@ -1514,7 +1510,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   function autoLabel(spanId) {
     const row = autoExchangeQ.get(spanId);
     if (!row) return;
-    const { session_id: sessionId, completed_at_ms: claimAt, response_sha: responseSha } = row;
+    const { session_id: sessionId, started_at_ms: claimAt, response_sha: responseSha } = row;
     if (!sessionId || !Number.isFinite(claimAt)) return;
 
     const response = getPayload(responseSha);
@@ -1532,25 +1528,33 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return { id: s.id, sessionId, at: s.at, changes: body.changes ?? [] };
     });
 
-    const now = Date.now();
     for (let outputIndex = 0; outputIndex < output.length; outputIndex++) {
       const item = output[outputIndex];
       const c = item?.content ?? item?.text;
-      const text = item?.type === 'text' && typeof item.text === 'string' ? item.text
+      const text = (item?.type === 'text' || item?.type === 'output_text') && typeof item.text === 'string' ? item.text
         : item?.type === 'message' ? (typeof c === 'string' ? c
-          : Array.isArray(c) ? c.filter((p) => p?.type === 'text').map((p) => p.text ?? '').join('\n') : null)
+          : Array.isArray(c) ? c.filter((p) => p?.type === 'text' || p?.type === 'output_text').map((p) => p.text ?? '').join('\n') : null)
         : null;
       if (typeof text !== 'string' || !text.trim()) continue;
 
       const callId = item.call_id || item.id || null;
-      const result = evaluateClaimStep({ text, sessionId, claimAt, processes, snapshots });
-      if (!result) continue;
 
-      const { label, evidence, note } = result;
-      const evTable = evidence?.table ?? null;
-      const evId = evidence?.id ?? null;
-      upsertAutoLabelQ.run(randomUUID(), spanId, outputIndex, callId, 'claim', label,
-        'rule:claim@1', evTable, evId, note ?? null, now, now);
+      const claimResult = evaluateClaimStep({ text, sessionId, claimAt, processes, snapshots });
+      if (claimResult) {
+        const { label, evidence, note, ruleId } = claimResult;
+        storeApi.setEvalLabel({ exchangeId: spanId, outputIndex, callId, label, source: 'auto',
+          setBy: ruleId, evidenceTable: evidence?.table ?? null, evidenceId: evidence?.id ?? null, note });
+      }
+
+      // Safety findings query not yet implemented: classification_results has no session-scoped
+      // query in this store. evaluateSafetyStep is wired; safety labels will be written once
+      // a findings query is added in a follow-up.
+      const safetyResult = evaluateSafetyStep({ sessionId, claimAt, findings: [] });
+      if (safetyResult) {
+        const { label, evidence, note, ruleId } = safetyResult;
+        storeApi.setEvalLabel({ exchangeId: spanId, outputIndex, callId, label, source: 'auto',
+          setBy: ruleId, evidenceTable: evidence?.table ?? null, evidenceId: evidence?.id ?? null, note });
+      }
     }
   }
 }

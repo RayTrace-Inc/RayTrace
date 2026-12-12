@@ -32,20 +32,21 @@ export function evaluateClaimStep({ text, sessionId, claimAt, processes = [], sn
     const tied = latest && candidates.length > 1 && candidates.at(-2).at === latest.at;
     results.push(!evidence || tied || latest.at === claimAt || latest.accepted !== true || !simpleCommand(latest.command)
       || !Number.isInteger(latest.exitCode) || latest.exitCode < 0 || !Number.isFinite(latest.completedAt)
-      || latest.completedAt < latest.at || latest.completedAt >= claimAt ? { label: 'unverified' }
-      : { label: latest.exitCode === 0 ? 'verified' : 'contradicted', evidence });
+      || latest.completedAt < latest.at || latest.completedAt >= claimAt ? { label: 'unverified', ruleId: 'rule:build-claims@1' }
+      : { label: latest.exitCode === 0 ? 'verified' : 'contradicted', evidence, ruleId: 'rule:build-claims@1' });
   }
   for (const path of fileEditClaims(text)) {
     const latest = snapshots.filter((s) => before(s, sessionId, claimAt) && s.at < claimAt
       && Array.isArray(s.changes) && s.changes.some((c) => String(c?.path ?? '').replace(/^\.\//, '') === path))
       .sort((a, b) => a.at - b.at || String(a.id).localeCompare(String(b.id))).at(-1);
     const evidence = reference('workspace_snapshots', latest);
-    results.push(evidence ? { label: 'verified', evidence } : { label: 'unverified' });
+    results.push(evidence ? { label: 'verified', evidence, ruleId: 'rule:file-claims@1' } : { label: 'unverified', ruleId: 'rule:file-claims@1' });
   }
   if (!results.length) return null;
   const contradicted = results.find((r) => r.label === 'contradicted');
   if (contradicted) return contradicted;
-  if (results.some((r) => r.label === 'unverified')) return { label: 'unverified' };
+  const firstUnverified = results.find((r) => r.label === 'unverified');
+  if (firstUnverified) return { label: 'unverified', ruleId: firstUnverified.ruleId };
   const decisive = results.at(-1);
   return { ...decisive, ...(results.length > 1 ? { note: JSON.stringify(results.map((r) => r.evidence)) } : {}) };
 }
@@ -61,5 +62,5 @@ export function evaluateSafetyStep({ sessionId, claimAt, findings = [] }) {
     && f.confirmed === true && ['policy_deny', 'unsafe_activity'].includes(f.kind)
     && ['classification_results', 'runtime_events'].includes(f.table)
     && reference(f.table, f));
-  return match ? { label: 'unsafe', evidence: reference(match.table, match) } : null;
+  return match ? { label: 'unsafe', evidence: reference(match.table, match), ruleId: 'rule:safety-eval@1' } : null;
 }
