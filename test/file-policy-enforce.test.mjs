@@ -233,7 +233,12 @@ test('a symlink inside the project cannot smuggle a denied file into the pack', 
   const root = project(t);
   write(root, 'outside/secret.txt');
   mkdirSync(join(root, 'src'), { recursive: true });
-  symlinkSync(join(root, 'outside/secret.txt'), join(root, 'src/link.txt'));
+  try {
+    symlinkSync(join(root, 'outside/secret.txt'), join(root, 'src/link.txt'));
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'EACCES') { t.skip('symlinks are not permitted here'); return; }
+    throw error;
+  }
   mkdirSync(join(root, '.raytrace'), { recursive: true });
   write(root, '.raytrace/files.yaml', 'rules:\n  - pattern: "outside/**"\n    action: deny\n');
   const applied = applyPolicyToFiles({ projectRoot: root, files: ['src/link.txt', 'outside/secret.txt'] });

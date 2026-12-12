@@ -3,7 +3,7 @@ import test from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { localSandboxes } from '../proxy/local-sandboxes.mjs';
 import { skipFakeLimactl } from './helpers.mjs';
@@ -127,7 +127,7 @@ console.log('{}');
   const reg = async () => JSON.parse(await readFile(regFile, 'utf8'));
   const cli = (args, cwd = projDir) => spawnSync(process.execPath, [join(REPO, 'bin/raytrace.mjs'), ...args], {
     cwd,
-    env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}:${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
+    env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}${delimiter}${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
     encoding: 'utf8',
     timeout: 10000,
   });
@@ -137,7 +137,7 @@ console.log('{}');
     `import { create } from ${JSON.stringify(pathToFileURL(join(REPO, 'src/sandbox.mjs')).href)}; await create(${JSON.stringify(flags)}, { preflight: async () => {} });`,
   ], {
     cwd,
-    env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}:${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
+    env: { ...process.env, HOME: dir, RAYTRACE_HOME: dataDir, RAYTACE_DATA_DIR: dataDir, PATH: `${binDir}${delimiter}${process.env.PATH}`, RAYTRACE_LIMACTL: fakeLima },
     encoding: 'utf8',
     timeout: 10000,
   });

@@ -272,8 +272,9 @@ test('a policy that will not parse is reported on the trace instead of reading a
   // a malformed .raytrace/egress.yaml — was nowhere. `localEgressResolver` now
   // answers { error } and `readTraces` puts it on the trace.
   const dir = mkdtempSync(join(tmpdir(), 'egress-error-'));
+  let store = null;
   try {
-    const store = await openEvidenceStore(join(dir, 'evidence.db'), { provider: 'anthropic' });
+    store = await openEvidenceStore(join(dir, 'evidence.db'), { provider: 'anthropic' });
     const sid = 'rtp-' + 'e'.repeat(32);
     store.recordExchange({
       event_type: 'model.exchange', trace_id: sid, session_id: sid, span_id: 'e1',
@@ -304,7 +305,10 @@ test('a policy that will not parse is reported on the trace instead of reading a
       'default: allow\nrules:\n  - action: deny\n    domain: "https://evil.test"\n');
     const resolve = localEgressResolver({ boxes: {}, cwd: dir });
     assert.match(resolve(null).error, /invalid domain/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally {
+    store?.close(); // Windows cannot delete the temp dir while SQLite holds it open.
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a rule that sets both aliases keeps both, and refuses to drop one', () => {

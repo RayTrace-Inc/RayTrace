@@ -12,6 +12,12 @@ import { startSandboxBridge } from '../proxy/sandbox-bridge.mjs';
 import { doctor } from '../src/commands.mjs';
 import { sandboxReach } from '../src/lima.mjs';
 
+const freePort = () => new Promise((resolve, reject) => {
+  const server = createServer();
+  server.on('error', reject);
+  server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close((err) => (err ? reject(err) : resolve(port))); });
+});
+
 const tempDir = mkdtempSync(join(tmpdir(), 'raytrace-doctor-test-'));
 const oldHome = process.env.RAYTRACE_HOME;
 process.env.RAYTRACE_HOME = tempDir;
@@ -45,7 +51,7 @@ test('checkRunningPid does not delete stale PID file unlike runningPid', () => {
 });
 
 test('sandbox bridge serves GET /raytace/identity', async () => {
-  const bridgePort = 18799;
+  const bridgePort = await freePort();
   const bridge = startSandboxBridge({
     dataDir: tempDir,
     port: bridgePort,
@@ -80,11 +86,6 @@ test('doctor supports both human and --json output modes with matching checks an
   mkdirSync(claudeDir, { recursive: true });
   t.after(() => {
     rmSync(home, { recursive: true, force: true });
-  });
-  const freePort = () => new Promise((resolve, reject) => {
-    const server = createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close((err) => (err ? reject(err) : resolve(port))); });
   });
   const proxyPort = await freePort();
   const bridgePort = await freePort();

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { skipFakeLimactl } from './helpers.mjs';
 
 const REPO = process.cwd();
@@ -85,7 +85,7 @@ console.log('{}');
   assert.equal(started.status, 0, started.stderr);
 
   const res = cli(['sandbox', 'start', 'box1'], {
-    PATH: `${binDir}:${process.env.PATH}`,
+    PATH: `${binDir}${delimiter}${process.env.PATH}`,
     RAYTRACE_LIMACTL: join(binDir, 'limactl'),
     RAYTRACE_BRIDGE_PORT: String(bridgePort),
   });
