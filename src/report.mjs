@@ -135,7 +135,11 @@ export function redactSecrets(text) {
   for (const line of out.split('\n')) {
     if (!AUTH_COMMAND.test(line)) continue;
     const masked = line.replace(BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
-    if (masked !== line) out = out.replace(line, masked);
+    // `masked` is built from the command text, so it can contain `$&`, `` $` ``,
+    // `$'` or `$$`. Passed as a string, `.replace` expands those: `$&` puts the
+    // whole unmasked line -- password included -- back after the masked one.
+    // A function replacement is used verbatim.
+    if (masked !== line) out = out.replace(line, () => masked);
   }
   return { text: out, count };
 }

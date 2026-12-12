@@ -164,3 +164,27 @@ test('extended names do not mask ordinary settings or flag names', () => {
     assert.equal(redactSecrets(command).count, 0, command);
   }
 });
+
+test('a masked curl line keeps $ sequences literal instead of re-inserting itself', () => {
+  // `masked` is built from the command text and was passed to `String.replace`
+  // as a replacement *string*, so JS expanded `$&`, `` $` ``, `$'` and `$$`
+  // inside it. `$&` re-inserted the whole unmasked line -- password and all.
+  const PASS = 'S3cr3tP4ssw0rd!';
+  const cases = [
+    `curl -u admin:${PASS} https://e.com/api`,
+    `curl -u admin:${PASS} https://e.com/api?q=$&`,
+    `curl -u admin:${PASS} https://e.com/api?pid=$$`,
+    `curl -u admin:${PASS} -H $'X-Trace: 1' https://e.com/api\nls -la`,
+  ];
+  for (const command of cases) {
+    const { text, count } = redactSecrets(command);
+    assert.equal(count, 1, command);
+    assert.ok(!text.includes(PASS), `password still present: ${text}`);
+    assert.ok(text.includes('admin:[REDACTED]'), text);
+  }
+  // The `$` sequences themselves survive; only the password is replaced.
+  assert.equal(redactSecrets(`curl -u admin:${PASS} https://e.com/api?q=$&`).text,
+    'curl -u admin:[REDACTED] https://e.com/api?q=$&');
+  assert.equal(redactSecrets(`curl -u admin:${PASS} https://e.com/api?pid=$$`).text,
+    'curl -u admin:[REDACTED] https://e.com/api?pid=$$');
+});
