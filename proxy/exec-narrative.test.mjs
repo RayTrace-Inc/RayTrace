@@ -360,3 +360,17 @@ test('a heredoc only makes a script when an interpreter is what runs it', () => 
   assert.equal(describeCommand("bash <<'E'\necho hi\nE"), 'ran an inline shell script');
   assert.equal(describeCommand("cat > f <<'E'\nx\nE\nnpm test"), 'wrote f, then ran the test script');
 });
+
+test('find says when it ran a command on each match, not only that it looked', () => {
+  // `-delete` was handled, but `-exec` also acts on what it matched. The
+  // command inside cannot be settled from the text (`-exec grep -l` only
+  // reads), so it is named rather than guessed at.
+  assert.equal(describeCommand("find . -name '*.log' -exec rm {} \\;"),
+    'looked for files named *.log under ., and ran a command on each');
+  assert.equal(describeCommand('find . -type f -exec rm -f {} +'),
+    'looked for files under ., and ran a command on each');
+  assert.equal(describeCommand("find . -name '*.log' -execdir echo {} \\;"),
+    'looked for files named *.log under ., and ran a command on each');
+  // A plain find is still only a look.
+  assert.equal(describeCommand("find . -name '*.log'"), 'looked for files named *.log under .');
+});

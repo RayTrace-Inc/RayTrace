@@ -345,9 +345,14 @@ function describeFind(words) {
   const under = root ? ` under ${shortPath(root)}` : '';
   // `-delete` removes what matched, so the step is not only a look.
   const verb = args.includes('-delete') ? 'deleted' : 'looked for';
-  return nameAt >= 0 && args[nameAt + 1]
+  const what = nameAt >= 0 && args[nameAt + 1]
     ? `${verb} files named ${clip(args[nameAt + 1], 40)}${under}`
     : `${verb} files${under}`;
+  // `-exec`, `-execdir`, `-ok` and `-okdir` run a command on every match, so
+  // calling the step a look would hide what it did. What that command is cannot
+  // be settled here (`-exec grep -l` only reads), so it is named, not guessed.
+  const acts = args.some((arg) => /^-(?:exec|ok)(?:dir)?$/.test(arg)) ? ', and ran a command on each' : '';
+  return `${what}${acts}`;
 }
 
 const GIT_PLAIN = {
