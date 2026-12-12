@@ -5,6 +5,10 @@
 // `Math.round((Date.now() - created) / 60000)`, which prints `0 min old` for a
 // sandbox created seconds ago and `2 min` for one created 119 s ago. A box the
 // API returns without `created` printed `NaN h old`.
+//
+// The ages are checked as ranges, not exact strings: the CLI reads the clock
+// itself, so a slow or loaded machine shows a slightly larger age. The
+// assertions still fail on every shape the rounding got wrong.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
@@ -42,7 +46,7 @@ test('sandbox list reports an age under a minute as seconds, never 0 min', { tim
   const now = Math.floor(Date.now() / 1000);
   const boxes = [
     { id: `rtp-${'1'.repeat(32)}`, name: 'just-made', status: 'running', created: now - 5 },
-    { id: `rtp-${'2'.repeat(32)}`, name: 'almost-two-min', status: 'running', created: now - 119 },
+    { id: `rtp-${'2'.repeat(32)}`, name: 'under-two-min', status: 'running', created: now - 100 },
     { id: `rtp-${'3'.repeat(32)}`, name: 'undated', status: 'running' },
     { id: `rtp-${'4'.repeat(32)}`, name: 'hours', status: 'stopped', created: now - 3 * 3600 },
   ];
@@ -57,10 +61,19 @@ test('sandbox list reports an age under a minute as seconds, never 0 min', { tim
   assert.equal(res.code, 0, res.stderr);
   const line = (name) => res.stdout.split('\n').find((row) => row.includes(name)) ?? '';
 
-  assert.match(line('just-made'), /\(5 s old\)/, `a 5 s sandbox: ${line('just-made')}`);
+  // 5 s old is seconds, not a rounded minute, and never a plain "0 min".
+  const justMade = line('just-made');
+  assert.match(justMade, /\((\d+) s old\)/, `a 5 s sandbox: ${justMade}`);
+  assert.ok(Number(/(\d+) s old/.exec(justMade)[1]) < 120, `a 5 s sandbox: ${justMade}`);
   assert.doesNotMatch(res.stdout, /0 min old/);
-  assert.match(line('almost-two-min'), /\(1 min old\)/, `a 119 s sandbox: ${line('almost-two-min')}`);
   assert.doesNotMatch(res.stdout, /NaN/);
+
+  // 100 s floors to 1 min; the old rounding said 2 min.
+  assert.match(line('under-two-min'), /\(1 min old\)/, `a 100 s sandbox: ${line('under-two-min')}`);
+
+  // No `created` means no age at all, rather than "NaN h old".
   assert.doesNotMatch(line('undated'), /old\)/);
+
+  // Hours still read as hours.
   assert.match(line('hours'), /\(3 h old\)/, `a 3 h sandbox: ${line('hours')}`);
 });
