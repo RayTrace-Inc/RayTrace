@@ -53,12 +53,12 @@ const probed = (text, status = 0) => {
 const byLabel = (rows) => Object.fromEntries(rows.map((row) => [row.label, row]));
 
 test('inside WSL2: what is there passes, what is missing says how to fix it', () => {
-  const ready = probed('qemu=/usr/bin/qemu-system-x86_64\nkvm=ok\nnetwork=mirrored\nlima=/home/me/.raytrace/lima/2.2.1/bin/limactl\n');
+  const ready = probed('arch=x86_64\nqemu=/usr/bin/qemu-system-x86_64\nkvm=ok\nnetwork=mirrored\nlima=/home/me/.raytrace/lima/2.2.1/bin/limactl\n');
   assert.ok(wslPreflight('Ubuntu', ready.run).every((row) => row.ok === true));
   // One read-only call, run by sh itself: `wsl --` would let the login shell expand the probe first.
   assert.deepEqual(ready.calls[0].slice(0, 6), ['wsl.exe', '-d', 'Ubuntu', '--exec', 'sh', '-c']);
 
-  const rows = byLabel(wslPreflight('Ubuntu 24.04', probed('qemu=\nkvm=denied\nnetwork=nat\nlima=\n').run));
+  const rows = byLabel(wslPreflight('Ubuntu 24.04', probed('arch=x86_64\nqemu=\nkvm=denied\nnetwork=nat\nlima=\n').run));
   assert.equal(rows['wsl qemu'].ok, false);
   assert.match(rows['wsl qemu'].fix, /wsl -d "Ubuntu 24.04" -- sudo apt install -y qemu-system-x86 qemu-utils/);
   assert.equal(rows['wsl kvm'].ok, false);
@@ -68,6 +68,21 @@ test('inside WSL2: what is there passes, what is missing says how to fix it', ()
   assert.match(rows['wsl networking'].fix, /networkingMode=mirrored/);
   assert.equal(rows['wsl lima'].ok, null);
   assert.match(rows['wsl lima'].detail, /downloads it there/);
+});
+
+test('inside WSL2: QEMU is looked up for the machine it runs on, and the fix names that package', () => {
+  // dash (Ubuntu's sh) stops `command -v a b` after the first name, so the probe asks for one name.
+  const ready = probed('arch=aarch64\nqemu=/usr/bin/qemu-system-aarch64\nkvm=ok\nnetwork=mirrored\nlima=/l\n');
+  const rows = byLabel(wslPreflight('Ubuntu', ready.run));
+  assert.equal(rows['wsl qemu'].ok, true);
+  assert.equal(rows['wsl qemu'].detail, '/usr/bin/qemu-system-aarch64');
+  assert.match(ready.calls[0].at(-1), /command -v qemu-system-\$m 2>/);
+  assert.doesNotMatch(ready.calls[0].at(-1), /command -v \S+ \S+ 2>/);
+
+  const arm = byLabel(wslPreflight('Ubuntu', probed('arch=aarch64\nqemu=\nkvm=ok\nnetwork=mirrored\nlima=/l\n').run));
+  assert.match(arm['wsl qemu'].fix, /sudo apt install -y qemu-system-arm qemu-utils$/);
+  const other = byLabel(wslPreflight('Ubuntu', probed('arch=riscv64\nqemu=\nkvm=ok\nnetwork=mirrored\nlima=/l\n').run));
+  assert.match(other['wsl qemu'].fix, /sudo apt install -y qemu-system qemu-utils$/);
 });
 
 test('inside WSL2: no /dev/kvm is a warning, an unknown mode and a silent distribution are not failures', () => {

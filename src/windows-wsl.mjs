@@ -44,9 +44,15 @@ export function windowsWslAdvice(run = spawnSync) {
   return { ...NO_DISTRO_ADVICE };
 }
 
+// Debian/Ubuntu package with qemu-system-<uname -m>; ARM's aarch64 binary comes with qemu-system-arm.
+const QEMU_PACKAGE = { x86_64: 'qemu-system-x86', aarch64: 'qemu-system-arm' };
+
 // Read-only, one call: what a local sandbox needs inside the distribution.
 const PROBE = [
-  'echo "qemu=$(command -v qemu-system-x86_64 qemu-system-aarch64 2>/dev/null | head -n 1)"',
+  // One name per lookup: dash's `command -v a b` stops after the first name.
+  'm=$(uname -m)',
+  'echo "arch=$m"',
+  'echo "qemu=$(command -v qemu-system-$m 2>/dev/null)"',
   'if [ ! -e /dev/kvm ]; then echo kvm=missing; elif [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo kvm=ok; else echo kvm=denied; fi',
   'echo "network=$(wslinfo --networking-mode 2>/dev/null)"',
   'l=$(command -v limactl 2>/dev/null || ls -d $HOME/.raytrace/lima/*/bin/limactl 2>/dev/null | tail -n 1)',
@@ -56,7 +62,7 @@ const PROBE = [
 export function parseWslProbe(output) {
   const found = {};
   for (const line of decodeWsl(output).split(/\r?\n/)) {
-    const match = line.match(/^(qemu|kvm|network|lima)=(.*)$/);
+    const match = line.match(/^(arch|qemu|kvm|network|lima)=(.*)$/);
     if (match) found[match[1]] = match[2].trim();
   }
   return found;
@@ -78,7 +84,7 @@ export function wslPreflight(distribution, run = spawnSync) {
   const rows = [];
   rows.push(found.qemu
     ? { ok: true, label: 'wsl qemu', detail: found.qemu }
-    : { ok: false, label: 'wsl qemu', detail: `QEMU not found in ${distribution}`, fix: `${shell} -- sudo apt install -y qemu-system-x86 qemu-utils` });
+    : { ok: false, label: 'wsl qemu', detail: `QEMU not found in ${distribution}`, fix: `${shell} -- sudo apt install -y ${QEMU_PACKAGE[found.arch] ?? 'qemu-system'} qemu-utils` });
   if (found.kvm === 'ok') rows.push({ ok: true, label: 'wsl kvm', detail: '/dev/kvm' });
   else if (found.kvm === 'denied') rows.push({ ok: false, label: 'wsl kvm', detail: `no access to /dev/kvm in ${distribution}`, fix: `in ${distribution} (${shell}), run sudo usermod -aG kvm $USER; then wsl --shutdown` });
   else rows.push({ ok: null, label: 'wsl kvm', detail: `no /dev/kvm in ${distribution}: the VM will be very slow (needs Windows 11 and virtualization turned on)` });
