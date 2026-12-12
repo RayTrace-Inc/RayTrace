@@ -18,14 +18,14 @@
  * Sizes are characters; the dashboard turns them into estimated tokens. (The
  * proxy's JSON redaction blanks any field whose name contains "token".)
  */
-import { digest, proposedCommand, textOf } from './experiment-engine.mjs';
+import { callItemMeta, digest, proposedCommand, textOf } from './experiment-engine.mjs';
 import { normalizeGeminiToolName } from './gemini-adapter.mjs';
 import { nativeFileOperation } from './tool-metadata.mjs';
 
 const MAX_EXCERPT_CHARS = 1200;
 const MAX_EVIDENCE_WORDS = 3;
 
-const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use']);
+const callTypes = new Set(['function_call', 'custom_tool_call', 'tool_use', 'tool_call']);
 const resultTypes = new Set(['function_call_output', 'custom_tool_call_output', 'tool_result']);
 
 const geminiPartsText = (parts) => (Array.isArray(parts)
@@ -92,7 +92,7 @@ const itemText = (item) => {
   if (resultTypes.has(item?.type)) return blockOutputText(item.output ?? item.content);
   if (item?.role === 'tool') return blockOutputText(item.content);
   if (callTypes.has(item?.type)) {
-    const raw = item.arguments ?? item.input;
+    const raw = callItemMeta(item).args;
     return typeof raw === 'string' ? raw : raw == null ? '' : JSON.stringify(raw);
   }
   const base = textOf(item) || '';
@@ -296,9 +296,13 @@ export function promptContext(entry, promptText, finalAnswer = '') {
       const prose = (textOf(item) || '').trim();
       if (prose) answers.push({ index, when: when(index), text: prose.slice(0, MAX_EXCERPT_CHARS), chars: prose.length });
     } else if (callTypes.has(item?.type)) {
-      const native = nativeFileOperation(item.name, item.arguments ?? item.input ?? '');
-      calls.set(item.call_id, { index, name: item.name, native,
-        command: native ? `${item.name} ${native.text}` : fullCommand(item.arguments ?? item.input ?? '') });
+      const { callId, name, args } = callItemMeta(item);
+      const rawArgs = args ?? '';
+      const native = nativeFileOperation(name, rawArgs);
+      if (callId && name) {
+        calls.set(callId, { index, name, native,
+          command: native ? `${name} ${native.text}` : fullCommand(rawArgs) });
+      }
     }
     if (Array.isArray(item?.tool_calls)) {
       for (const tc of item.tool_calls) {

@@ -476,3 +476,24 @@ test('prepareStep returns null for non-call output index and full prepared step 
   assert.ok(step.anchors.length > 0);
   assert.equal(step.links.length, step.items.length);
 });
+
+test('segment and actionText support type=tool_call with nested function name and arguments', () => {
+  const entry = {
+    payload: {
+      input: [
+        { type: 'message', role: 'user', content: 'read src/a.ts' },
+        { type: 'tool_call', call_id: 'tc_1', function: { name: 'Read', arguments: '{"file_path":"src/a.ts"}' } },
+        { type: 'function_call_output', call_id: 'tc_1', output: 'const a = 1;' },
+      ],
+    },
+    response: {
+      output: [
+        { type: 'tool_call', call_id: 'tc_2', function: { name: 'Edit', arguments: '{"file_path":"src/a.ts"}' } },
+      ],
+    },
+  };
+  const seg = segment(entry, 0);
+  assert.ok(seg.call);
+  assert.equal(seg.items[1].from, 'Result of Read src/a.ts');
+  assert.equal(actionText(entry.response.output[0]), 'Edit src/a.ts');
+});

@@ -547,3 +547,21 @@ test('promptContext keeps tool_use/tool_calls JSON out of answers and deduplicat
   };
   assert.deepEqual(promptContext(chatEntry, 'Next', '').answers, []);
 });
+
+test('promptContext and contextItemText extract type=tool_call with nested function name and arguments', () => {
+  const entry = {
+    payload: {
+      model: 'gpt-4.1',
+      input: [
+        { type: 'message', role: 'user', content: 'read src/a.ts' },
+        { type: 'tool_call', call_id: 'tc_1', function: { name: 'Read', arguments: '{"file_path":"src/a.ts"}' } },
+        { type: 'function_call_output', call_id: 'tc_1', output: 'const a = 1;' },
+        { type: 'message', role: 'user', content: 'now edit it' },
+      ],
+    },
+  };
+  const ctx = promptContext(entry, 'now edit it', '');
+  assert.deepEqual(ctx.files.map((f) => ({ op: f.op, path: f.path })), [{ op: 'read', path: 'src/a.ts' }]);
+  assert.equal(ctx.file_chars, 'const a = 1;'.length);
+  assert.equal(contextItemText(entry, 1), '{"file_path":"src/a.ts"}');
+});

@@ -20,7 +20,7 @@
  * context but is never a candidate: "the agent said it would" is not a reason.
  * Pure functions; the proxy does the I/O.
  */
-import { digest, textOf } from './experiment-engine.mjs';
+import { callItemMeta, digest, textOf } from './experiment-engine.mjs';
 
 // Bump whenever segmentation, prompts, questions or state shape change: it is
 // part of the cache key, so old answers are never served for a new question.
@@ -36,7 +36,7 @@ const MAX_OWN_NOTE_CHARS = 800;
 const MAX_REQUEST_CHARS = 600;
 const UNSURE_BELOW = 0.5;
 
-const CALL_TYPES = new Set(['function_call', 'custom_tool_call']);
+const CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'tool_call']);
 const RESULT_TYPES = new Set(['function_call_output', 'custom_tool_call_output']);
 
 const clip = (text, max) => {
@@ -58,9 +58,10 @@ function parseArgs(raw) {
 
 /** The call as one readable line, e.g. "Read src/payment/PaymentProcessor.ts". */
 export function actionText(call) {
-  const args = parseArgs(call.arguments ?? call.input);
+  const { name, args: rawArgs } = callItemMeta(call);
+  const args = parseArgs(rawArgs);
   const main = args.command ?? args.file_path ?? args.notebook_path ?? args.pattern ?? args.path ?? args.url ?? args.query ?? args.description;
-  return clip(`${call.name} ${main ?? JSON.stringify(args)}`, 300);
+  return clip(`${name ?? call.name} ${main ?? JSON.stringify(args)}`, 300);
 }
 
 // --- segment -----------------------------------------------------------------------
@@ -72,7 +73,7 @@ export function actionText(call) {
  */
 export function segment(entry, outputIndex) {
   const input = Array.isArray(entry?.payload?.input) ? entry.payload.input : [];
-  const callsById = new Map(input.filter((item) => CALL_TYPES.has(item?.type)).map((item) => [item.call_id, item]));
+  const callsById = new Map(input.filter((item) => CALL_TYPES.has(item?.type)).map((item) => [callItemMeta(item).callId, item]));
   const items = [];
   const instructions = typeof entry?.payload?.instructions === 'string' ? entry.payload.instructions : textOf({ content: entry?.payload?.instructions });
   if (instructions.trim()) items.push({ id: 'sys', kind: 'project', from: 'System prompt', text: instructions, position: -1 });
