@@ -474,6 +474,28 @@ const FLAG_SECRETS = [
   { flag: '--pass', programs: /^redis-cli$/ },
   { flag: '--account-key', programs: /^az$/ },
   { flag: '-pass', programs: /^openssl$/, strip: /^(?:pass:)?/ },
+  // `openssl enc -k PASSWORD` and the raw key `-K HEX`; exact, so `-keyform`,
+  // `-kdf` and `-kfile` stay readable.
+  { flag: '-k', programs: /^openssl$/, exact: true },
+  { flag: '-K', programs: /^openssl$/, exact: true },
+  // Java keystores. `-storepass:env NAME` / `:file` are references: exact skips them.
+  ...['-storepass', '-keypass', '-srcstorepass', '-deststorepass', '-srckeypass', '-destkeypass', '-new']
+    .map((flag) => ({ flag, programs: /^(?:keytool|jarsigner)$/, exact: true })),
+  // Archives: `zip -P PASSWORD`, and 7-Zip's `-pPASSWORD`, which is glued only
+  // (a bare `-p` makes 7z prompt).
+  { flag: '-P', programs: /^(?:zip|unzip|zipcloak)$/, exact: true },
+  { flag: '-p', programs: /^(?:7z|7za|7zr|7zz)$/, glued: true },
+  // `az login -u NAME -p PASSWORD` (a service principal's secret, too).
+  { flag: '-p', programs: /^az$/, needs: /^login$/, exact: true },
+  // `twine upload -u __token__ -p pypi-…`.
+  { flag: '-p', programs: /^twine$/, exact: true },
+  // `gh secret set NAME --body VALUE`; `secret` must be gh's subcommand, so an
+  // issue titled "secret" keeps its `--body`.
+  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
+  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
+  // Samba: `-U user%password`; the user stays, the part after `%` is masked.
+  { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
+  { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   // The secret is the value of a named header, not the argument after `-H`.
   { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
   { flag: '--header', programs: /^curl$/, header: /^cookie\s*:\s*/i },
@@ -490,7 +512,8 @@ const programOf = (word) => {
 /**
  * Secrets behind a named flag of the program that means it, where the generic
  * assignment rule does not reach: `docker login -p`, `mysql -pSECRET`,
- * `redis-cli -a`, `az --account-key`, `openssl -pass pass:` and the value of a
+ * `redis-cli -a`, `az --account-key`, `openssl -pass pass:`, keystore,
+ * archive and `smbclient -U user%password` passwords, and the value of a
  * `Cookie:` header on curl. Scanned linearly; a value is masked, never a flag.
  */
 function redactFlagSecrets(text, bump) {
@@ -514,7 +537,8 @@ function redactFlagSecrets(text, bump) {
         const rule = FLAG_SECRETS[r];
         const seen = state[r];
         if (seen.at < 0) { if (rule.programs.test(word)) seen.at = wordIndex; }
-        else if (rule.needs && !seen.needsSeen && rule.needs.test(word)) seen.needsSeen = true;
+        else if (rule.needs && !seen.needsSeen && rule.needs.test(word)
+          && (!rule.adjacent || wordIndex === seen.at + 1)) seen.needsSeen = true;
       }
     }
     wordIndex += 1;
@@ -559,6 +583,11 @@ function redactFlagSecrets(text, bump) {
       if (rule.needs && !seen.needsSeen) continue;
 
       let valueStart = i + rule.flag.length;
+      // An exact flag is the whole word: `-k` is not the start of `-keyform`.
+      if (rule.exact && valueStart < n) {
+        const next = text.charCodeAt(valueStart);
+        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || next === 61)) continue;
+      }
       if (text.charAt(valueStart) === '=') valueStart += 1;
       const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart)) && !CODE_QUOTE(text.charCodeAt(valueStart));
       // mysql takes the password glued; the spaced form is a port.
@@ -601,6 +630,13 @@ function redactFlagSecrets(text, bump) {
         const vc = text.charCodeAt(valueEnd);
         if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
         valueEnd += 1;
+      }
+      // `user%password`: only what follows the separator is the secret.
+      if (rule.after) {
+        // Searched inside this value only, so the scan stays linear.
+        const sep = text.slice(valueStart, valueEnd).indexOf(rule.after);
+        if (sep < 0) continue;
+        valueStart += sep + 1;
       }
       if (valueEnd - valueStart < 6) continue;
       const value = text.slice(valueStart, valueEnd);
