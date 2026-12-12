@@ -26,7 +26,9 @@ const GEMINI_PATH = /^\/v1(?:beta)?\/models\/[^/]+:(?:stream)?(?:generateContent
 // untouched in Authorization / x-api-key. Only the four API paths are relayed.
 const OPENCODE_ROUTE = /^\/raytace\/opencode\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
 const HERMES_ROUTE = /^\/raytace\/hermes\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
+const AIDER_ROUTE = /^\/raytace\/aider\/([A-Za-z0-9_-]{40,100})(\/.*)$/;
 const OPENCODE_PATH = /^\/v1\/(?:models|responses|chat\/completions|messages)$/;
+const AIDER_PATH = /^\/v1\/(?:models|responses|chat\/completions)$/;
 
 export function startSandboxBridge({
   dataDir,
@@ -76,13 +78,14 @@ export function startSandboxBridge({
       if (!GEMINI_PATH.test(gem[2])) return json(403, { error: 'Unsupported Gemini bridge path.' });
       return relayToProxy(entry, gem[2]);
     }
-    const oc = OPENCODE_ROUTE.exec(pathname) || HERMES_ROUTE.exec(pathname);
+    const aider = AIDER_ROUTE.exec(pathname);
+    const oc = aider || OPENCODE_ROUTE.exec(pathname) || HERMES_ROUTE.exec(pathname);
     if (oc) {
       const entry = await sandboxEntryFor(oc[1]);
       if (!entry) return json(403, { error: 'Unknown sandbox token.' });
       // The provider's baseURL ends at /v1; its requests append their own path.
       const target = oc[2] === '/v1' ? '/v1/models' : oc[2];
-      if (!OPENCODE_PATH.test(target)) return json(403, { error: 'Unsupported agent bridge path.' });
+      if (!(aider ? AIDER_PATH : OPENCODE_PATH).test(target)) return json(403, { error: 'Unsupported agent bridge path.' });
       return relayToProxy(entry, target);
     }
     if (pathname.startsWith('/raytace/external/')) {

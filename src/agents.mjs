@@ -7,4 +7,5 @@ export const AGENTS = {
   gemini: { name: 'Gemini CLI', command: 'gemini --yolo' },
   opencode: { name: 'OpenCode', command: 'opencode --auto' },
   hermes: { name: 'Hermes Agent', command: 'hermes chat' },
+  aider: { name: 'Aider', command: 'aider --no-auto-commits' },
 };
