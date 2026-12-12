@@ -68,7 +68,13 @@ export function localPolicyResolver({ boxes = registry(), cwd = process.cwd() } 
  * a registered local sandbox's run by its project's `.raytrace/egress.yaml` as
  * it is now, wherever the command runs; any other run by the current folder. */
 export function localEgressResolver({ boxes = registry(), cwd = process.cwd() } = {}) {
-  const load = (projectRoot, env) => { try { return loadEgressPolicy({ projectRoot, ...(env ? { env } : {}) }); } catch { return null; } };
+  // The error is kept rather than dropped: a policy that will not parse means
+  // the run is judged by nothing, and a trace that reports "no violations" for
+  // that reason is worse than one that says why.
+  const load = (projectRoot, env) => {
+    try { return loadEgressPolicy({ projectRoot, ...(env ? { env } : {}) }); }
+    catch (error) { return { error: error?.message ?? String(error) }; }
+  };
   return (sandboxId) => {
     const root = sandboxId ? boxes[sandboxId]?.root : null;
     return root ? load(root, {}) : load(cwd);

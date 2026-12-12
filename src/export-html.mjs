@@ -180,11 +180,14 @@ function filesSection(calls) {
   return `${rows.length ? `<table><thead><tr><th>File</th><th>Change</th><th>Lines</th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${big}`;
 }
 
-function networkSection(calls, egressPolicy = null) {
+function networkSection(calls, egressPolicy = null, egressError = null) {
+  const unreadable = egressError
+    ? `<p class="muted">${badge('egress policy unreadable', 'failed')} This run was not judged against any egress policy. <code>${escapeHtml(egressError)}</code></p>`
+    : '';
   const destinations = new Set(calls.flatMap((c) => c.network ?? []));
-  if (!destinations.size) return '<p class="muted">No network destinations were recorded.</p>';
+  if (!destinations.size) return `${unreadable}<p class="muted">No network destinations were recorded.</p>`;
   const denied = new Set(egressPolicy?.denied ?? []);
-  return `<ul class="plain">${[...destinations].sort().map((d) =>
+  return `${unreadable}<ul class="plain">${[...destinations].sort().map((d) =>
     `<li><code>${escapeHtml(d)}</code>${denied.has(d) ? ` ${badge('denied', 'failed')}` : ''}</li>`).join('')}</ul>`;
 }
 
@@ -261,7 +264,7 @@ ${commandsSection(calls)}
 <h2>Files changed</h2>
 ${filesSection(calls)}
 <h2>Network destinations</h2>
-${networkSection(calls, trace.egress_policy)}
+${networkSection(calls, trace.egress_policy, trace.egress_policy_error)}
 </main>
 <footer>Made with RayTrace. This file works offline and loads nothing from the internet.</footer>
 </body>

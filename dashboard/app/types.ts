@@ -233,6 +233,10 @@ export type Trace = {
   redactions?: number;
   /** The egress policy this run was judged by, when its project has one. */
   egress_policy?: EgressSummary;
+  /** Why the project's egress policy could not be read. Set instead of
+   * `egress_policy`, never alongside it: a run judged by no policy says which
+   * rule it choked on rather than looking merely unjudged. */
+  egress_policy_error?: string;
 };
 
 /** One piece of context sent into a model request (a message, instructions,

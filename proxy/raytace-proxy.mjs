@@ -201,14 +201,25 @@ function sandboxPolicyResolver() {
 
 /** The trace view's egress resolver: the project's policy, read from the same
  * sandboxes.json the file policy's resolver uses. It only reports the policy:
- * this build audits what a call reached and blocks nothing. */
-function sandboxEgressResolver() {
+ * this build audits what a call reached and blocks nothing. Built from a data
+ * directory so the resolution rules can be tested without running the proxy. */
+export function sandboxEgressResolverFor(dir) {
   return (sandboxId) => {
+    let root;
     try {
-      const root = JSON.parse(readFileSync(join(dataDir, 'sandboxes.json'), 'utf8'))[sandboxId]?.root;
-      return root ? loadEgressPolicy({ projectRoot: root, env: {} }) : null;
+      root = JSON.parse(readFileSync(join(dir, 'sandboxes.json'), 'utf8'))[sandboxId]?.root;
     } catch { return null; }
+    if (!root) return null;
+    // A project with a policy it cannot read is not a project without one. The
+    // trace view reports the message, so the dashboard says why a run was
+    // judged by nothing instead of showing it as unjudged for no reason.
+    try { return loadEgressPolicy({ projectRoot: root, env: {} }); }
+    catch (error) { return { error: error?.message ?? String(error) }; }
   };
+}
+
+function sandboxEgressResolver() {
+  return sandboxEgressResolverFor(dataDir);
 }
 
 /** The trace view over this proxy's store; a replay is offered for exchanges

@@ -103,6 +103,7 @@ export function formatTraceJson(trace) {
       file_claims: (trace.events ?? []).flatMap((event) => (event.fileClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
       test_claims: (trace.events ?? []).flatMap((event) => (event.testClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
       ...(trace.egress_policy ? { egress_policy: trace.egress_policy } : {}),
+      ...(trace.egress_policy_error ? { egress_policy_error: trace.egress_policy_error } : {}),
       call_verifications: trace.callVerifications ?? [],
     },
   };

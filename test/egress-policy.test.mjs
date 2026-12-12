@@ -19,6 +19,7 @@ test('egress reports apply CIDR rules to resolved addresses without dropping hos
 });
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { localEgressResolver } from '../src/traces.mjs';
 import { sandboxFactPage } from '../proxy/gvisor-forwarder.mjs';
 
 test('parseEgressPolicy defaults to audit, warns on enforce, and rejects invalid rules', () => {
@@ -227,4 +228,45 @@ test('parseEgressPolicy supports multi-line YAML ports lists across indented and
   assert.equal(evaluateEgress(policy, { host: 'registry.npmjs.org', port: 443 }).action, 'allow');
 
   assert.throws(() => parseEgressPolicy('rules:\n  - action: allow\n    domain: a.com\n    ports:\n'), /port list cannot be empty/);
+});
+
+test('a policy that will not parse is reported on the trace instead of reading as clean', async () => {
+  // A resolver used to swallow the parse error and answer null, which the trace
+  // read as "no policy". The run then reported zero violations, and the reason —
+  // a malformed .raytrace/egress.yaml — was nowhere. `localEgressResolver` now
+  // answers { error } and `readTraces` puts it on the trace.
+  const dir = mkdtempSync(join(tmpdir(), 'egress-error-'));
+  try {
+    const store = await openEvidenceStore(join(dir, 'evidence.db'), { provider: 'anthropic' });
+    const sid = 'rtp-' + 'e'.repeat(32);
+    store.recordExchange({
+      event_type: 'model.exchange', trace_id: sid, session_id: sid, span_id: 'e1',
+      timestamp: new Date(Date.UTC(2026, 0, 15, 10)).toISOString(),
+      completed_at: new Date(Date.UTC(2026, 0, 15, 10, 0, 1)).toISOString(),
+      provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      request: { headers: {}, bytes: 10, sha256: 'rq', payload: { model: 'claude', messages: [{ role: 'user', content: 'go' }] } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: 'rs',
+        payload: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 1, output_tokens: 1 } } },
+    });
+
+    // The resolver signalling "found a file, could not read it".
+    const [viaError] = await readTraces(store, { includeHistory: true,
+      egressForSandbox: () => ({ error: 'egress policy line 3: invalid domain "https://x.test"' }) });
+    // Its own key: `egress_policy` is an EgressSummary and the dashboard reads
+    // destinations.length off it unguarded, so it must stay unset here.
+    assert.match(viaError.egress_policy_error, /invalid domain/);
+    assert.equal(viaError.egress_policy, undefined);
+
+    // A resolver that legitimately has no policy stays silent on both keys.
+    const [viaNull] = await readTraces(store, { includeHistory: true, egressForSandbox: () => null });
+    assert.equal(viaNull.egress_policy, undefined);
+    assert.equal(viaNull.egress_policy_error, undefined);
+
+    // And the local resolver keeps the message rather than dropping it.
+    mkdirSync(join(dir, '.raytrace'), { recursive: true });
+    writeFileSync(join(dir, '.raytrace/egress.yaml'),
+      'default: allow\nrules:\n  - action: deny\n    domain: "https://evil.test"\n');
+    const resolve = localEgressResolver({ boxes: {}, cwd: dir });
+    assert.match(resolve(null).error, /invalid domain/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -190,6 +190,16 @@ function EgressSummaryLine({ egress }: { egress: EgressSummary }) {
   </div>;
 }
 
+/** A project with an egress policy that will not parse. The run is judged by
+ * nothing, so it says which rule stopped the policy loading rather than sitting
+ * silently in the same state as a project that never configured one. */
+function EgressPolicyErrorLine({ message }: { message: string }) {
+  return <div className="rt-egress-summary">
+    <span className="rt-flag rt-warn">egress policy unreadable</span>
+    <span>This run was not judged against any egress policy. <code>{message}</code></span>
+  </div>;
+}
+
 /** One row standing in for a run of similar calls while it is collapsed. */
 function GroupRow({ group, trace, open, onToggle }: { group: StepGroup; trace: Trace; open: boolean; onToggle: () => void }) {
   const summary = groupSummary(group, trace);
@@ -311,6 +321,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
     <HumanLabels trace={trace} />
 
     {trace.egress_policy && <EgressSummaryLine egress={trace.egress_policy} />}
+    {trace.egress_policy_error && <EgressPolicyErrorLine message={trace.egress_policy_error} />}
     {graph ? <TraceGraph trace={trace} blocks={blocks} summaries={summaries} onSelectStep={() => setGraph(false)} /> :
       <div className="rt-table-wrap"><table className="rt-table rt-calls">
         <thead><tr><th>#</th><Explained name="Tool" section="tool-categories" /><th>Command</th><th>Agent reported</th><Explained name="Sandbox" section="sandbox-labels" /><th>Ran for</th></tr></thead>

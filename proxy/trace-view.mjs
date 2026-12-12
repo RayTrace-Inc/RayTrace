@@ -261,6 +261,8 @@ export async function readTraces(db, {
   // heuristic (succeeded, based on scanning the result text) wherever no
   // process was tied to the call, e.g. a session run outside the sandbox.
   const egressResolved = new Map(); // trace -> policy, for the run summary below
+  // A malformed .raytrace/egress.yaml used to become "no policy" with nothing said.
+  const egressErrors = new Map();
   for (const trace of grouped.values()) {
     const shownResults = shownResultsByTrace.get(trace.id) || new Set();
     const traceOrigins = [...origins.values()].filter((origin) => origin.trace_id === trace.id);
@@ -328,11 +330,16 @@ export async function readTraces(db, {
     if (activeEgressPolicy === undefined && egressForSandbox) {
       // A resolver that answers nothing (a trace with no local sandbox) is no
       // policy, not a failed read: it may answer null, or not a promise at all.
-      try { activeEgressPolicy = (await egressForSandbox(trace.sandboxId ?? null)) ?? null; } catch { activeEgressPolicy = null; }
+      // A resolver that answers `{ error }` did find a policy and could not read
+      // it, which is the case worth reporting.
+      try {
+        activeEgressPolicy = (await egressForSandbox(trace.sandboxId ?? null)) ?? null;
+        if (activeEgressPolicy?.error) { egressErrors.set(trace, activeEgressPolicy.error); activeEgressPolicy = null; }
+      } catch (err) { activeEgressPolicy = null; egressErrors.set(trace, err?.message ?? String(err)); }
     }
     if (activeEgressPolicy === undefined) {
       try { activeEgressPolicy = loadEgressPolicy({ projectRoot: projectRoot ?? process.cwd() }); }
-      catch { activeEgressPolicy = null; }
+      catch (err) { activeEgressPolicy = null; egressErrors.set(trace, err?.message ?? String(err)); }
     }
     egressResolved.set(trace, activeEgressPolicy);
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
@@ -669,6 +676,14 @@ export async function readTraces(db, {
         rules: (policy.rules ?? []).length, destinations: [...new Set(calls.flatMap((call) => call.network ?? []))].sort(),
         violations: denied.length, denied: denied.map((v) => v.destination) };
     }
+    // A rule the parser could not read means the run is judged by no policy at
+    // all. The message goes on its own key, not inside `egress_policy`: that
+    // shape is `EgressSummary`, and the dashboard reads `destinations.length`
+    // and `denied.includes` off it unguarded (tool-calls-view.tsx). A summary
+    // carrying only an error would throw there. An unset `egress_policy` is
+    // already the documented way to say "judged by nothing".
+    const egressError = egressErrors.get(trace);
+    if (egressError) trace.egress_policy_error = egressError;
   }
   return result;
 }
