@@ -416,3 +416,23 @@ test('find says when it ran a command on each match, not only that it looked', (
   // A plain find is still only a look.
   assert.equal(describeCommand("find . -name '*.log'"), 'looked for files named *.log under .');
 });
+
+test('a leading option is not mistaken for the script a package manager ran', () => {
+  // `npm --prefix app run build` is a build in `app`, but the first word after
+  // the program was taken as the script, so the step read "ran the --prefix
+  // script". Options that take a value carry it along; the script is the first
+  // word that is not an option.
+  assert.equal(describeCommand('npm --prefix app run build'), 'ran the build script');
+  assert.equal(describeCommand('pnpm --filter web test'), 'ran the test script');
+  assert.equal(describeCommand('pnpm -F web test'), 'ran the test script');
+  assert.equal(describeCommand('yarn -s test'), 'ran the test script');
+  assert.equal(describeCommand('npm -w web run lint'), 'ran the lint script');
+  // An option with nothing after it names no script, so the command is shown
+  // as it was written instead of being called a script.
+  assert.equal(describeCommand('npm --version'), null);
+  // The shapes that already worked still read the same.
+  assert.equal(describeCommand('npm test'), 'ran the test script');
+  assert.equal(describeCommand('npm install'), 'installed dependencies');
+  assert.equal(describeCommand('npm run build'), 'ran the build script');
+  assert.equal(describeCommand('npm exec vitest'), 'ran vitest (via npm exec)');
+});
