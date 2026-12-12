@@ -18,6 +18,7 @@ import { basename, join } from 'node:path';
 import { account } from './auth.mjs';
 import { api, call, ApiError, unreachable } from './api.mjs';
 import { betaEnds, betaStatus, formatCreditDeadline } from './beta.mjs';
+import { formatAge } from './text-safe.mjs';
 import { ask, confirm, interactive } from './prompt.mjs';
 import * as local from './local-sandbox.mjs';
 import { applyPolicyToFiles } from './file-policy-enforce.mjs';
@@ -658,8 +659,12 @@ export async function list(flags = {}) {
   if (!boxes.length) { say('No sandboxes. Create one from a Git repository: raytrace sandbox create'); return; }
   for (const box of boxes) {
     // The sandbox's creation time (seconds), or its container's once that is known.
+    // The age is described by the shared `formatAge`, the same helper the local
+    // list, `mcp` and `raytrace share` use (#468): it floors instead of
+    // rounding, prints seconds under a minute, and refuses to print a minus for
+    // a skewed or missing timestamp. A box with no `created` gets no age.
     const created = typeof box.created === 'number' ? box.created * 1000 : Date.parse(box.created);
-    const age = Math.round((Date.now() - created) / 60000);
+    const age = Number.isFinite(created) ? `  (${formatAge(Date.now() - created)} old)` : '';
     const status = box.restoring ? 'restoring' : String(box.status);
     const size = box.size ? `  ${String(box.size).padEnd(6)}` : '';
     const masterTag = box.master_name ? `  master:${box.master_name}${box.master_version ? `@v${box.master_version}` : ''}` : '';
@@ -667,7 +672,7 @@ export async function list(flags = {}) {
     const parentTag = box.parent_sandbox_id ? `  from:${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
     const modelTag = box.model_billing_mode === 'managed' && box.default_model ? `  model:${box.default_model}` : '';
     const beta = box.beta ? `  Beta${betaEnds(box) ? ` (until ${formatCreditDeadline(betaEnds(box))})` : ''}` : '';
-    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${parentTag}${modelTag}${masterTag}${envTag}${beta}  (${age < 120 ? `${age} min` : `${Math.round(age / 60)} h`} old)`);
+    say(`${box.id}  ${status.padEnd(9)}${size}  ${box.name}${parentTag}${modelTag}${masterTag}${envTag}${beta}${age}`);
   }
 }
 
