@@ -18,14 +18,14 @@ import { startSandboxBridge } from '../proxy/sandbox-bridge.mjs';
 import { readToken } from '../proxy/local-token.mjs';
 
 test('opencode is a sandbox agent and the image pins the version it installs', () => {
-  assert.equal(AGENTS.opencode.command, 'opencode');
+  assert.equal(AGENTS.opencode.command, 'opencode --auto');
   const pinned = JSON.parse(readFileSync(new URL('../worker/sandbox/agents.json', import.meta.url), 'utf8'));
   assert.match(pinned.opencode, /^\d+\.\d+\.\d+/);
   const dockerfile = readFileSync(new URL('../worker/sandbox/Dockerfile', import.meta.url), 'utf8');
   assert.match(dockerfile, /ARG OPENCODE_VERSION=/);
   assert.match(dockerfile, /"@opencode\/cli@\$\{OPENCODE_VERSION\}"/);
   const mechanics = readFileSync(new URL('../worker/sandbox/core/mechanics.py', import.meta.url), 'utf8');
-  assert.match(mechanics, /'opencode': \('OpenCode', 'opencode'\)/);
+  assert.match(mechanics, /'opencode': \('OpenCode', 'opencode --auto'\)/);
   assert.match(mechanics, /\/etc\/opencode\/opencode\.json/);
   assert.match(mechanics, /\/raytace\/opencode\/\{token\}\/v1/);
   assert.match(mechanics, /OPENAI_API_KEY/);

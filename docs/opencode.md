@@ -12,7 +12,7 @@ raytrace sandbox create --local --agent opencode
 raytrace connect --opencode
 ```
 
-`AGENTS.opencode` (`src/agents.mjs`) starts `opencode` inside the sandbox container, where `@opencode/cli` is installed alongside Claude Code, Codex, and Gemini CLI (`worker/sandbox/agents.json` & `worker/sandbox/Dockerfile`, pinned by `OPENCODE_VERSION`). Note: we pin `@opencode/cli` rather than the older `opencode-ai` package name found in some docs — on npm, `@opencode/cli` is published by OpenCode's maintainer and points at the project's current repository.
+`AGENTS.opencode` (`src/agents.mjs`) starts `opencode --auto` inside the sandbox container, where `@opencode/cli` is installed alongside Claude Code, Codex, and Gemini CLI (`worker/sandbox/agents.json` & `worker/sandbox/Dockerfile`, pinned by `OPENCODE_VERSION`). Note: we pin `@opencode/cli` rather than the older `opencode-ai` package name found in some docs — on npm, `@opencode/cli` is published by OpenCode's maintainer and points at the project's current repository.
 
 ## Model Calls
 

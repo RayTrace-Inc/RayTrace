@@ -177,7 +177,7 @@ def stage_archive(sid):
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
           'gemini': ('Gemini CLI', 'gemini --yolo'),
-          'opencode': ('OpenCode', 'opencode'),
+          'opencode': ('OpenCode', 'opencode --auto'),
           'hermes': ('Hermes Agent', 'hermes chat')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 # OpenCode's system config (/etc/opencode, which a project file cannot widen):

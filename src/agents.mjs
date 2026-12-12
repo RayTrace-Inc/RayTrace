@@ -5,6 +5,6 @@ export const AGENTS = {
   claude: { name: 'Claude Code', command: 'claude --dangerously-skip-permissions' },
   codex: { name: 'Codex', command: 'codex --dangerously-bypass-approvals-and-sandbox' },
   gemini: { name: 'Gemini CLI', command: 'gemini --yolo' },
-  opencode: { name: 'OpenCode', command: 'opencode' },
+  opencode: { name: 'OpenCode', command: 'opencode --auto' },
   hermes: { name: 'Hermes Agent', command: 'hermes chat' },
 };
