@@ -17,7 +17,7 @@ import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { paths } from './paths.mjs';
 import { portInUse } from './proxy-process.mjs';
-import { windowsWslAdvice } from './windows-wsl.mjs';
+import { GUIDE as WINDOWS_GUIDE, windowsWslAdvice, wslPreflight } from './windows-wsl.mjs';
 
 export const LIMA_VERSION = '2.2.1';
 // Lima's release archives for each host, and their SHA-256 from the release's SHA256SUMS.
@@ -126,6 +126,7 @@ export async function checks({ vmRunning = false, runInVm = null } = {}) {
     const wsl = windowsWslAdvice();
     row(false, 'platform', 'Native Windows cannot run the local sandbox VM; use a WSL2 Linux distribution or a cloud sandbox.', wsl.fix);
     row(null, 'wsl', wsl.detail, wsl.fix);
+    if (wsl.distribution) for (const r of wslPreflight(wsl.distribution)) row(r.ok, r.label, r.detail, r.fix);
   }
   else if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
 
@@ -136,7 +137,7 @@ export async function checks({ vmRunning = false, runInVm = null } = {}) {
   } else {
     row(false, 'lima', lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed',
       platform === 'win32'
-        ? 'Lima has no native Windows build and RayTrace does not download it there; use WSL2 or a cloud sandbox: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md'
+        ? `Lima has no native Windows build and RayTrace does not download it there; use WSL2 or a cloud sandbox: ${WINDOWS_GUIDE}`
         : 'install Lima: https://lima-vm.io/docs/installation/');
   }
 
