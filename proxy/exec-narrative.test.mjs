@@ -348,3 +348,15 @@ test('commands longer than 600 chars truncate in prompt input while keeping full
   assert.equal(entryB.description_source, 'model');
   assert.deepEqual(undescribed([entryA, entryB]), []);
 });
+
+test('a heredoc only makes a script when an interpreter is what runs it', () => {
+  // `git commit -F - <<'E'` and `cat > notes.md <<'E'` carry a heredoc, but the
+  // program is being handed data, not a script. They used to be told as "ran an
+  // inline git script" / "ran an inline cat script" -- a step that never ran.
+  assert.equal(describeCommand("git commit -F - <<'EOF'\nmsg\nEOF"), 'saved the changes as a commit (git commit)');
+  assert.equal(describeCommand('cat > notes.md <<\'EOF\'\nhello\nEOF'), 'wrote notes.md');
+  assert.equal(describeCommand('cat > "my report.md" <<\'EOF\'\nhello\nEOF'), 'wrote my report.md');
+  // An interpreter still reads as a script, and what follows it still counts.
+  assert.equal(describeCommand("bash <<'E'\necho hi\nE"), 'ran an inline shell script');
+  assert.equal(describeCommand("cat > f <<'E'\nx\nE\nnpm test"), 'wrote f, then ran the test script');
+});

@@ -552,6 +552,19 @@ function describeClause(clause) {
   }
 }
 
+/** `cmd <<'E'` … E with the body taken out: the lines between the opener and the
+ * marker are data the command read, and a sentence describes what it did. The
+ * opener line stays, and so does anything after the closing marker. */
+function stripHeredocBody(text) {
+  const opened = text.match(/<<-?\s*['"]?([A-Za-z_][\w]*)['"]?/);
+  if (!opened) return text;
+  const lines = text.split('\n');
+  const closedAt = lines.findIndex((line, index) => index > 0 && line.trim() === opened[1]);
+  // Never closed: the body is the rest of what was written, so keep the opener.
+  if (closedAt < 0) return lines[0];
+  return [lines[0], ...lines.slice(closedAt + 1)].join('\n').trim();
+}
+
 /** `prog - <<'E' … E` plus whatever follows the closing marker. */
 function describeHeredoc(text) {
   const opened = text.match(/<<-?\s*['"]?([A-Za-z_][\w]*)['"]?/);
@@ -562,7 +575,13 @@ function describeHeredoc(text) {
   const opener = clauses.pop() ?? '';
   const prog = shellWords(opener)[0]?.split('/').at(-1) ?? '';
   const before = clauses.length ? describeCommand(clauses.join(' && ')) : null;
-  const inline = `ran an inline ${language[prog] ?? prog ?? ''} script`.replace(/\s+/g, ' ').trim();
+  // Only an interpreter running the heredoc as its program is an inline script.
+  // `git commit -F - <<'E'` and `cat > notes.md <<'E'` carry a heredoc too, but
+  // their program does something else with it; naming them "an inline git
+  // script" invents a step that did not run. Undescribed, they fall through to
+  // the clause rules below, which read the command without the heredoc body.
+  if (!language[prog]) return null;
+  const inline = `ran an inline ${language[prog]} script`;
   const head = before ? `${before}, then ${inline}` : inline;
   const lines = text.split('\n');
   const closedAt = lines.findIndex((line, index) => index > 0 && line.trim() === opened[1]);
@@ -583,7 +602,7 @@ function describeHeredoc(text) {
 export function describeCommand(command) {
   // Strip the shell wrapper, then any quotes it left behind: `sh -c "npm test"`
   // becomes `npm test`, so the rules see the command rather than the quoting.
-  const text = String(command ?? '')
+  let text = String(command ?? '')
     .replace(SHELL_WRAPPER, '')
     .replace(/^(["'])([\s\S]*)\1$/, '$2')
     .trim();
@@ -591,7 +610,15 @@ export function describeCommand(command) {
   // `for c in npm yarn pnpm; do command -v "$c" …; done`: one check, many names.
   const loop = text.match(/^for\s+\w+\s+in\s+([^;]+?)\s*;\s*do\s+command\s+-v\b/);
   if (loop) return `checked which of ${loop[1].split(/\s+/).filter(Boolean).join(', ')} are installed`;
-  if (/<<-?\s*['"]?[A-Za-z_]/.test(text)) { const heredoc = describeHeredoc(text); if (heredoc) return heredoc; }
+  if (/<<-?\s*['"]?[A-Za-z_]/.test(text)) {
+    // An interpreter reading a heredoc is running an inline script.
+    const heredoc = describeHeredoc(text);
+    if (heredoc) return heredoc;
+    // Any other program is being handed data, not a script: describe the
+    // command as written (`cat > notes.md <<'E'` reads like `cat > notes.md`),
+    // and keep whatever follows the closing marker as the next step.
+    text = stripHeredocBody(text);
+  }
   const described = [];
   for (const clause of splitShell(text)) {
     // A pipe's later stages only shape the output (`| head -3`); the work
