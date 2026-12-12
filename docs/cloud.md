@@ -1,12 +1,11 @@
 ---
-title: "Cloud sandboxes"
+title: "Cloud limits and GitHub"
 description: "What is uploaded, Master Sandboxes, Env Profiles, Child Sandboxes, limits and GitHub access."
 ---
 
 A cloud sandbox is the same isolated copy of your project, on RayTrace's
 servers, with sessions recorded for your organization at
-**[app.raytracer.si](https://app.raytracer.si)**. The
-[README](https://github.com/RayTrace-Inc/RayTrace#cloud-sandboxes) has the short setup. This page covers
+**[app.raytracer.si](https://app.raytracer.si)**. For setup, see [Cloud sandboxes](/cloud-sandboxes). This page covers
 what is uploaded, Master Sandboxes, Encrypted Env Profiles, Child Sandboxes,
 limits, GitHub access, and what happens when you are done.
 
@@ -111,5 +110,5 @@ raytrace sandbox create
 The code gives you one free cloud sandbox for 3 days. Codes are single-use and
 expire 3 days after they're issued, and the sandbox's 3 days start when you
 redeem it. Inside it, sign in to Claude Code or Codex with your own account:
-RayTrace records the session and doesn't provide model access. Your account and that sandbox show as **Beta** in the cloud dashboard
+The beta workflow uses your provider account. For paid cloud sandboxes, see [managed models](/commands#models-and-spend). Your account and that sandbox show as **Beta** in the cloud dashboard
 until then.

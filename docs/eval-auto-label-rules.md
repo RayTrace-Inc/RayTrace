@@ -1,4 +1,6 @@
-# Automatic evaluation rules
+---
+title: "Automatic evaluation rules"
+---
 
 The rule functions in `proxy/eval-auto-labels.mjs` evaluate a single recorded
 response item against earlier, attributable evidence. Each function is pure:

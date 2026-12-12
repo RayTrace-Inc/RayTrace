@@ -1,0 +1,66 @@
+---
+title: "Master sandboxes"
+---
+
+Configure compilers, Python virtualenvs, Rust toolchains, or system packages once inside `/opt/env`, publish a versioned snapshot, and spin up pre-warmed child sandboxes in seconds via Copy-on-Write reflinks.
+
+Org admins create and publish Master sandboxes. Every member of your organization can launch sandboxes from any published Master — either layered beneath a Git project or as a **Blank-Master** sandbox with no Git repository at all.
+
+## Create a setup sandbox
+
+Provision a Master setup sandbox with a dedicated `/opt/env` volume, then connect using the setup sandbox ID printed by the create command.
+
+**Your machine (org admin)**
+
+```bash
+raytrace master create py-ml --description "Python 3.12 + PyTorch"
+raytrace connect <setup-sandbox-id>
+```
+
+## Install into /opt/env
+
+Put toolchains, virtualenvs, and package caches under `/opt/env`. Anything outside `/opt/env` (and all agent credentials) is never included in Master snapshots.
+
+**Inside Master setup sandbox**
+
+```bash
+python3 -m venv /opt/env/venv
+/opt/env/venv/bin/pip install torch pytest ruff
+exit
+```
+
+## Publish a versioned snapshot
+
+Snapshot `/opt/env` into an immutable version. Publish again later to cut version 2, 3, and so on without breaking existing sandboxes.
+
+**Your machine (org admin)**
+
+```bash
+raytrace master publish py-ml
+```
+
+## Launch sandboxes from the Master
+
+Run inside a Git repo to upload your project alongside the Master’s `/opt/env`, or run anywhere outside a Git repo for a Blank-Master workspace. You can also choose a Master in the Cloud Dashboard’s **New sandbox** flow.
+
+**Your machine (any org member)**
+
+```bash
+raytrace sandbox create --from-master py-ml --name eval-run
+# Or start without a Git project
+raytrace sandbox create --from-master py-ml --empty --size medium --name blank-experiment
+```
+
+## Master management commands
+
+| Command | What it does |
+| --- | --- |
+| `raytrace master list` | List your organization’s Master sandboxes, active versions, rebuild flags, and storage usage. |
+| `raytrace master inspect <name-or-id>` | Show published snapshot versions, sizes, setup sandbox state, and dependent child sandboxes. |
+| `raytrace master create <name> [--description ...] [--setup-script ...]` | Create a new Master and its admin-only setup sandbox. |
+| `raytrace master publish <name-or-id>` | Publish a new immutable `/opt/env` snapshot version and make it active. |
+| `raytrace master update <name-or-id> [--description ...] [--setup-script ...]` | Update Master metadata or setup script without rebuilding. |
+| `raytrace master rollback <name-or-id> --version <n>` | Roll the active Master pointer back to an earlier published version. |
+| `raytrace master delete <name-or-id>` | Delete a Master and clean up its setup sandbox and unused snapshots. |
+
+**Snapshots hold toolchains, never secrets.** Master snapshots capture `/opt/env` only. Agent sign-ins, `.env` files, and [Env Profiles](/env-profiles) are never stored in a Master snapshot.

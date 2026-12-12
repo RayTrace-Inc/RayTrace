@@ -3,6 +3,8 @@ title: "Labeled dataset export schema"
 description: "The JSONL schema for raytrace export --dataset (1.0.0)."
 ---
 
+<Note>The `--agent` filter is on `main`. Omit this filter when using the npm CLI at 1.3.0.</Note>
+
 `raytrace export --dataset` writes newline-delimited JSON (`.jsonl`), with **one record per tool call** across local recorded sessions. Values pass through `proxy/redact.mjs` before output.
 
 ```sh

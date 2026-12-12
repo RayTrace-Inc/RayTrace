@@ -18,51 +18,112 @@
     "family": "DM Sans"
   },
   "logo": {
-    "light": "/images/logo-wordmark-light.svg",
-    "dark": "/images/logo-wordmark-dark.svg",
+    "light": "/images/raytrace-light.svg",
+    "dark": "/images/raytrace-dark.svg",
     "href": "https://www.raytracer.si"
   },
-  "favicon": "/images/logo.svg",
+  "favicon": "/images/cube.svg",
   "navbar": {
     "links": [
-      { "label": "GitHub", "href": "https://github.com/RayTrace-Inc/RayTrace" },
-      { "label": "Discord", "href": "https://discord.gg/k7VWV5Gac9" }
+      {
+        "label": "SDKs",
+        "href": "/sdk"
+      },
+      {
+        "label": "API reference",
+        "href": "/v1-contract"
+      },
+      {
+        "label": "Integrations",
+        "href": "/mcp"
+      },
+      {
+        "label": "GitHub",
+        "href": "https://github.com/RayTrace-Inc/RayTrace"
+      }
     ],
     "primary": {
       "type": "button",
-      "label": "Try the demo",
-      "href": "https://app.raytracer.si/demo"
+      "label": "Dashboard",
+      "href": "https://app.raytracer.si"
     }
   },
   "navigation": {
     "groups": [
       {
         "group": "Get started",
-        "pages": ["index", "quickstart", "how-it-works", "session", "privacy"]
+        "pages": [
+          "index",
+          "quickstart",
+          "introduction",
+          "how-it-works",
+          "session"
+        ]
       },
       {
-        "group": "Use RayTrace",
-        "pages": ["dashboard", "cloud", "mcp", "windows"]
+        "group": "Sandboxes",
+        "pages": [
+          "local-sandboxes",
+          "cloud-sandboxes",
+          "master-sandboxes",
+          "branching",
+          "env-profiles",
+          "cloud"
+        ]
       },
       {
-        "group": "Policies",
-        "pages": ["file-policy", "egress-policy"]
+        "group": "Evidence",
+        "pages": [
+          "dashboard",
+          "what-we-record",
+          "reading-a-trace",
+          "limitations"
+        ]
       },
       {
-        "group": "Other agents",
-        "pages": ["gemini", "opencode", "hermes"]
+        "group": "Developer tools",
+        "pages": [
+          "sdk",
+          "commands",
+          "v1-contract",
+          "mcp",
+          "external-services"
+        ]
       },
       {
-        "group": "Export and data",
-        "pages": ["export-json", "otlp-export", "dataset-schema", "eval-dataset"]
+        "group": "Coding agents",
+        "pages": [
+          "gemini",
+          "opencode",
+          "hermes"
+        ]
       },
       {
-        "group": "Reference",
-        "pages": ["commands", "v1-contract", "external-services"]
+        "group": "Security and privacy",
+        "pages": [
+          "security",
+          "evidence",
+          "privacy",
+          "file-policy",
+          "egress-policy"
+        ]
       },
       {
-        "group": "Help",
-        "pages": ["limitations", "troubleshooting"]
+        "group": "Exports and evaluations",
+        "pages": [
+          "export-json",
+          "otlp-export",
+          "dataset-schema",
+          "eval-dataset",
+          "eval-auto-label-rules"
+        ]
+      },
+      {
+        "group": "Support",
+        "pages": [
+          "windows",
+          "troubleshooting"
+        ]
       }
     ]
   },

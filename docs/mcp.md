@@ -10,9 +10,7 @@ for you. There is nothing to install first: `npx` downloads the CLI on first use
 Its name in the [MCP Registry](https://registry.modelcontextprotocol.io) is
 `io.github.RayTrace-Inc/raytrace`.
 
-A shorter pointer is in the [README](https://github.com/RayTrace-Inc/RayTrace#set-up-in-your-editor-mcp).
-Local sandboxes need no account; creating one from the CLI is in
-[Create a local sandbox](quickstart.md#create-a-local-sandbox).
+Local sandboxes need no account. To create one from the CLI, follow the [quickstart](/quickstart).
 
 ## 1. Add the server
 

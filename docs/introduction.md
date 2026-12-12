@@ -3,7 +3,10 @@ title: "Introduction"
 description: "See what your coding agents did, rather than what they said they did."
 ---
 
-<img src="/images/watching-eye.gif" alt="The agent said it only read the file. The sandbox saw it wrote to ~/.bashrc, twice." />
+<img className="block dark:hidden" src="/images/eye-light.svg" alt="Example trace. Agent telemetry shows one read of ~/.bashrc. The kernel also records two writes." />
+<img className="hidden dark:block" src="/images/eye-dark.svg" alt="Example trace. Agent telemetry shows one read of ~/.bashrc. The kernel also records two writes." />
+
+This illustration compares an agent report with example file events. In a real session, [check the evidence labels](/reading-a-trace) to see which actions were independently observed.
 
 RayTrace runs Claude Code or Codex in an isolated sandbox, records what actually happened from outside it, and shows the two side by side in a dashboard.
 
@@ -34,7 +37,7 @@ Sandboxing changes both of those problems. The agent works in an isolated copy o
 
 ## How RayTrace sandboxes
 
-Each local sandbox is a Docker container under [gVisor](https://gvisor.dev), inside a Linux VM made with [Lima](https://lima-vm.io). It can't see your machine's files or private networks. A collector outside the sandbox, which the agent can't turn off, records every command, its real exit code, the files it read or changed, and where it connected. Your own files are never changed. Nothing is uploaded.
+Each local sandbox is a Docker container under [gVisor](https://gvisor.dev), inside a Linux VM made with [Lima](https://lima-vm.io). It can't see your machine's files or private networks. A collector outside the sandbox, which the agent can't turn off, records process activity, exit codes and network connections. Project snapshots show file changes. Your own files are never changed. Nothing is uploaded.
 
 The dashboard has two layers:
 

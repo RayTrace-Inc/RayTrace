@@ -1,0 +1,50 @@
+---
+title: "Parent and child sandboxes"
+---
+
+Branch any running or stopped sandbox — on Cloud or Local — into an isolated child sandbox. Clone workspace files and `/opt/env` in seconds with two-pass Copy-on-Write reflinks, explicit inheritance controls, and automatic trace lineage.
+
+Child sandboxes work from the CLI (`raytrace sandbox create --from <parent-id>`), the **Branch** button in both the Cloud Dashboard and Local Dashboard, the MCP server, and the SDKs.
+
+## Branch a cloud sandbox
+
+By default, a child inherits its parent’s live `workspace` and `/opt/env`, starts with a fresh `/home/node`, and carries no secrets or GitHub access unless you opt in.
+
+**Your machine (cloud)**
+
+```bash
+raytrace sandbox create --from <sandbox-id> --name fix-attempt-b
+raytrace sandbox create --from <sandbox-id> --name fix-ro --inherit-git read
+raytrace sandbox create --from <sandbox-id> --name my-branch --inherit workspace,env,auth
+```
+
+## Branch a local sandbox
+
+Pass `--local` to branch any local sandbox on your machine, or click **Branch** on a sandbox card at `http://127.0.0.1:8797`.
+
+**Your machine (local)**
+
+```bash
+raytrace sandbox create --local --from demo-box --name local-try-2
+raytrace sandbox create --local --from demo-box --name fresh-ws --inherit env
+```
+
+## Promote a Playground replay to a live sandbox
+
+Found a winning counterfactual edit in the **Playground**? Click **Open as live sandbox** on any kept Playground replay to branch its modified workspace and `/opt/env` into a full interactive cloud sandbox.
+
+## Exact-set inheritance (`--inherit`)
+
+When you pass `--inherit <scopes>`, you specify the **exact set** of parent capabilities copied to the child (default: `workspace,env`):
+
+| Scope | Default | What it carries over |
+| --- | --- | --- |
+| `workspace` | On | Two-pass Copy-on-Write clone of `/workspace`, plus all parent file guardrails (`restricted`, `watched`) and `blocked` commands. Omit for an empty workspace. |
+| `env` | On | Copy-on-Write clone of the parent’s `/opt/env` volume (when present), preserving Master linkage. |
+| `auth` | Off | **Parent owner only** (403 for other org members, including admins). Copies strictly allowlisted Claude Code and Codex session files — never `.ssh`, `.npmrc`, symlinks, or the parent’s sandbox token. |
+| `secrets` | Off | Inherit the cloud [Env Profile](/env-profiles) if you have access. |
+| `none` | Off | Start with no inherited scopes. Use this value alone. |
+
+Set Git access separately with `--inherit-git none|read|write` on cloud. The default is `none`. See the [command reference](/commands) for combinations with `--empty`.
+
+**Permissions never escalate across generations.** If a parent sandbox has `read`\-only access to a GitHub repository, any child or grandchild requesting `--inherit-git write` is automatically clamped to `read`. Every child also records its `parent_sandbox_id` and `parent_turn_id` (override with `--parent-turn <trace-id>`) so you can trace lineage across runs.

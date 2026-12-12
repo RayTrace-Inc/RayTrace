@@ -1,0 +1,82 @@
+---
+title: "Cloud sandboxes"
+---
+
+Explore a sample session and take the dashboard tour. No account or installation needed.
+
+[Try the interactive demo →](https://app.raytracer.si/demo)
+
+Install RayTrace, sign up from the CLI, create a cloud sandbox from your project, and run your agent there. Then inspect the prompts, tool calls, and executed commands in the hosted dashboard.
+
+You’ll need Node.js 22.16–22.x or 24+, npm, and a Git project. The CLI does not ask you for an API key. To create sandboxes from scripts or CI instead, use the [SDK](/sdk).
+
+[Check cloud limits and GitHub access](/cloud) before uploading a project.
+
+Run these groups in order. Replace `your-project` with your Git project’s path and `cloud-demo` with your sandbox name.
+
+## Install & sign in
+
+Approve the browser sign-in before continuing.
+
+**Your machine**
+
+```bash
+npm install -g @raytrace-cli/cli@latest
+raytrace --version
+raytrace auth login
+```
+
+## Create & connect
+
+Upload your project to a new cloud sandbox. Replace `<sandbox-id>` with the ID printed by the create command.
+
+**Your machine**
+
+```bash
+cd your-project
+raytrace sandbox create --name cloud-demo
+raytrace connect <sandbox-id>
+```
+
+## Run your agent
+
+Claude Code and Codex are preinstalled. Launch one and sign in with your provider account. To run on RayTrace credit instead, see [Models and spend](/commands#models-and-spend).
+
+**Inside sandbox**
+
+```bash
+claude
+```
+
+Prefer Codex? Run `codex` instead.
+
+**Review your run** — Open [app.raytracer.si ↗](https://app.raytracer.si) and select your sandbox to inspect the evidence.
+
+Login prints a short code and opens a browser approval page. Check your account with `raytrace auth status`. Your RayTrace account is separate from your agent provider account.
+
+To create a sandbox in your browser, open [app.raytracer.si](https://app.raytracer.si/?view=sandboxes), sign in, and drop a project folder on the Sandboxes page. Review what would be uploaded before sending it.
+
+| Command | What it does |
+| --- | --- |
+| `raytrace auth login\|status\|logout` | Sign in to RayTrace, inspect your sign-in, or remove it from this machine. |
+| `raytrace sandbox create [--name <name>] [--size small\|medium\|large]` | Upload the current Git project to a new cloud sandbox. Add `--env-profile <name>` to attach encrypted runtime variables, or `--connect` to wire up GitHub. |
+| `raytrace sandbox create --from <parent-id> [--inherit <scopes>]` | Create a child sandbox from a [parent sandbox](/branching) or use `--from-master` for a published [Master sandbox](/master-sandboxes) (use `--from-master <master> --empty` for a blank workspace). |
+| `raytrace sandbox list` | List your cloud sandboxes along with parent lineage, Master version, and size. |
+| `raytrace connect [id]` | Open an interactive terminal in a sandbox (also `raytrace sandbox shell [id]`). Omit the ID only when you have one live sandbox. |
+| `raytrace sandbox start [id] [--size small\|medium\|large]` or `raytrace sandbox stop [id]` | Resume or stop a sandbox; stopping keeps its files and pauses billing. Resize a stopped sandbox on start. |
+| `raytrace sandbox keep-alive [id]` | Hold off cloud idle auto-stop for 60 minutes during a long run. |
+| `raytrace sandbox repos [id] [--add owner/name[:read]] [--remove ...]` | List, attach, or detach GitHub repositories on a sandbox; append `:read` for read-only access. |
+| `raytrace sandbox destroy [id]` | Delete the sandbox and any agent sign-in inside it. You are asked whether to keep traces until your retention date (`--keep-traces` in scripts). Destruction asks you to type the ID to confirm — export any work you want to keep first. |
+| `raytrace help` | Show commands. |
+
+## Remove RayTrace
+
+Destroy any sandboxes you no longer need, sign out, then remove the package:
+
+```bash
+raytrace sandbox destroy <sandbox-id>
+raytrace auth logout
+npm uninstall -g @raytrace-cli/cli
+```
+
+Signing out removes your sign-in from this machine; it does not stop or destroy cloud sandboxes. Recorded sessions are kept for your organization.

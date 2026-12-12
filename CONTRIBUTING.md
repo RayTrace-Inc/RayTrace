@@ -185,8 +185,8 @@ settings in [`.github/leaderboard.json`](.github/leaderboard.json)).
 
 ## Where help is needed
 
-These are real gaps, already named in the README. If an issue for the one you
-want isn't open yet, open one first and say you'd like to take it.
+If there is no open issue for the work you want to do, open one first and
+say you would like to take it.
 
 - **Windows.** Local sandboxes are experimental; Lima isn't downloaded on
   Windows. Honest docs and collected failure reports would help, and so would

@@ -3,26 +3,24 @@ title: "Dashboard"
 description: "What you can do with a recorded session, page by page."
 ---
 
-Cloud sessions are at [app.raytracer.si](https://app.raytracer.si). The local
-dashboard is at `http://127.0.0.1:8797` — open that in your browser for your
-local sandboxes. Every page is
-about one prompt, and they link to each other, so you can go from "what did I
-ask" to "what actually ran" to "what if it had gone differently" in a couple of
-clicks. The screenshots below are from the cloud dashboard, with a session in
-the `raytrace-demo-shop` sandbox.
+Run `raytrace open` to sign in to the local dashboard. For cloud sessions, open [app.raytracer.si](https://app.raytracer.si).
 
-A shorter overview, with every feature listed, is in the [README](session.md).
+The calendar below shows recorded Claude Code prompts in the local dashboard. The remaining screenshots follow the [interactive demo](https://app.raytracer.si/demo), where an agent fixes failing cart and inventory tests in a sample shop.
+
+For a shorter overview, see [What a recorded session shows](/session).
 
 ## Prompts: what you asked, and what came back
 
-![The Prompts page: an activity calendar and the list of prompts, each tagged with where it ran, the model, tool calls and cost](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/prompts.jpg)
+<img className="block dark:hidden" src="/images/prompts-light.png" alt="Recent prompts in a local sandbox with model, tool count and cost for each run" />
+<img className="hidden dark:block" src="/images/prompts-dark.png" alt="Recent prompts in a local sandbox with model, tool count and cost for each run" />
 
 Every prompt you gave the agent, newest first, with an activity calendar on
 top. Each row shows where it ran (Mac, local sandbox or cloud sandbox), the
 model, how many tool calls it took and what it cost. Open one to read the
 answer and a short recap of the run.
 
-![An opened prompt with its recap: what happened, probably why, and what is worth checking, with links to Tool calls, Sandbox evidence and Context](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/prompt-recap.jpg)
+<img className="block dark:hidden" src="/images/prompt-recap-light.png" alt="An opened prompt with the agent’s answer and run recap" />
+<img className="hidden dark:block" src="/images/prompt-recap-dark.png" alt="An opened prompt with the agent’s answer and run recap" />
 
 - **Find a session again:** click a day in the calendar, or add
   `?box=<sandbox id>` to see a single sandbox's prompts.
@@ -34,8 +32,10 @@ answer and a short recap of the run.
 
 The path from your prompt to the answer: one divider for each round trip to the
 model, one row for each tool call it proposed, with the command and what the
-agent says came back, plus tokens, time and cost at each step. A screenshot of
-this page is at the [top of the README](https://github.com/RayTrace-Inc/RayTrace).
+agent says came back, plus tokens, time and cost at each step.
+
+<img className="block dark:hidden" src="/images/tool-calls-light.png" alt="Five tool calls from the first failing test run through two edits and a passing test run" />
+<img className="hidden dark:block" src="/images/tool-calls-dark.png" alt="Five tool calls from the first failing test run through two edits and a passing test run" />
 
 - **Follow its reasoning step by step,** and see where it went in circles.
 - **See where the tokens went:** which steps were the expensive ones.
@@ -51,7 +51,8 @@ this page is at the [top of the README](https://github.com/RayTrace-Inc/RayTrace
 
 ## Sandbox evidence: what actually ran
 
-![Sandbox evidence: each process the sandbox saw run, with its exit code, duration and severity, and a plain-English description](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/sandbox-evidence.jpg)
+<img className="block dark:hidden" src="/images/sandbox-evidence-light.png" alt="Processes observed in the sandbox with exit codes and durations" />
+<img className="hidden dark:block" src="/images/sandbox-evidence-dark.png" alt="Processes observed in the sandbox with exit codes and durations" />
 
 What the agent *says* it ran is in Tool calls. This page is what the sandbox
 itself saw, recorded from outside the agent where it can't be turned off or
@@ -93,7 +94,8 @@ Use it to:
 
 ## Playground: rerun it differently, and compare
 
-![The Playground: pick a step, change the message, files, check command or model, and run forks](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/playground.jpg)
+<img className="block dark:hidden" src="/images/playground-light.png" alt="Playground controls for choosing a step and changing the next run" />
+<img className="hidden dark:block" src="/images/playground-dark.png" alt="Playground controls for choosing a step and changing the next run" />
 
 Pick any step of a session and rerun from there with something changed: an
 earlier tool result removed or edited, a file in the project, the model, or the
@@ -111,7 +113,8 @@ unchanged.
 
 ## Story and Chain of thought: why it did what it did
 
-![Chain of thought: a recap of the run, the likely reason for each step with its share, and what is worth checking](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/chain-of-thought.jpg)
+<img className="block dark:hidden" src="/images/chain-of-thought-light.png" alt="Chain of thought showing the recap and likely reasons for each step" />
+<img className="hidden dark:block" src="/images/chain-of-thought-dark.png" alt="Chain of thought showing the recap and likely reasons for each step" />
 
 **Story** is the short version of a long run. It shows a timeline of only the
 steps that mattered, the single most consequential command pulled out at the
@@ -141,7 +144,10 @@ failures lately.
 
 ## Initial scan: guard the files that matter
 
-![Initial scan: every file of the project grouped by risk level, with counts of watched and restricted files](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/initial-scan.jpg)
+In the cloud dashboard, open **Initial scan** to review file permissions. In the sample shop, the payment configuration is read-only and an edit to `src/cart.js` triggers an alert.
+
+<img className="block dark:hidden" src="/images/initial-scan-light.png" alt="Sample shop files grouped by risk, with the payment configuration restricted" />
+<img className="hidden dark:block" src="/images/initial-scan-dark.png" alt="Sample shop files grouped by risk, with the payment configuration restricted" />
 
 When a project goes into a sandbox, every file is rated from 1 to 5 for how
 risky it is to change, with the reason. Secrets, migrations and deploy
@@ -153,7 +159,8 @@ changes, refused edits, reads, and commands that named them.
 - **Let the agent work freely** while keeping your migrations and CI config
   off-limits.
 
-![Initial scan alerts: watched files such as config/payment-keys.js being read, each seen by the kernel, with the tool that did it](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/initial-scan-alerts.jpg)
+<img className="block dark:hidden" src="/images/initial-scan-alerts-light.png" alt="An alert for an edit to src/cart.js with a link to the recorded step" />
+<img className="hidden dark:block" src="/images/initial-scan-alerts-dark.png" alt="An alert for an edit to src/cart.js with a link to the recorded step" />
 
 - **Get told** when it touches what you care about.
 
@@ -225,8 +232,7 @@ raytrace key              # which keys are set
   [TypeSafe](https://typesafe.ai) key for **Jev**, which ranks Chain of
   thought's reasons with probabilities and rates how severe each command was.
   Without it, causes are listed but unranked. The default model is `jev-latest`
-  (`RAYTACE_TYPESAFE_MODEL`). See [Limitations](limitations.md) in
-  the README.
+  (`RAYTACE_TYPESAFE_MODEL`). See [Limitations and AI features](/limitations).
 - `raytrace key openrouter --remove` removes a key.
 - **Local step summaries (no OpenRouter key):** point Tool calls step
   summaries at any local OpenAI-compatible server (Ollama, LM Studio,

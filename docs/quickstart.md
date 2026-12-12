@@ -12,17 +12,22 @@ npm install -g @raytrace-cli/cli
 # or:  pip install raytrace-cli
 # or:  uv tool install raytrace-cli
 
-cd your-project                              # any Git repository
-raytrace sandbox create --local              # first time: sets up the VM, a few minutes
-raytrace connect your-project --claude       # a terminal in it, with Claude Code running
-raytrace open                                # run in another terminal to open the dashboard
+cd your-project
+raytrace sandbox create --local
+raytrace connect your-project --claude
+```
+
+First-time VM setup can take a few minutes. Once Claude starts, give it a task. Open a second terminal on your machine to inspect the run.
+
+```sh
+raytrace open
 ```
 
 - The sandbox is named after the folder. Use `--name my-box` to choose the name.
 - Use `--codex` instead of `--claude` to start Codex, or leave both off for a plain shell where you run `claude` or `codex` yourself.
 - `connect` prints a link to the dashboard showing only this sandbox's prompts. Run `raytrace open` to open the full local dashboard and sign your browser in. The dashboard is at `http://127.0.0.1:8797` by default. If you set `RAYTACE_PORT` in `~/.raytrace/config.env`, the dashboard is on that port instead.
 
-The npm package needs **Node.js 22.16 or newer** (`node --version`) on macOS or Linux. The PyPI package installs the same CLI with its own Node.js, so you don't need Node on the machine. Where the docs say `npx -y @raytrace-cli/cli@latest` (for example in [MCP setup](/mcp)), use `uvx --from raytrace-cli raytrace` instead.
+The npm package needs **Node.js 22.16–22.x or 24+** (`node --version`) on macOS or Linux. The PyPI package installs the same CLI with its own Node.js, so you don't need Node on the machine. Where the docs say `npx -y @raytrace-cli/cli@latest` (for example in [MCP setup](/mcp)), use `uvx --from raytrace-cli raytrace` instead.
 
 <Tip>
 Or skip the commands and ask your editor's agent: [set up MCP](/mcp), then say "create a local sandbox and connect this repo".
@@ -42,14 +47,29 @@ Or skip the commands and ask your editor's agent: [set up MCP](/mcp), then say "
 
 ## Day to day
 
+Use the name returned by `raytrace sandbox list --local` in place of `my-box`. Leaving the shell keeps the sandbox running. Stopping it keeps the project files.
+
 ```sh
-raytrace sandbox list --local         # your local sandboxes
-raytrace connect my-box --claude      # back in; the sandbox keeps running when you leave
-raytrace open                         # open the local dashboard and sign in
-raytrace sandbox stop my-box          # stop it; its files are kept
+raytrace sandbox list --local
+raytrace connect my-box --claude
+```
+
+Run these commands on your machine to open the dashboard or stop and resume the sandbox.
+
+```sh
+raytrace open
+raytrace sandbox stop my-box
 raytrace sandbox start my-box
-raytrace sandbox destroy my-box       # asks whether to delete its captured logs too
-limactl stop raytrace                 # stop the whole VM to free its 4 GiB of memory
+```
+
+To free the VM’s 4 GiB of memory, use `limactl stop raytrace`. This stops the whole VM.
+
+### Remove a sandbox
+
+Export any work you want to keep before deleting the sandbox workspace.
+
+```sh
+raytrace sandbox destroy my-box
 ```
 
 When you destroy a sandbox, you're asked what to do with its logs:

@@ -1,0 +1,105 @@
+---
+title: "Local sandboxes"
+---
+
+Install the npm package, create a sandbox from a Git project, and launch Claude Code. Then open your local dashboard to inspect the run.
+
+[Watch the local setup walkthrough](https://www.raytracer.si/local-sandbox-setup.html) or follow the commands below.
+
+Run these groups in order. Replace `your-project` with your Git project’s path and `demo-box` with your sandbox name.
+
+## Install & check
+
+Requires Node.js 22.16–22.x or 24+, npm, and Git. The doctor command checks your machine’s prerequisites.
+
+**Your machine**
+
+```bash
+npm install -g @raytrace-cli/cli@latest
+raytrace --version
+raytrace doctor
+```
+
+## Create & connect
+
+Create an isolated copy of your project, then enter its terminal. First-time VM setup may take a few minutes.
+
+**Your machine**
+
+```bash
+cd your-project
+raytrace sandbox create --local --name demo-box
+raytrace connect demo-box
+```
+
+## Run your agent
+
+Launch Claude Code and sign in when prompted. For Codex, run `codex` instead.
+
+**Inside sandbox**
+
+```bash
+claude
+```
+
+## Open the dashboard
+
+Leave the agent first. Exit the sandbox terminal, then open the dashboard on your machine; the sandbox keeps running.
+
+**Inside sandbox**
+
+```bash
+exit
+```
+
+**Your machine**
+
+```bash
+raytrace open
+```
+
+| Command | Run in | What it does |
+| --- | --- | --- |
+| `npm install -g @raytrace-cli/cli@latest` | Your machine | Install or update the CLI. Requires Node.js 22.16–22.x or 24+, npm, and Git. |
+| `raytrace --version` | Your machine | Show the installed CLI version. |
+| `raytrace doctor` | Your machine | Check prerequisites and get instructions for missing requirements. |
+| `cd your-project` | Your machine | Enter your Git project. Replace your-project with its path. |
+| `raytrace sandbox create --local --name demo-box` | Your machine | Copy this project into a new local sandbox named demo-box. First use prepares the VM and preinstalled agents. |
+| `raytrace sandbox create --local --from <parent-id> --name branch-1` | Your machine | Branch a local parent sandbox into an isolated child sandbox (or use the Branch button in the local dashboard). Supports `--inherit workspace,env,auth`. |
+| `raytrace connect demo-box` | Your machine | Open a terminal inside the running sandbox’s isolated project copy. |
+| `claude` | Inside sandbox | Launch Claude Code, then sign in to your Claude account if prompted. |
+| `codex` | Inside sandbox | Alternatively, launch Codex and sign in to your Codex account. |
+| `exit` | Inside sandbox | Leave the sandbox terminal and return to your machine. The sandbox keeps running. |
+| `raytrace open` | Your machine | Open the local dashboard. Select demo-box in Sandboxes to inspect prompts, tool calls, file changes, and network activity. |
+| `raytrace sandbox list --local` | Your machine | List your local sandboxes and their names. |
+| `raytrace sandbox stop demo-box` | Your machine | Stop the sandbox and keep its project files. |
+| `raytrace sandbox start demo-box` | Your machine | Resume the sandbox; connect again to continue working. |
+| `raytrace sandbox destroy demo-box` | Your machine | Delete the sandbox workspace. Export your work first; the CLI asks whether to keep or delete captured logs. |
+| `raytrace stop` | Your machine | Stop the local recorder services, separately from individual sandboxes. |
+| `raytrace start` | Your machine | Start the local recorder services. Restart them if sessions stop appearing after an upgrade. |
+| `raytrace upload logs --sandbox demo-box` | Your machine | Optionally upload this sandbox’s evidence after signing in to RayTrace. Review the dates and size before confirming. |
+| `raytrace help` | Your machine | Show CLI commands and options. |
+
+First-time setup can take several minutes, about 1 GB of downloads, and 4 GiB of memory while the VM runs. Your original project remains on your machine; the agent works in its sandbox copy. Agent provider calls use your provider account, and captured evidence stays local unless you choose to upload it. [Privacy & scope →](/evidence)
+
+## Your machine’s setup
+
+### macOS 13.5+
+
+Uses Apple’s built-in virtualization. The CLI offers to download Lima if needed; Docker and gVisor are installed inside the VM.
+
+### Linux
+
+Install Lima and QEMU and ensure access to `/dev/kvm`. The prerequisite check in the command reference reports missing requirements.
+
+### Older macOS
+
+Install QEMU with `brew install qemu` before creating a sandbox.
+
+### Windows
+
+Use [Windows with WSL2](/windows) for local sandboxes. Native Windows support is experimental.
+
+If sessions do not appear after upgrading, restart the local recorder using the stop and start commands in the reference. If setup fails, inspect `~/.raytrace/logs/sandbox-vm.log`.
+
+[Troubleshoot local sandbox setup](/troubleshooting#first-local-sandbox-setup)

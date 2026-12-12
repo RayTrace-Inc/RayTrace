@@ -1,0 +1,21 @@
+---
+title: "Uploads and scope"
+---
+
+Cloud sandboxes run on RayTrace’s servers. Creating one uploads your project; prompts, requests, answers, tool calls, and executed commands are recorded there for your organization. Organization members can review the sessions in the hosted dashboard. Destroying a sandbox deletes its files and agent sign-ins. On eligible paid plans, use `--keep-traces` to keep recorded evidence until your retention date.
+
+## What leaves your machine
+
+Local sandbox evidence stays on your machine unless you choose to upload it with `raytrace upload logs`. That command shows the sandbox, its dates and size, asks you to confirm, and sends only that sandbox’s evidence, including prompts, model responses, tool calls and kernel-level activity, gzipped. Other sandboxes, your project files and your sign-ins are not included. Credential-shaped fields are withheld when recorded, but prompts and tool output can still contain secrets, so check before you upload. Members of your organization can see what you upload, according to their role. Uploaded evidence is what your machine reported, not evidence RayTrace collected independently, and the dashboard marks it Local.
+
+Your CLI sign-in is kept in the macOS Keychain or Linux secret service, with a file readable only by you as a fallback. `raytrace auth logout` removes the sign-in from your machine; it does not stop or destroy cloud sandboxes.
+
+## Evidence boundaries
+
+A transcript’s reported tool result is separate from independently observed execution evidence. A command starting or exiting successfully is not proof of a correct outcome. RayTrace does not reconstruct a model’s private chain of thought.
+
+## What gets uploaded
+
+Creating a sandbox uploads the files Git would track, including new files not ignored by Git. It excludes `.git`, dependency directories such as `node_modules`, common build output, `.env*`, private keys (`.pem`, `.key`, `.p12`, `.pfx`), and common credential files such as `.npmrc` and `.netrc`. Symlinks are skipped. A folder dropped in the dashboard follows the same rules. Review your files before uploading: exclusions cannot detect secrets embedded in ordinary source files.
+
+**Limits:** a project may be up to 200 MiB and 20,000 files before compression, with no single file over 25 MiB, and 100 MiB once packed; a project over a limit is refused with the files named, and nothing is uploaded. How many live sandboxes you may run depends on your plan (Individual or Team & Enterprise) — see [Pricing](https://www.raytracer.si/pricing.html). Found a bug or have feedback? [Open an issue on GitHub](https://github.com/RayTrace-Inc/RayTrace/issues).

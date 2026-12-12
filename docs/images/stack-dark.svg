@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" color="#cbef77" viewBox="0 0 400 300" aria-hidden="true" fill="none" stroke-linejoin="round">
+<defs>
+<radialGradient id="aura"><stop stop-color="#acff44" stop-opacity=".24"/><stop offset="1" stop-color="#94dd43" stop-opacity="0"/></radialGradient>
+<linearGradient id="top" x2="1" y2="1"><stop stop-color="#25381e"/><stop offset="1" stop-color="#557e2d"/></linearGradient>
+<linearGradient id="face" x2="0" y2="1"><stop stop-color="#203218"/><stop offset="1" stop-color="#10170e"/></linearGradient>
+<pattern id="mesh" width="32" height="18" patternUnits="userSpaceOnUse"><path d="M0 0 32 18M0 18 32 0" stroke="currentColor" opacity=".25" stroke-width=".7"/></pattern>
+<path id="plate" d="M85 182 200 117 315 182 200 247Z"/>
+<g id="pin" fill="currentColor"><circle r="3"/><circle r="7" fill="none" stroke="currentColor" opacity=".32"/></g>
+<g id="logo" stroke="var(--cube-mark,#dbff96)" stroke-linecap="round" stroke-width="1.6"><path d="m10.586 5.414-5.172 5.172m13.172 2.828-5.172 5.172M6 12h12"/><circle cx="12" cy="20" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="4" cy="12" r="2"/></g>
+</defs>
+<ellipse cx="200" cy="160" rx="198" ry="139" fill="url(#aura)"/>
+<g stroke="currentColor" opacity=".5"><path d="M19 218 93 176 93 137 43 109M294 183 359 219M277 140 353 97 353 66M148 106 95 76 60 76M216 233 274 266 325 266M142 220 97 246H59"/><path stroke-dasharray="4 5" d="M11 151 198 45 389 151 200 259Z M130 174V63M270 174V63M200 63V14"/></g>
+<use href="#pin" x="19" y="218"/><use href="#pin" x="359" y="219"/><use href="#pin" x="353" y="66"/><use href="#pin" x="60" y="76"/><use href="#pin" x="325" y="266"/><use href="#pin" x="59" y="246"/>
+<g class="base" stroke="#90b955"><path class="base-edge" fill="#14200f" d="M85 182v13l115 65 115-65v-13"/><use href="#plate" class="base-top" fill="#1e3118"/><use href="#plate" fill="url(#mesh)"/><path d="M200 247v13M85 182v-17M315 182v-17M200 247v-17" stroke-dasharray="3 3"/><use href="#plate" y="-17" class="base-glass" fill="#678d2d" fill-opacity=".24" stroke="#caff71"/><use href="#plate" y="-17" fill="url(#mesh)"/></g>
+<g class="cube brand-cube" stroke="#caff75" stroke-width="1.35"><path d="M121 78 200 33 279 78 200 123Z" class="brand-cube-top" fill="url(#top)"/><path d="M121 78v91l79 45v-91Z" class="brand-cube-left" fill="url(#face)"/><path d="M279 78v91l-79 45v-91Z" class="brand-cube-right" fill="#111e0e"/>
+<use href="#logo" transform="matrix(2.62 1.49 -2.62 1.49 200 42)"/>
+<use href="#logo" transform="matrix(2.55 1.45 0 2.88 130 94)"/>
+<use href="#logo" transform="matrix(2.55 -1.45 0 2.88 209 129)"/></g></svg>

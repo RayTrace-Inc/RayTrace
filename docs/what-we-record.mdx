@@ -1,0 +1,29 @@
+---
+title: "What we record"
+---
+
+Follow what your agent saw, what it tried, and what the sandbox observed. RayTrace stores the session alongside execution evidence so you can investigate the steps behind an answer.
+
+## The agent’s session
+
+Review prompts, model responses, tool calls, and the results returned to the agent. This is the record of the interaction: the instructions it received, the tools it requested, and what those tools reported.
+
+## What ran in the sandbox
+
+Inspect recorded processes, command arguments, start and exit events, exit codes, and timing. A tool call can start several processes; the sandbox evidence lets you follow those processes beyond the agent’s reported result.
+
+## Files and changes
+
+Review file operations reported by the agent’s tools and snapshots of changes inside the project folder. Compare added, edited, and deleted files with the agent’s claims. A built-in read tool is part of the agent’s report; a project snapshot confirms changes, but does not prove which files a program read.
+
+## Network activity
+
+Inspect recorded sandbox network destinations and connection outcomes to understand which services the run contacted. Read this alongside the agent’s requests and results when investigating unexpected activity.
+
+## Where your record lives
+
+Local sandbox evidence stays on your machine unless you choose to upload it. Cloud sandbox evidence is stored on RayTrace for your organization. [Read Privacy & scope](/evidence) for upload details and coverage limits.
+
+**A recorded action is not proof of a correct outcome.** A successful exit code confirms how a process ended. Missing evidence means unknown. RayTrace does not recover a model’s private chain of thought.
+
+[Learn how to read tool categories and sandbox labels →](/reading-a-trace)

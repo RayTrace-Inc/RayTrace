@@ -1,0 +1,127 @@
+---
+title: "Python and TypeScript SDKs"
+---
+
+Create cloud sandboxes, run commands in them, and stop or destroy them from your own scripts, CI jobs, or agents. Every coding-agent session in a sandbox made with the SDK is recorded for your organization, the same as one made with the CLI.
+
+The SDK is a small HTTP client with no dependencies: TypeScript/JavaScript for Node.js 20+, and Python 3.10+. You don’t need the CLI to use it. Its source is in the [open-source repository](https://github.com/RayTrace-Inc/RayTrace/tree/main/sdk).
+
+## Install
+
+Add it to your project, the same as any other library.
+
+**TypeScript / JavaScript**
+
+```bash
+npm install @raytrace-cli/sdk
+```
+
+**Python**
+
+```bash
+pip install raytrace-sdk
+```
+
+## Get an API key
+
+Open [Account → API keys](https://www.raytracer.si/account.html) and create one. It is shown once, so copy it then. Keys belong to your organization; keep them in your environment or your CI’s secret store, never in code.
+
+**Your machine or CI**
+
+```bash
+export RAYTRACE_API_KEY=rtk_...
+```
+
+Cloud sandboxes need an Individual or Team plan and prepaid sandbox credits. See [Pricing](https://www.raytracer.si/pricing.html).
+
+## Create a sandbox and run a command
+
+Upload a project folder, run your tests, and stop the sandbox so billing stops.
+
+**TypeScript / JavaScript**
+
+```typescript
+import RayTrace from '@raytrace-cli/sdk';
+
+const rt = new RayTrace(); // reads RAYTRACE_API_KEY
+
+const sandbox = await rt.sandboxes.create({ name: 'my-app', dir: '.', size: 'small' });
+
+const result = await sandbox.exec('npm test', { timeoutSeconds: 300 });
+console.log(result.exitCode, result.stdout);
+
+await sandbox.stop();
+```
+
+**Python**
+
+```python
+from raytrace_sdk import RayTrace
+
+rt = RayTrace()  # reads RAYTRACE_API_KEY
+
+sandbox = rt.sandboxes.create(name="my-app", directory=".", size="small")
+
+result = sandbox.exec("pytest", timeout_seconds=300)
+print(result.exit_code, result.stdout)
+
+sandbox.stop()
+```
+
+Folder uploads leave out `.git`, `node_modules`, virtualenvs and build output, and never include `.env` files, keys, certificates or credential files.
+
+## Come back to it later
+
+A stopped sandbox keeps its files and costs nothing. Start it again by its ID; one that was archived is restored first.
+
+**TypeScript / JavaScript**
+
+```typescript
+const sandbox = await rt.sandboxes.get('rtp-...');
+await sandbox.start();
+await sandbox.keepAlive(120);   // a long job: hold off the idle stop for 2 hours
+await sandbox.exec('npm run build');
+await sandbox.destroy({ keepTraces: true });
+```
+
+**Python**
+
+```python
+sandbox = rt.sandboxes.get("rtp-...")
+sandbox.start()
+sandbox.keep_alive(120)  # a long job: hold off the idle stop for 2 hours
+sandbox.exec("make build")
+sandbox.destroy(keep_traces=True)
+```
+
+## Reference
+
+| Call (TypeScript, then Python where it differs) | What it does |
+| --- | --- |
+| `rt.sandboxes.create({ name, size, dir, master, envProfile })`<br />`rt.sandboxes.create(name=, size=, directory=, master=, env_profile=)` | New sandbox from a folder, a published Master (even with no folder for a Blank-Master), or an attached Env Profile. Pass `files` or `archive` instead of a folder. Sizes are `small`, `medium`, and `large`. |
+| `sandbox.branch({ name, inheritWorkspace, inheritEnv, inheritAuth, inheritGit, inheritEnvProfile })`<br />`sandbox.branch(name=, inherit_workspace=, inherit_env=, inherit_auth=, inherit_git=, inherit_env_profile=)` | Branch a parent sandbox into an isolated child sandbox with explicit inheritance controls and automatic lineage tracking. |
+| `rt.masters.list()`, `.get(id)`, `.create(...)`, `.publish(id)`, `.update(id, ...)`, `.rollback(id, version)`, `.delete(id)` | Manage organization [Master sandboxes](/master-sandboxes) and versioned `/opt/env` snapshots (admin endpoints for writes). |
+| `rt.envProfiles.list()`, `.create(...)`, `.update(id, ...)`, `.delete(id)`<br />`rt.env_profiles.list()`, `.create(...)`, `.update(id, ...)`, `.delete(id)` | Manage encrypted [Env Profiles](/env-profiles) for your organization. |
+| `rt.sandboxes.create({ repo, ref })`<br />`rt.sandboxes.create(repo=, ref=)` | New sandbox from a Git repository: an HTTPS or SSH URL, or `owner/name` on GitHub. `ref` picks a branch or tag. It is cloned with the `git` and credentials on the machine running your code, so private repositories work wherever `git clone` does. Needs SDK 0.2.0 or later. |
+| `rt.sandboxes.list()` | Your organization’s sandboxes. |
+| `rt.sandboxes.get(id)` | One sandbox by ID. |
+| `sandbox.exec(command, { timeoutSeconds })`<br />`sandbox.exec(command, timeout_seconds=)` | Runs a command in the project folder and waits for it: exit code, stdout, stderr and state. At most 4 commands run at once in one sandbox. |
+| `sandbox.stop()` | Stops the sandbox. Files are kept and billing stops. |
+| `sandbox.start({ size })`<br />`sandbox.start(size=)` | Starts it again, optionally at another size, restoring it first if it was archived. |
+| `sandbox.keepAlive(minutes)`<br />`sandbox.keep_alive(minutes)` | Holds off the idle stop for a long-running job, up to 240 minutes. |
+| `sandbox.destroy({ keepTraces })`<br />`sandbox.destroy(keep_traces=)` | Deletes the sandbox and any agent sign-in inside it. With `keepTraces`, its recorded sessions stay until your retention date. |
+| `sandbox.status`, `sandbox.size` | As of the last call that returned this sandbox. |
+| `rt.usage.get({ days })`<br />`rt.usage.get(days=)` | Credit balance, spend by sandbox and by day, and recent runs. |
+| `rt.apiKeys.create(name)`, `.list()`, `.revoke(id)`<br />`rt.api_keys.create(name)`, `.list()`, `.revoke(id)` | Manage your organization’s API keys. Needs an organization admin. |
+
+## Billing and errors
+
+A running sandbox is paid from your prepaid credits in 15-minute blocks, counted from when it starts. It stops by itself after 15 minutes with no activity, and is never charged while stopped. A failed call throws `RayTraceError` (Python raises it) with the HTTP `status` and a `code`:
+
+| Code | What happened | What to do |
+| --- | --- | --- |
+| `insufficient_balance` | Not enough credit for the next 15 minutes. | Add credits on your [account page](https://www.raytracer.si/account.html). |
+| `recording_plan_required` | Cloud sandboxes need an Individual or Team plan. | Choose a plan on [Pricing](https://www.raytracer.si/pricing.html). |
+| `no_capacity` | No room for that size right now. | Retry shortly, or try a smaller size. |
+
+A missing, expired or revoked key returns 401, and a sandbox outside your organization returns 404. The full HTTP contract is in [the /v1 API reference](https://docs.raytracer.si/v1-contract).

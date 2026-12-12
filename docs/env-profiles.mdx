@@ -1,0 +1,34 @@
+---
+title: "Env Profiles"
+---
+
+Store staging API keys, test database URLs, and shared environment variables once in your organization — encrypted at rest with AES-256-GCM, injected only at exec time, and automatically scrubbed from recorded traces.
+
+## Create and update a profile
+
+Org admins create profiles from a file or key-value flags. Members can use new profiles by default. Pass `--admin-only` to restrict one, or use `raytrace env-profile update staging-api --member-usable` to restore member access.
+
+**Your machine (org admin)**
+
+```bash
+raytrace env-profile create staging-api --from-file .env.staging
+raytrace env-profile update staging-api --set STRIPE_TEST_KEY=sk_test_... --unset OLD_KEY
+```
+
+## Attach to a sandbox
+
+Attach at creation time or swap profiles on an existing sandbox. Values are injected via one-shot `0600` tmpfs files for interactive shells, `sandbox exec`, and owner Playground replays.
+
+**Your machine**
+
+```bash
+raytrace sandbox create --name api-run --env-profile staging-api
+raytrace sandbox env-profile <sandbox-id> staging-api
+raytrace sandbox env-profile <sandbox-id> --detach
+```
+
+## How Env Profiles stay safe
+
+-   **Never baked into containers or snapshots:** Secrets never appear in `docker create`, `docker inspect`, archived filesystems, or Master snapshots.
+-   **Live trace & output redaction:** Any attached secret value (8+ characters, including URL-encoded and base64 encodings) is replaced with `[REDACTED:env:KEY]` in recorded transcripts and command output — including a 15-minute grace window after rotation, detachment, or deletion.
+-   **Share-link isolation:** Public share-link Playground replays never receive Env Profile variables.

@@ -1,7 +1,9 @@
 ---
 title: "Eval dataset and scoring"
-description: "Build eval datasets from recorded traces and score them (1.0.0)."
+description: "Build eval datasets from recorded traces and score them."
 ---
+
+<Note>The `eval` commands are on `main` and are unavailable in the npm CLI at 1.3.0. For labeled tool calls in 1.3.0, use [dataset export](/dataset-schema).</Note>
 
 `raytrace eval export` writes the per-step eval labels of [#230](https://github.com/RayTrace-Inc/RayTrace/issues/230) as a dataset, and `raytrace eval run` scores a set of recorded runs over those labels. Together they close the loop of [#229](https://github.com/RayTrace-Inc/RayTrace/issues/229): evidence becomes labels, labels become a dataset, the dataset becomes a number.
 

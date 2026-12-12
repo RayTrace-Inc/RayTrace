@@ -1,0 +1,69 @@
+---
+title: Overview
+description: Run coding agents in isolation and compare their reports with sandbox evidence.
+mode: wide
+---
+
+<div className="rt-home">
+  <div className="rt-hero">
+    <div>
+      <span className="rt-label">RayTrace docs</span>
+      <div className="rt-title" role="heading" aria-level="1">Your sandbox.<br/><span>Your choice.</span></div>
+      <p>Run coding agents in isolation. Compare what they report with what actually ran.</p>
+      <div className="rt-actions">
+        <a href="/quickstart">Quickstart</a>
+        <a href="https://app.raytracer.si/demo">Interactive demo</a>
+      </div>
+    </div>
+    <div className="rt-art">
+      <img className="block dark:hidden" src="/images/stack-light.svg" alt="" />
+      <img className="hidden dark:block" src="/images/stack-dark.svg" alt="" />
+    </div>
+  </div>
+
+  <h2>Choose your sandbox</h2>
+  <div className="rt-grid">
+    <a href="/local-sandboxes">
+      <span className="rt-label"><Icon icon="desktop" size={23} />01 / Local</span>
+      <span className="rt-name">On your machine</span>
+      <span>Keep your project and evidence local. Start without a RayTrace account.</span>
+      <b>Set up locally →</b>
+    </a>
+    <a href="/cloud-sandboxes">
+      <span className="rt-label"><Icon icon="cloud" size={23} />02 / Cloud</span>
+      <span className="rt-name">On RayTrace</span>
+      <span>Run a hosted sandbox with encrypted secrets and share evidence with your team.</span>
+      <b>Set up in the cloud →</b>
+    </a>
+    <a href="/master-sandboxes">
+      <span className="rt-label"><Icon icon="cubes" size={23} />03 / Masters</span>
+      <span className="rt-name">Master sandboxes</span>
+      <span>Prepare a toolchain once and launch new sandboxes from a versioned snapshot.</span>
+      <b>Create a master →</b>
+    </a>
+    <a href="/branching">
+      <span className="rt-label"><Icon icon="code-branch" size={23} />04 / Branching</span>
+      <span className="rt-name">Parent and child sandboxes</span>
+      <span>Try a different approach in a child sandbox and trace it back to its parent.</span>
+      <b>Branch a sandbox →</b>
+    </a>
+  </div>
+</div>
+
+## Build with RayTrace
+
+<CardGroup cols={2}>
+  <Card title="Python and TypeScript SDKs" icon="code" href="/sdk" />
+  <Card title="Command reference" icon="terminal" href="/commands" />
+  <Card title="API reference" icon="brackets-curly" href="/v1-contract" />
+  <Card title="MCP setup" icon="plug" href="/mcp" />
+</CardGroup>
+
+## Explore the evidence
+
+<CardGroup cols={2}>
+  <Card title="Compare telemetry and kernel evidence" icon="eye" href="/introduction" />
+  <Card title="Your first session" icon="waveform" href="/session" />
+  <Card title="Reading a trace" icon="magnifying-glass" href="/reading-a-trace" />
+  <Card title="Dashboard" icon="table-columns" href="/dashboard" />
+</CardGroup>
