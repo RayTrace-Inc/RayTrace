@@ -40,6 +40,34 @@ test('parseEgressPolicy defaults to audit, warns on enforce, and rejects invalid
   assert.throws(() => parseEgressPolicy('rules:\n  - action: allow\n    domain: "a.*.com"\n'), /wildcard domain/);
 });
 
+test('a domain that can never match is rejected at parse time, not silently ignored', () => {
+  // matchDomain refuses a host containing any of these characters, so a rule
+  // written with a port (or a scheme, or a path) parsed cleanly and then never
+  // matched anything. That is invisible under default: allow, where the lost
+  // rule looks exactly like a destination nobody tried.
+  const reject = [
+    'evil.example.com:443',   // a port belongs in `ports:`, not the domain
+    'user@evil.example.com',
+    '[::1]',
+    'evil.example.com/path',
+    'https://evil.example.com',
+  ];
+  for (const domain of reject) {
+    assert.throws(
+      () => parseEgressPolicy(`rules:\n  - action: deny\n    domain: "${domain}"\n`),
+      /invalid domain/,
+      `${domain} must be rejected`,
+    );
+  }
+  // Real hosts still parse.
+  for (const domain of ['evil.example.com', '*.example.com', '10.0.0.1']) {
+    assert.equal(parseEgressPolicy(`rules:\n  - action: deny\n    domain: "${domain}"\n`).rules.length, 1, domain);
+  }
+  // The documented way to scope a port keeps working, and it blocks.
+  const byPort = parseEgressPolicy('default: allow\nrules:\n  - action: deny\n    domain: evil.example.com\n    ports: [443]\n');
+  assert.equal(evaluateEgress(byPort, { host: 'evil.example.com', port: 443 }).would_block, true);
+});
+
 test('evaluateEgress always sets enforced: false and flags unresolved IPs under domain-allow + default: deny', () => {
   const policy = parseEgressPolicy('mode: enforce\ndefault: deny\nrules:\n  - action: deny\n    cidr: 10.0.0.0/8\n    reason: private network\n  - action: allow\n    domain: "*.github.com"\n    port: 443\n');
   assert.equal(evaluateEgress(policy, { host: 'api.github.com', port: 443 }).action, 'allow');

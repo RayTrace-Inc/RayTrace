@@ -89,7 +89,11 @@ function normalizePorts(rawPort, rawPorts, lineNo) {
 
 function normalizeDomain(raw, lineNo) {
   const d = String(raw ?? '').trim().toLowerCase().replace(/\.+$/, '');
-  if (!d || /\s/.test(d) || d.includes('://') || d.includes('/')) throw new Error(`egress policy line ${lineNo}: invalid domain "${raw}"`);
+  // matchDomain refuses any host containing one of these characters, so a
+  // pattern that carries one is accepted here and then never matches. Reject it
+  // at parse time instead, the way `://` and `/` already are. A port belongs in
+  // the rule's `ports` list, not in the domain.
+  if (!d || /[\s/@?#:[\]]/.test(d) || d.includes('://') || d.includes('/')) throw new Error(`egress policy line ${lineNo}: invalid domain "${raw}"`);
   if (d.includes('*') && (!d.startsWith('*.') || d.slice(2).includes('*'))) {
     throw new Error(`egress policy line ${lineNo}: wildcard domain must be "*.example.com", got "${raw}"`);
   }
