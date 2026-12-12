@@ -756,7 +756,7 @@ class ImageRetryTests(unittest.TestCase):
     """image(): one retry of the docker build (transient network failures
     resume from layer cache); the version check afterwards is not retried."""
 
-    VERSIONS = {'claude_code': '1.0.0', 'codex': '1.0.0', 'gemini_cli': '1.0.0', 'opencode': '1.0.0', 'hermes': '1.0.0'}
+    VERSIONS = {'claude_code': '1.0.0', 'codex': '1.0.0', 'gemini_cli': '1.0.0', 'opencode': '1.0.0', 'hermes': '1.0.0', 'aider': '1.0.0'}
 
     def test_build_failure_is_retried_once(self):
         found = dict(self.VERSIONS)

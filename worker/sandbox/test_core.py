@@ -877,6 +877,19 @@ class HermesSandboxTests(unittest.TestCase):
         self.assertNotIn('OPENAI_API_KEY', cmd)
 
 
+class AiderAgentTests(unittest.TestCase):
+    def test_shell_uses_authenticated_aider_bridge(self):
+        self.assertEqual(mechanics.AGENTS['aider'], ('Aider', 'aider --no-auto-commits'))
+        calls = []
+        with mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799'), \
+                mock.patch('subprocess.run', side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            self.assertEqual(mechanics.shell(SID, agent='aider'), 0)
+        command = calls[0][-1]
+        self.assertIn('/raytace/aider/$(cat /home/node/.raytace/sandbox-token)/v1', command)
+        self.assertIn('aider --no-auto-commits --openai-api-base "$AIDER_URL"', command)
+        self.assertIn('Aider bridge token is unavailable.', command)
+
+
 class StopAgentsTests(unittest.TestCase):
     def test_stop_agents_kills_opencode_and_hermes_as_node_user(self):
         with mock.patch('subprocess.run') as run:

@@ -178,7 +178,8 @@ AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
           'gemini': ('Gemini CLI', 'gemini --yolo'),
           'opencode': ('OpenCode', 'opencode --auto'),
-          'hermes': ('Hermes Agent', 'hermes chat')}
+          'hermes': ('Hermes Agent', 'hermes chat'),
+          'aider': ('Aider', 'aider --no-auto-commits')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 # OpenCode's system config (/etc/opencode, which a project file cannot widen):
 # its two wire formats both reach the bridge, whose relay holds the token and
@@ -1412,6 +1413,8 @@ def shell(sid, agent=None, env_file=None):
     line += 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
     if agent == 'opencode':
         line += f'if [ -f /home/node/.raytace/sandbox-token ]; then OC_URL="{bridge()}/raytace/opencode/$(cat /home/node/.raytace/sandbox-token)/v1"; export OPENAI_BASE_URL="$OC_URL" ANTHROPIC_BASE_URL="$OC_URL"; fi; '
+    if agent == 'aider':
+        line += f'if [ -s /home/node/.raytace/sandbox-token ]; then AIDER_URL="{bridge()}/raytace/aider/$(cat /home/node/.raytace/sandbox-token)/v1"; fi; '
     if agent == 'hermes':
         line += (
             f'if [ -f /home/node/.raytace/sandbox-token ]; then '
@@ -1431,6 +1434,10 @@ def shell(sid, agent=None, env_file=None):
                 'hermes chat --provider custom:raytrace; '
                 'else hermes chat; fi'
             )
+        if agent == 'aider':
+            command = ('if [ -n "$AIDER_URL" ]; then '
+                       'aider --no-auto-commits --openai-api-base "$AIDER_URL"; '
+                       'else echo "Aider bridge token is unavailable." >&2; fi')
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '
     env_args = ['--env-file', str(env_file)] if env_file else []
     return subprocess.run(['docker', 'exec', '-it', *env_args, sid, '/bin/bash', '-c', line+'exec /bin/bash'], check=False).returncode

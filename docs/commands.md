@@ -199,6 +199,7 @@ Scaffold, validate, and test [`.raytrace/files.yaml`](/file-policy) rules from t
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
 | `raytrace hermes [args...]` | Launch [Hermes Agent](/hermes) routed through your local RayTrace proxy. Requires an OpenRouter key (`raytrace setup --openrouter-key <key>`). |
+| `raytrace aider [args...]` | Launch [Aider](https://aider.chat) routed through your local RayTrace proxy. Requires an OpenRouter key (`raytrace setup --openrouter-key <key>`). The `--openai-api-base` and `--openai-api-key` flags are managed by RayTrace and must not be passed manually. |
 | `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`, `local`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
