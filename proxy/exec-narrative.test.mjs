@@ -175,6 +175,7 @@ test('xargs pipe stage is described, not silently dropped', () => {
     null,
   );
   assert.equal(describeCommand('find . | xargs rm | xargs unknown-command'), null);
+  assert.equal(describeCommand('find . | grep important | xargs rm'), null);
 });
 
 test('an unknown command returns null rather than a guess', () => {

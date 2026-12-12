@@ -633,12 +633,12 @@ export function describeCommand(command) {
     let saying = describeClause(stages[0] ?? clause);
     if (saying == null) return null;
     let sawXargs = false;
-    for (const stage of stages.slice(1)) {
+    for (const [index, stage] of stages.slice(1).entries()) {
       const stageWords = shellWords(stage.trim());
       if (stageWords[0] !== 'xargs') continue;
       // A later xargs consumes the earlier stage's output, not its inputs.
       // Without knowing what the earlier command prints, do not guess.
-      if (sawXargs) return null;
+      if (sawXargs || index !== 0) return null;
       sawXargs = true;
       // Flags that consume their next token as a value: skip both.
       const XARGS_VALUE_FLAGS = new Set(['-I', '-n', '-P', '-L', '-s', '-a', '-d',
