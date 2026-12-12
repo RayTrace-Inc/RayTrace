@@ -847,13 +847,15 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const list = [...new Set((externalCallIds ?? []).filter((id) => typeof id === 'string' && id))];
       if (!list.length) return new Map();
       let sql = `SELECT c.external_call_id AS call_id, t.id, t.target_role, t.supplied_path, t.observed_path,
-          t.base_path, t.resolution_status, sc.syscall_name, sc.outcome
+          t.base_path, t.resolution_status, sc.syscall_name, sc.outcome,
+          exit_ev.received_at_ms AS exit_received_at_ms
         FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
         JOIN agent_sessions s ON s.id = e.session_id
         JOIN runtime_attributions a ON a.tool_call_id = c.id AND a.status = 'accepted'
         JOIN runtime_events ev ON ev.id = a.event_id
         JOIN runtime_syscall_calls sc ON sc.process_id = ev.process_id AND sc.sandbox_id = ev.sandbox_id
+        LEFT JOIN runtime_events exit_ev ON exit_ev.id = sc.exit_event_id
         JOIN file_operation_targets t ON t.syscall_call_id = sc.id AND t.sandbox_id = sc.sandbox_id
         WHERE c.external_call_id IN (${marks(list)})`;
       const params = [...list];
@@ -861,10 +863,21 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         sql += ' AND (s.external_session_id = ? OR s.id = ?)';
         params.push(sessionId, sessionId);
       }
-      sql += ' ORDER BY sc.id, t.id';
+      // Exit time is the only chronology the syscall evidence carries; sc.id is
+      // append order, not time. Missing exit evidence sorts last and stays null.
+      sql += ' ORDER BY (exit_ev.received_at_ms IS NULL), exit_ev.received_at_ms, sc.id, t.id';
       const byCall = new Map();
+      const seenByCall = new Map();
       for (const row of q(sql).all(...params)) {
-        if (!byCall.has(row.call_id)) byCall.set(row.call_id, []);
+        if (!byCall.has(row.call_id)) {
+          byCall.set(row.call_id, []);
+          seenByCall.set(row.call_id, new Set());
+        }
+        // Separate accepted attributions can join the same syscall target more
+        // than once; the target is one piece of evidence, not several.
+        const seen = seenByCall.get(row.call_id);
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
         byCall.get(row.call_id).push({
           id: row.id,
           target_role: row.target_role,
@@ -874,6 +887,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
           resolution_status: row.resolution_status,
           syscall_name: row.syscall_name ?? null,
           outcome: row.outcome ?? null,
+          exit_received_at_ms: row.exit_received_at_ms ?? null,
         });
       }
       return byCall;

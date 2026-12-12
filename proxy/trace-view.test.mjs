@@ -318,3 +318,81 @@ test('readTraces classifies tool_call items carrying nested function.name and at
   assert.equal(toolEv.source_call.name, 'Bash');
   assert.equal(toolEv.source_call.arguments, '{"command":"npm test"}');
 });
+
+function claimRows(sandbox, callName, callArguments, answer) {
+  const request = { payload: { model: 'test', input: [] } };
+  return [
+    { span_id: 'first', trace_id: 'trace', session_id: sandbox, provider: 'test', timestamp: '2026-01-01T00:00:00Z',
+      completed_at: '2026-01-01T00:00:01Z', promptTitle: 'edit', request,
+      response: { payload: { output: [{ type: 'function_call', call_id: 'call', name: callName, arguments: callArguments }] } } },
+    { span_id: 'second', trace_id: 'trace', session_id: sandbox, provider: 'test', timestamp: '2026-01-01T00:00:03Z',
+      completed_at: '2026-01-01T00:00:04Z', promptTitle: 'edit', request,
+      response: { payload: { output: [{ type: 'message', content: answer }] } } },
+  ];
+}
+
+function claimDb(rows, targets, extra = {}) {
+  return {
+    exchangeRows: async () => rows,
+    divergence: async () => [],
+    descendants: async () => [],
+    snapshotsForCalls: async () => new Map([['call', { taken_at: '2026-01-01T00:00:02Z', changes: [{ path: 'src/other.js' }] }]]),
+    fileTargetsForCalls: async () => new Map([['call', targets]]),
+    ...extra,
+  };
+}
+
+const claimTarget = (overrides = {}) => ({
+  id: 'target', target_role: 'target', supplied_path: null, observed_path: '/workspace/src/app.js',
+  base_path: null, resolution_status: 'runtime_resolved', syscall_name: 'creat', outcome: 'succeeded',
+  exit_received_at_ms: Date.parse('2026-01-01T00:00:01.500Z'), ...overrides,
+});
+
+const SANDBOX_ID = 'rtp-' + 'a'.repeat(32);
+
+test('runtime file evidence clears a matching claim but does not contradict another path', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `src/app.js`.');
+  let [trace] = await readTraces(claimDb(rows, [claimTarget()]), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+  [trace] = await readTraces(claimDb(rows, [claimTarget({ observed_path: '/workspace/src/other.js' })]), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
+
+test('runtime evidence matches the claim operation and is gated by the syscall exit time', async () => {
+  const remove = claimRows(SANDBOX_ID, 'Bash', '{}', 'Removed `src/app.js`.');
+  let [trace] = await readTraces(claimDb(remove, [claimTarget({ syscall_name: 'unlink' })]), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+  [trace] = await readTraces(claimDb(remove, [claimTarget({ syscall_name: 'unlink', exit_received_at_ms: Date.parse('2026-01-01T00:00:05Z') })]), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+
+  const update = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `src/app.js`.');
+  [trace] = await readTraces(claimDb(update, [claimTarget({ syscall_name: 'unlink' })]), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
+
+test('runtime evidence does not turn an unrecognized claim form into a warning', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Bash', '{}', 'Updated `src\\app.js`.');
+  const [trace] = await readTraces(claimDb(rows, [claimTarget({ observed_path: '/workspace/src/other.js' })]), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+});
+
+test('native write evidence needs a captured successful result', async () => {
+  const rows = claimRows(SANDBOX_ID, 'Write', JSON.stringify({ file_path: 'src/app.js' }), 'Updated `src/app.js`.');
+  const db = (result) => claimDb(rows, [], {
+    toolCallContexts: async () => new Map([['call', { tool_name: 'Write', args: { file_path: 'src/app.js' }, result }]]),
+  });
+
+  let [trace] = await readTraces(db({ is_error: false, content: 'The file has been updated successfully.' }), { includeHistory: true });
+  assert.equal(trace.events.find((event) => event.title === 'Model answer').fileClaims, undefined);
+
+  [trace] = await readTraces(db(null), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+
+  [trace] = await readTraces(db({ is_error: true }), { includeHistory: true });
+  assert.deepEqual(trace.events.find((event) => event.title === 'Model answer').fileClaims,
+    [{ path: 'src/app.js', observedSnapshots: 1 }]);
+});
