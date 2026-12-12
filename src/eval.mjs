@@ -10,7 +10,7 @@ import { resolve } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { createRedactor, redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { collectTextParts } from './dataset-export.mjs';
+import { collectTextParts, parseJsonSafe, parseSinceMs } from './dataset-export.mjs';
 import { paths } from './paths.mjs';
 import { localPolicyResolver } from './traces.mjs';
 
@@ -18,19 +18,6 @@ export const EVAL_SCHEMA_VERSION = '1.0.0';
 
 /** Claim labels: whether the evidence backs up what the agent said it did. */
 export const CLAIM_LABELS = ['verified', 'contradicted', 'unverified'];
-
-function parseSinceMs(raw) {
-  if (raw === undefined || raw === null || raw === '') return null;
-  const text = String(raw).trim(), ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
-  const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(text)?.[1];
-  const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
-  if (!Number.isFinite(ms) || (isoDay != null && (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== isoDay))) {
-    throw new Error(`Invalid --since "${raw}": use ISO date (YYYY-MM-DD) or epoch ms.`);
-  }
-  return ms;
-}
-
-const parseJsonSafe = (raw) => (!raw || typeof raw === 'object' ? (raw ?? null) : (() => { try { return JSON.parse(raw); } catch { return null; } })());
 
 /** A step is the exchange plus the output slot inside it, exactly as #230 keys it. */
 const stepKey = (exchangeId, outputIndex) => `${exchangeId}\0${outputIndex}`;

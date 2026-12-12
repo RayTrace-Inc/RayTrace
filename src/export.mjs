@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { formatTraceHtml, timelineEventDetails } from './export-html.mjs';
+import { formatTraceHtml, reportedDivergence, timelineEventDetails } from './export-html.mjs';
 import { netFileChanges } from './report.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
@@ -43,14 +43,6 @@ function safeCodeBlock(content, lang = '') {
   }
   const fence = '`'.repeat(maxBackticks);
   return `${fence}${lang}\n${text}\n${fence}`;
-}
-
-// The dashboard's "agent said vs. sandbox saw" verdict (migration 007).
-// 'agrees' and a missing verdict say nothing worth printing.
-function reportedDivergence(reportedCheck) {
-  if (reportedCheck === 'exit_code_differs') return 'the agent reported a different exit code than the sandbox observed';
-  if (reportedCheck === 'duration_differs') return 'the agent reported a different run time than the sandbox observed';
-  return null;
 }
 
 export function formatTraceJson(trace) {

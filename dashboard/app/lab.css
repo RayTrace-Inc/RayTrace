@@ -127,11 +127,6 @@ main.app-shell .prompt-details summary { cursor: pointer; color: light-dark(#115
 main.app-shell .prompt-details p { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: light-dark(#41463a,#c6cdbd); line-height: 1.6; }
 .graph-open-button { border: 1px solid light-dark(#a9b1a1,#67705e); border-radius: 6px; background: light-dark(#e4e9dd,#31352c); color: light-dark(#11528b,#a9d6fd); padding: 8px 12px; font-size: 14px; cursor: pointer; }
 .graph-open-button:disabled { opacity: .5; cursor: not-allowed; }
-.request-metrics { padding: 16px 24px; border-bottom: 1px solid light-dark(#cfd6c6,#474d40); }
-.metric-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.metric-summary span, .metric-summary small { display: block; color: light-dark(#494f42,#bec6b6); font-size: 12px; }
-.metric-summary strong { display: block; font-size: 22px; margin: 6px 0; }
-@media(max-width: 500px) { .metric-summary { grid-template-columns: 1fr; } }
 .compare-entry { padding: 12px 24px 0; }
 .run-compare-panel[data-slot="sheet-content"] { width: min(1180px, 100vw); max-width: 100vw; background: light-dark(#fbfdf8,#151713); color: light-dark(#151713,#f1f4ed); border-color: light-dark(#bac2b2,#5a6251); }
 .run-compare-panel [data-slot="sheet-header"] { padding: 24px 54px 0 24px; }

@@ -142,7 +142,7 @@ function commandText(call) {
 
 // The dashboard's "agent said vs. sandbox saw" verdict (migration 007):
 // 'agrees' and a missing verdict say nothing worth printing.
-function reportedDivergence(reportedCheck) {
+export function reportedDivergence(reportedCheck) {
   if (reportedCheck === 'exit_code_differs') return 'the agent reported a different exit code than the sandbox observed';
   if (reportedCheck === 'duration_differs') return 'the agent reported a different run time than the sandbox observed';
   return null;
