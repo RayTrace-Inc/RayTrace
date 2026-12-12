@@ -54,9 +54,13 @@ export function zoomToBucket(state: SearchState, start: number, bucketMs: number
 
 const FIELD_ALIAS_GROUPS: Record<string, string[]> = {
   outcome: ['outcome', 'status'],
+  status: ['outcome', 'status'],
   exit_code: ['exit_code', 'exit'],
+  exit: ['exit_code', 'exit'],
   http_status: ['http_status', 'http'],
+  http: ['http_status', 'http'],
   signature: ['signature', 'sig'],
+  sig: ['signature', 'sig'],
 };
 
 function splitPipePrefix(query: string): [string, string | null] {
@@ -71,13 +75,13 @@ function splitPipePrefix(query: string): [string, string | null] {
 /** Replace (or append) a facet filter while removing any field aliases and preserving pipes. */
 export function withFilter(query: string, field: string, value: string): string {
   const [head, pipe] = splitPipePrefix(query);
-  const aliases = FIELD_ALIAS_GROUPS[field] ?? [field];
+  const aliases = FIELD_ALIAS_GROUPS[field.toLowerCase()] ?? [field];
   // Split only on unquoted whitespace, retaining the original quoted text.
   // Whole-token matching keeps filter-shaped words inside phrases literal.
   const tokens = head.match(/(?:[^\s"]|"[^"]*(?:"|$))+/g) ?? [];
   const cleaned = tokens.filter((token) => {
     const bare = token.replace(/^-/, '').toLowerCase();
-    if (field === 'outcome' && /^(?:failed|failure)$/.test(bare)) return false;
+    if (aliases.includes('outcome') && /^(?:failed|failure)$/.test(bare)) return false;
     return !aliases.some((alias) => bare.startsWith(`${alias}:`));
   }).join(' ');
   const formatted = /[\s|]/.test(value) ? `"${value.replace(/"/g, '')}"` : value;

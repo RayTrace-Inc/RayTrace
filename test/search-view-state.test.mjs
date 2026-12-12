@@ -77,6 +77,11 @@ test('SearchView withFilter strips field aliases and bare failed tokens while ke
   assert.equal(withFilter('-failed tool:Bash', 'outcome', 'ok'), 'tool:Bash outcome:ok');
   assert.equal(withFilter('-failure -status:ok model:gpt-5', 'outcome', 'failed'), 'model:gpt-5 outcome:failed');
   assert.equal(withFilter('exit:127 | stats count by tool', 'exit_code', '1'), 'exit_code:1 | stats count by tool');
+  assert.equal(withFilter('outcome:failed', 'status', 'ok'), 'status:ok');
+  assert.equal(withFilter('failed tool:Bash', 'status', 'ok'), 'tool:Bash status:ok');
+  assert.equal(withFilter('exit_code:1', 'exit', '0'), 'exit:0');
+  assert.equal(withFilter('http_status:500', 'http', '200'), 'http:200');
+  assert.equal(withFilter('signature:abc', 'sig', 'xyz'), 'sig:xyz');
 
   const t1 = Date.UTC(2026, 11, 10, 9, 0);
   const t2 = Date.UTC(2026, 11, 10, 15, 0);
