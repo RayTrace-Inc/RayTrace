@@ -19,8 +19,18 @@ function runCliPiped(args, home, cliPath = CLI) {
     const errChunks = [];
     child.stdout.on('data', (chunk) => outChunks.push(chunk));
     child.stderr.on('data', (chunk) => errChunks.push(chunk));
-    child.on('error', reject);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, 15_000);
+    child.on('error', (error) => { clearTimeout(timeout); reject(error); });
     child.on('close', (code) => {
+      clearTimeout(timeout);
+      if (timedOut) {
+        reject(new Error(`CLI timed out: ${args.join(' ')}`));
+        return;
+      }
       resolve({
         code,
         stdout: Buffer.concat(outChunks).toString('utf8'),
@@ -30,87 +40,92 @@ function runCliPiped(args, home, cliPath = CLI) {
   });
 }
 
-test('CLI flushes piped stdout larger than 64 KiB before exiting for traces and export', async () => {
+test('CLI flushes piped stdout larger than 64 KiB before exiting for traces and export', { timeout: 60_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'raytrace-stdout-drain-'));
   try {
     const store = openEvidenceStore(join(home, 'evidence.db'));
-    const sessionId = 'rtp-0123456789abcdef0123456789abcdef';
+    let largeTraceId;
     const turnCount = 160;
-    const baseMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const largeCallCount = 6;
+    try {
+      const sessionId = 'rtp-0123456789abcdef0123456789abcdef';
+      const baseMs = Date.parse('2026-12-10T10:00:00.000Z');
 
-    // 160 turns produce ~95 KiB for `traces --limit 200 --json`.
-    for (let i = 0; i < turnCount; i += 1) {
-      const ts = new Date(baseMs + i * 1000).toISOString();
-      const completed = new Date(baseMs + i * 1000 + 250).toISOString();
+      // 160 turns produce ~95 KiB for `traces --limit 200 --json`.
+      for (let i = 0; i < turnCount; i += 1) {
+        const ts = new Date(baseMs + i * 1000).toISOString();
+        const completed = new Date(baseMs + i * 1000 + 250).toISOString();
+        store.recordExchange({
+          event_type: 'model.exchange',
+          session_id: sessionId,
+          span_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+          timestamp: ts,
+          completed_at: completed,
+          provider: 'anthropic',
+          route: '/v1/messages',
+          method: 'POST',
+          request: {
+            payload: {
+              model: 'claude-sonnet-4-5',
+              messages: [{ role: 'user', content: `Prompt ${i}: verify piped stdout flush across large responses` }],
+            },
+          },
+          response: {
+            status: 200,
+            payload: {
+              id: `msg_${i}`,
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet-4-5',
+              content: [{ type: 'text', text: `Reply ${i}` }],
+              stop_reason: 'end_turn',
+            },
+          },
+        });
+      }
+
+      // One large trace (> 90 KiB JSON / JSONL) for `export <id> --format json` and `export --dataset`.
+      const largeSpan = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+      const bigText = 'x'.repeat(18_000);
+      const largeCalls = Array.from({ length: largeCallCount }, (_, idx) => ({
+        type: 'tool_use',
+        id: `call_large_${idx}`,
+        name: 'Bash',
+        input: { command: `echo ${bigText.slice(0, 15_000)}_${idx}` },
+      }));
       store.recordExchange({
         event_type: 'model.exchange',
         session_id: sessionId,
-        span_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-        timestamp: ts,
-        completed_at: completed,
+        span_id: largeSpan,
+        timestamp: new Date(baseMs + 500_000).toISOString(),
+        completed_at: new Date(baseMs + 500_500).toISOString(),
         provider: 'anthropic',
         route: '/v1/messages',
         method: 'POST',
         request: {
           payload: {
             model: 'claude-sonnet-4-5',
-            messages: [{ role: 'user', content: `Prompt ${i}: verify piped stdout flush across large responses` }],
+            messages: [{ role: 'user', content: 'Run large export test' }],
           },
         },
         response: {
           status: 200,
           payload: {
-            id: `msg_${i}`,
+            id: 'msg_large',
             type: 'message',
             role: 'assistant',
             model: 'claude-sonnet-4-5',
-            content: [{ type: 'text', text: `Reply ${i}` }],
-            stop_reason: 'end_turn',
+            content: largeCalls,
+            stop_reason: 'tool_use',
           },
         },
       });
+      largeTraceId = store.db.prepare(
+        'SELECT turn_id FROM agent_exchanges WHERE id = ?',
+      ).get(largeSpan).turn_id;
+    } finally {
+      store.close();
     }
-
-    // One large trace (> 90 KiB JSON / JSONL) for `export <id> --format json` and `export --dataset`.
-    const largeSpan = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
-    const bigText = 'x'.repeat(18_000);
-    const largeCalls = Array.from({ length: 6 }, (_, idx) => ({
-      type: 'tool_use',
-      id: `call_large_${idx}`,
-      name: 'Bash',
-      input: { command: `echo ${bigText.slice(0, 15_000)}_${idx}` },
-    }));
-    store.recordExchange({
-      event_type: 'model.exchange',
-      session_id: sessionId,
-      span_id: largeSpan,
-      timestamp: new Date(baseMs + 500_000).toISOString(),
-      completed_at: new Date(baseMs + 500_500).toISOString(),
-      provider: 'anthropic',
-      route: '/v1/messages',
-      method: 'POST',
-      request: {
-        payload: {
-          model: 'claude-sonnet-4-5',
-          messages: [{ role: 'user', content: 'Run large export test' }],
-        },
-      },
-      response: {
-        status: 200,
-        payload: {
-          id: 'msg_large',
-          type: 'message',
-          role: 'assistant',
-          model: 'claude-sonnet-4-5',
-          content: largeCalls,
-          stop_reason: 'tool_use',
-        },
-      },
-    });
-    const largeTraceId = store.db.prepare(
-      'SELECT turn_id FROM agent_exchanges WHERE id = ?',
-    ).get(largeSpan).turn_id;
-    store.close();
 
     const tracesRes = await runCliPiped(['traces', '--limit', '200', '--json'], home);
     assert.equal(tracesRes.code, 0, tracesRes.stderr);
@@ -129,7 +144,7 @@ test('CLI flushes piped stdout larger than 64 KiB before exiting for traces and 
     assert.equal(datasetRes.code, 0, datasetRes.stderr);
     assert.ok(Buffer.byteLength(datasetRes.stdout, 'utf8') > 65_536, 'expected > 64 KiB dataset JSONL');
     const lines = datasetRes.stdout.trim().split('\n');
-    assert.equal(lines.length, largeCalls.length);
+    assert.equal(lines.length, largeCallCount);
     for (const line of lines) {
       const rec = JSON.parse(line);
       assert.equal(rec.trace_id, largeTraceId);
