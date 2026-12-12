@@ -817,6 +817,24 @@ class ForwarderUpstreamTests(unittest.TestCase):
         self.vm.unlink()
         self.assertEqual(network.forward_to(), network.LIMA_HOST)
 
+    def test_empty_upstream_falls_through_to_the_lima_host(self):
+        self.upstream.write_text('')
+        self.assertEqual(network.resolver(), network.LIMA_HOST)
+
+    def test_whitespace_only_upstream_falls_through_to_the_lima_host(self):
+        self.upstream.write_text('   \n')
+        self.assertEqual(network.resolver(), network.LIMA_HOST)
+
+    def test_missing_upstream_with_foreign_resolv_uses_that_resolver(self):
+        self.upstream.unlink()
+        (Path(self.folder.name) / 'sandbox-resolv.conf').write_text('nameserver 10.20.30.40\n')
+        self.assertEqual(network.resolver(), '10.20.30.40')
+
+    def test_single_token_resolv_falls_through_to_the_lima_host(self):
+        self.upstream.unlink()
+        (Path(self.folder.name) / 'sandbox-resolv.conf').write_text('nameserver\n')
+        self.assertEqual(network.resolver(), network.LIMA_HOST)
+
     def test_a_chosen_resolver_is_used_as_is(self):
         self.vm.write_text('nameserver 192.168.5.3\n')
         os.environ['RAYTACE_DNS'] = '8.8.8.8'

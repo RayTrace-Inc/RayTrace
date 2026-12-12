@@ -1,6 +1,7 @@
 """Dedicated VM firewall: agent egress cannot reach private networks or VM services."""
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 # Lima's user-mode network provides DNS at this address, and the Mac's model
@@ -41,11 +42,24 @@ def resolver():
     # (169.254.169.254 on GCP), which the rules below must keep blocked.
     if os.environ.get('RAYTACE_DNS'):
         return os.environ['RAYTACE_DNS']
+    try:
+        words = UPSTREAM.read_text().split()
+    except OSError:
+        words = []
+    if words:
+        return words[0]
     if UPSTREAM.exists():
-        return UPSTREAM.read_text().split()[0]
+        # A truncated write (or hand edit) leaves a file that parses to
+        # nothing; fall through instead of raising IndexError and let the
+        # fresh value below overwrite it on this run.
+        print(f'RayTrace: ignoring unparseable {UPSTREAM}', file=sys.stderr)
+    try:
+        names = RESOLV.read_text().split()
+    except OSError:
+        names = []
     # A host set up before the forwarder: its sandboxes asked the resolver themselves.
-    if RESOLV.exists() and RESOLV.read_text().split()[1] != GATEWAY:
-        return RESOLV.read_text().split()[1]
+    if len(names) > 1 and names[1] != GATEWAY:
+        return names[1]
     return LIMA_HOST
 
 
