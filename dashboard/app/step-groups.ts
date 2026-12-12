@@ -22,8 +22,8 @@ export function callArgs(trace: Trace, call: CallVerification): Record<string, u
   const event = trace.events.find((item) => item.title.startsWith('Tool call:') && item.exchange_id === call.exchange_id && item.output_index === call.output_index);
   if (!event) return null;
   try {
-    const raw = JSON.parse(event.raw) as { arguments?: unknown; input?: unknown };
-    let value: unknown = raw.arguments ?? raw.input ?? '';
+    const raw = JSON.parse(event.raw) as { arguments?: unknown; input?: unknown; function?: { arguments?: unknown } };
+    let value: unknown = raw.arguments ?? raw.input ?? raw.function?.arguments ?? '';
     // Claude Code captures can carry the arguments JSON-encoded twice.
     for (let depth = 0; typeof value === 'string' && depth < 3; depth += 1) {
       try { value = JSON.parse(value); } catch { break; }

@@ -102,3 +102,27 @@ test('classify supports Gemini dir_path/absolute_path, Hermes read_file/search_f
   assert.equal(shellArray.kind, 'search');
   assert.deepEqual(shellArray.targets, ['timeout']);
 });
+
+test('callArgs and groupSteps extract nested function.arguments on type=tool_call items', () => {
+  const trace = {
+    id: 'turn_nested',
+    title: 'Inspect files',
+    startedAt: '2026-12-11T10:00:00.000Z',
+    requests: [{ id: 'ex_1', model: 'gpt-5', startedAt: '2026-12-11T10:00:00.000Z', completedAt: null, input: 100, output: 20, cost: 0.001, durationMs: 500 }],
+    events: [
+      { kind: 'file', title: 'Tool call: read', detail: '', time: '2026-12-11T10:00:00.000Z', exchange_id: 'ex_1', output_index: 0,
+        raw: JSON.stringify({ id: 'call_1', type: 'tool_call', function: { name: 'read', arguments: JSON.stringify({ filePath: 'src/app.ts', offset: 1 }) } }) },
+      { kind: 'file', title: 'Tool call: read', detail: '', time: '2026-12-11T10:00:00.000Z', exchange_id: 'ex_1', output_index: 1,
+        raw: JSON.stringify({ id: 'call_2', type: 'tool_call', function: { name: 'read', arguments: JSON.stringify({ filePath: 'src/app.ts', offset: 80 }) } }) },
+    ],
+    callVerifications: [
+      { call_id: 'call_1', exchange_id: 'ex_1', output_index: 0, name: 'read', kind: 'file', category: 'read', proposed: null, verified: false },
+      { call_id: 'call_2', exchange_id: 'ex_1', output_index: 1, name: 'read', kind: 'file', category: 'read', proposed: null, verified: false },
+    ],
+  };
+  assert.deepEqual(stepGroups.callArgs(trace, trace.callVerifications[0]), { filePath: 'src/app.ts', offset: 1 });
+  const groups = stepGroups.groupSteps(trace, trace.callVerifications);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].calls.length, 2);
+  assert.equal(stepGroups.groupSummary(groups[0], trace).label, 'Read app.ts 2 times');
+});
