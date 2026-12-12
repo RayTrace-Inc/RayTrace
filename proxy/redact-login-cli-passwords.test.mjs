@@ -31,6 +31,10 @@ const LEAKS = [
   ['rabbitmqctl add_user', `rabbitmqctl add_user app ${PW}`],
   ['rabbitmqctl -n change_password', `rabbitmqctl -n rabbit@h change_password app ${PW}`],
   ['sqlplus NAME/PASSWORD@db', `sqlplus scott/${PW}@//db:1521/ORCL @migrate.sql`],
+  ['rman target NAME/PASSWORD@db', `rman target sys/${PW}@orcl`],
+  ['rman target / catalog NAME/PASSWORD@db', `rman target / catalog rco/${PW}@rcat`],
+  ['rman target=NAME/PASSWORD@db', `rman TARGET=sys/${PW}@orcl cmdfile=backup.rman`],
+  ['rman auxiliary NAME/PASSWORD@db', `rman target / auxiliary sys/${PW}@dup`],
   ['expdp NAME/PASSWORD', `expdp system/${PW} schemas=app`],
   ['mc alias set', `mc alias set minio https://minio.example AKIAEXAMPLE ${PW}`],
   ['mc config host add', `mc config host add minio https://minio.example AKIAEXAMPLE ${PW}`],
@@ -60,6 +64,28 @@ test('keeps the option name, the user and the rest of the command', () => {
     'cd infra && cf login -u bob -p [REDACTED:secret] && cf push -p ./dist');
 });
 
+// A new program here groups its quoted arguments; a command quoted inside
+// one must still be scanned, as on main (the same check #608 was reviewed for).
+const QUOTED_COMMANDS = [
+  `cf ssh app -c "npm config set //reg.example/:_authToken ${PW}"`,
+  `mc admin config set s "git config github.token ${PW}"`,
+  `nmcli con up office && sh -c "aws configure set aws_secret_access_key ${PW}"`,
+  JSON.stringify({ cmd: `cf ssh app -c "git config github.token ${PW}"` }),
+];
+
+for (const input of QUOTED_COMMANDS) {
+  test(`still masks a positional secret quoted after a new program: ${input.slice(0, 40)}`, () => {
+    const out = redact(input);
+    assert.ok(!out.text.includes(PW), out.text);
+    assert.equal(out.count, 1);
+  });
+}
+
+test('a quoted password after a new program is one value, counted once', () => {
+  assert.equal(redact(`net use \\\\srv\\share "a;b ${PW}" /user:bob`).text, 'net use \\\\srv\\share "[REDACTED:secret]" /user:bob');
+  assert.equal(redact(`sqlplus "scott/${PW}@db"`).count, 1);
+});
+
 // Same programs, nothing secret: unchanged.
 const READABLE = [
   'cf push app -p ./dist',
@@ -81,6 +107,10 @@ const READABLE = [
   'sqlplus /nolog',
   'sqlplus / as sysdba',
   'sqlplus scott@db',
+  'rman target /',
+  'rman target / nocatalog',
+  'rman target sys@orcl',
+  'rman target / catalog rco@rcat',
   'mc alias list',
   'mc cp a minio/bucket',
   'nmcli con show',
@@ -106,8 +136,39 @@ test('masking is idempotent and counted once per password', () => {
   assert.equal(redact(`ldappasswd -D cn=admin -w ${PW} -a old${PW} -s new${PW}`).count, 3);
 });
 
+test('rman masks each connection\'s password and keeps the names', () => {
+  assert.deepEqual(
+    redact(`rman target sys/${PW}@orcl catalog rco/c${PW}@rcat`),
+    { text: 'rman target sys/[REDACTED:secret]@orcl catalog rco/[REDACTED:secret]@rcat', count: 2, counts: { secret: 2 } },
+  );
+});
+
+// A short program name earlier in the command (a network called `net`, an
+// image called `mc`) finds nothing, and the program after it is still read.
+for (const [input, expected] of [
+  [`docker run --network net node npm config set //r/:_authToken ${PW}`, 'docker run --network net node npm config set //r/:_authToken [REDACTED:secret]'],
+  [`docker run --rm mc npm config set //r/:_authToken ${PW}`, 'docker run --rm mc npm config set //r/:_authToken [REDACTED:secret]'],
+  [`kubectl exec deploy/net -- git config --global github.token ${PW}`, 'kubectl exec deploy/net -- git config --global github.token [REDACTED:secret]'],
+  [`podman run nmcli-tools aws configure set aws_secret_access_key ${PW}`, 'podman run nmcli-tools aws configure set aws_secret_access_key [REDACTED:secret]'],
+  [`ssh cf-host cf auth bob ${PW}`, 'ssh cf-host cf auth bob [REDACTED:secret]'],
+  [`docker run --network net app net use Z: \\\\srv\\s ${PW}`, 'docker run --network net app net use Z: \\\\srv\\s [REDACTED:secret]'],
+]) {
+  test(`a program name that finds nothing does not hide a later one: ${input.slice(0, 50)}`, () => {
+    assert.equal(redact(input).text, expected);
+  });
+}
+
+// A command quoted inside a grouped argument is read by both passes, so a
+// secret piped into a stdin reader inside `sh -c "…"` is masked too.
+test('a stdin secret inside a quoted script is masked', () => {
+  assert.equal(
+    redact(`docker exec app sh -c "echo ${PW} | docker login --password-stdin"`).text,
+    'docker exec app sh -c "echo [REDACTED:secret] | docker login --password-stdin"',
+  );
+});
+
 test('long lines stay fast', () => {
-  for (const line of ['net user ' + 'a '.repeat(60000), 'xfreerdp ' + '/p:x '.repeat(60000), 'nmcli ' + 'password '.repeat(60000)]) {
+  for (const line of ['net user ' + 'a '.repeat(60000), 'xfreerdp ' + '/p:x '.repeat(60000), 'nmcli ' + 'password '.repeat(60000), 'cf ssh a -c ' + '"x y" '.repeat(40000), 'net ' + 'mc '.repeat(60000), 'docker exec a sh -c ' + '"echo x | docker login" '.repeat(20000)]) {
     const started = process.hrtime.bigint();
     redact(line);
     assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000, line.slice(0, 20));
