@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +21,29 @@ test('ensureToken creates a 0600 token inside a 0700 directory and reuses it', (
       assert.equal(statSync(join(sub, 'api-token')).mode & 0o777, 0o600);
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Aider bridge authenticates sandbox and only relays allowed API paths', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-aider-bridge-'));
+  const token = 'a'.repeat(48);
+  const id = 'rtp-0123456789abcdef0123456789abcdef';
+  writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ [id]: { token } }));
+  let seen;
+  const upstream = createServer((req, res) => { seen = { url: req.url, sandbox: req.headers['x-raytace-session-id'] }; res.end('ok'); });
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const bridge = startSandboxBridge({ dataDir: dir, port: 0, ingest: async () => ({}), proxyUrl: `http://127.0.0.1:${upstream.address().port}` });
+  await new Promise((resolve) => bridge.once('listening', resolve));
+  const base = `http://127.0.0.1:${bridge.address().port}/raytace/aider`;
+  try {
+    assert.equal((await fetch(`${base}/${token}/v1/chat/completions`, { method: 'POST' })).status, 200);
+    assert.deepEqual(seen, { url: '/v1/chat/completions', sandbox: id });
+    assert.equal((await fetch(`${base}/${token}/v1/files`)).status, 403);
+    assert.equal((await fetch(`${base}/${'b'.repeat(48)}/v1/models`)).status, 403);
+  } finally {
+    await new Promise((resolve) => bridge.close(resolve));
+    await new Promise((resolve) => upstream.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });

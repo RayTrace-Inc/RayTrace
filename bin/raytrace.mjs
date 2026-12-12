@@ -55,9 +55,9 @@ Sandboxes (cloud or --local):
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
                                             auth, or none; defaults to workspace,env)
-  raytrace connect [id] [--local] [--claude|--codex|--gemini|--opencode|--hermes]
+  raytrace connect [id] [--local] [--claude|--codex|--gemini|--opencode|--hermes|--aider]
                                             open a shell (alias: raytrace sandbox shell [id]);
-                                            --claude, --codex, --gemini, --opencode, or --hermes launches that agent
+                                            --claude, --codex, --gemini, --opencode, --hermes, or --aider launches that agent
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
   raytrace sandbox start [id] [--size small|medium|large]
                                             start a stopped or archived sandbox (optionally resize)
@@ -108,6 +108,7 @@ Use from your editor's agent (VS Code, Cursor, Claude Code, Codex, any MCP clien
   raytrace mcp                              MCP server on stdio (npx -y @raytrace-cli/cli@latest mcp)
   raytrace codex [args...]                  launch Codex routed through your local RayTrace proxy
   raytrace hermes [args...]                 launch Hermes Agent routed through your local RayTrace proxy
+  raytrace aider [args...]                  launch Aider routed through your local RayTrace proxy
 
 Traces, sharing & PR reports:
   raytrace traces [--sandbox <name|id>] [--limit <n>] [--json]
@@ -225,6 +226,7 @@ const commands = await import('../src/commands.mjs');
 // `codex` / `hermes` pass everything after them straight to their launcher.
 if (command === 'codex') { await commands.codex(rest); process.exit(); }
 if (command === 'hermes') { await commands.hermes(rest); process.exit(); }
+if (command === 'aider') { await commands.aider(rest); process.exit(); }
 
 if (command === 'auth') {
   const auth = await import('../src/auth.mjs');
@@ -237,10 +239,10 @@ if (command === 'auth') {
 
 // `raytrace connect <id>`: the sandbox's terminal, by the id the dashboard shows.
 if (command === 'connect') {
-  const agents = ['claude', 'codex', 'gemini', 'opencode', 'hermes'].filter((agent) => rest.includes(`--${agent}`));
+  const agents = ['claude', 'codex', 'gemini', 'opencode', 'hermes', 'aider'].filter((agent) => rest.includes(`--${agent}`));
   const flags = { local: rest.includes('--local'), agent: agents[0] };
-  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--gemini', '--opencode', '--hermes'].includes(arg));
-  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini | --opencode | --hermes]'); process.exit(2); }
+  const args = rest.filter((arg) => !['--local', '--claude', '--codex', '--gemini', '--opencode', '--hermes', '--aider'].includes(arg));
+  if (args.length > 1 || args[0]?.startsWith('-') || agents.length > 1) { console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini | --opencode | --hermes | --aider]'); process.exit(2); }
   const sandbox = await import('../src/sandbox.mjs');
   try { await sandbox.shell(args[0], flags); process.exit(0); }
   catch (error) { console.error(`raytrace connect: ${error.message}`); process.exit(1); }
@@ -805,7 +807,7 @@ if (command !== 'sandbox' && command !== 'mcp') {
   const run = Object.hasOwn(actions, command) ? actions[command] : null;
 
   if (!run) {
-    const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'eval', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
+    const names = [...Object.keys(actions), 'aider', 'auth', 'code', 'codex', 'connect', 'env-profile', 'eval', 'export', 'help', 'hermes', 'hook', 'key', 'master', 'mcp', 'policy', 'report', 'sandbox', 'search', 'share', 'traces', 'upload'];
     console.error(unknownCommand(command, names)); process.exit(2);
   }
   try { await run(); }

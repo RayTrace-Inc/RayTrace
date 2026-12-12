@@ -96,7 +96,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 
 Cloud-only options include `--size`, `--env-profile`, `--inherit-git` and managed models. Use `--from-master` for a published toolchain and `--from` for a parent sandbox. On cloud, all three creation paths accept the [model options](#models-and-spend).
 
-For local creation from a project, `--agent <name>` selects an agent. Run `raytrace sandbox shell [id] [--local] [--agent <name>]` to launch one in an existing sandbox. Names are `claude`, `codex`, `gemini`, `opencode`, and `hermes`. Agent shortcuts can run without approval prompts. Use a plain shell if you want to launch the agent yourself.
+For local creation from a project, `--agent <name>` selects an agent. Run `raytrace sandbox shell [id] [--local] [--agent <name>]` to launch one in an existing sandbox. Names are `claude`, `codex`, `gemini`, `opencode`, `hermes`, and `aider`. Agent shortcuts can run without approval prompts. Use a plain shell if you want to launch the agent yourself.
 
 ### `--inherit` scopes (when using `--from <parent-id>`)
 
@@ -120,7 +120,7 @@ For local creation from a project, `--agent <name>` selects an agent. Run `raytr
 
 | Command | Description |
 |---|---|
-| `raytrace connect [id] [--local] [--claude \| --codex \| --gemini \| --opencode \| --hermes]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, `--gemini`, `--opencode`, or `--hermes` launches that agent directly. |
+| `raytrace connect [id] [--local] [--claude \| --codex \| --gemini \| --opencode \| --hermes \| --aider]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, `--gemini`, `--opencode`, `--hermes`, or `--aider` launches that agent directly. |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
 | `raytrace sandbox start [id] [--local] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id] [--local]` | Stop a running sandbox while keeping its files. |
@@ -199,6 +199,7 @@ Scaffold, validate, and test [`.raytrace/files.yaml`](/file-policy) rules from t
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
 | `raytrace hermes [args...]` | Launch [Hermes Agent](/hermes) routed through your local RayTrace proxy. Requires an OpenRouter key (`raytrace setup --openrouter-key <key>`). |
+| `raytrace aider [args...]` | Launch [Aider](https://aider.chat) routed through your local RayTrace proxy. Requires an OpenRouter key (`raytrace setup --openrouter-key <key>`). The `--openai-api-base` and `--openai-api-key` flags are managed by RayTrace and must not be passed manually. |
 | `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`, `local`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
