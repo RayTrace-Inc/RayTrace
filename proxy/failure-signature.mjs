@@ -12,7 +12,40 @@ const ERRORISH = /error|failed|failure|exception|traceback|not found|no such|den
 
 const RUNNER_HEADER = /^(wall time:|process exited with code|process running with session|chunk id:|output:$|exit code -?\d+$)/i;
 
+// A Python traceback opens with this header and names what went wrong only on
+// its last line ("KeyError: 'user'"), after the stack frames. The header itself
+// is the same for every Python failure, so it can't be the signature.
+const PY_TRACEBACK = /^traceback \(most recent call last\):$/i;
+// Python prints one of these between two tracebacks when the first exception
+// led to the second; the one that ended the program is the last in the chain.
+const PY_CHAINED = /^(during handling of the above exception, another exception occurred:|the above exception was the direct cause of the following exception:)$/i;
+
+const indentOf = (line) => /^[ \t]*/.exec(line)[0].length;
+
+// The exception line of the first traceback in `text` (following chained
+// exceptions to the one that was raised last), or '' when there is none. The
+// frames are indented under the header; the exception line is not.
+function pythonException(text) {
+  const raw = String(text ?? '').split('\n').map((line) => line.replace(/\s+$/, ''));
+  let exception = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (!PY_TRACEBACK.test(raw[i].trim())) continue;
+    const header = indentOf(raw[i]);
+    let end = i + 1;
+    while (end < raw.length && (!raw[end].trim() || indentOf(raw[end]) > header)) end++;
+    if (end >= raw.length || PY_TRACEBACK.test(raw[end].trim())) return exception;
+    exception = raw[end].trim();
+    let next = end + 1;
+    while (next < raw.length && !raw[next].trim()) next++;
+    if (next >= raw.length || !PY_CHAINED.test(raw[next].trim())) return exception;
+    i = next;
+  }
+  return exception;
+}
+
 function pickLine(text) {
+  const exception = pythonException(text);
+  if (exception) return exception;
   const all = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
   // The runner's header ("Process exited with code 1") would cluster every
   // failure of a tool together; the output below it is the real signature.
