@@ -20,7 +20,8 @@
  *    readable.
  *
  * False positives cost readability, so the rules are deliberately narrow:
- * git SHAs and UUIDs are never treated as secrets on their own, and the
+ * git SHAs and UUIDs are never treated as secrets on their own (only under a
+ * name that can mean nothing but a credential, like `DD_API_KEY`), and the
  * assignment rule ignores references (`$VAR`, `${VAR}`, `process.env.X`),
  * placeholders and paths.
  *
@@ -293,9 +294,11 @@ function redactAssignments(text, bump) {
 
     const value = text.slice(valStart, valEnd);
     const passwordish = /pass|pwd|(?:^|[_.-])pw$/i.test(text.slice(prefixStart, identEnd));
-    const secret = passwordish
+    let nameStart = prefixStart;
+    while (nameStart > scanFloor && (isAlnum(text.charCodeAt(nameStart - 1)) || isSep(text.charCodeAt(nameStart - 1)))) nameStart -= 1;
+    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (passwordish
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
-      : looksLikeSecretValue(value);
+      : looksLikeSecretValue(value));
     if (secret) {
       bump('secret');
       out += text.slice(outCursor, valStart) + marker('secret');
@@ -358,9 +361,9 @@ function redactSpacedFlags(text, bump) {
     while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
     if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
-    const secret = /pass|pwd/i.test(name)
+    const secret = hexSecretUnderName(text.slice(nameStart, nameEnd), value) || (/pass|pwd/i.test(name)
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
-      : looksLikeSecretValue(value);
+      : looksLikeSecretValue(value));
     if (!secret) continue;
     bump('secret');
     out += text.slice(outCursor, valStart) + marker('secret');
@@ -1081,6 +1084,18 @@ export function redactStdinSecrets(text, bump = () => {}, replacement = marker('
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GIT_SHA = /^[0-9a-f]{7,40}$/i;
+// A value of hex digits only, or a UUID, is still masked under a name that can
+// only mean a credential: Datadog API keys and Twilio auth tokens are 32 hex
+// digits, Heroku API keys and Postmark server tokens are UUIDs. A name that
+// could hold a commit id, a hash or a cache key (`cache_key`, `token_sha`,
+// `GIT_COMMIT`, `REQUEST_ID`) keeps such a value readable, as before.
+const HEX_SECRET = /^[0-9a-f]{32,}$/i;
+const HEX_SECRET_NAME = /(?:api|access|secret|private|auth)[_.-]?key$|(?:auth|access|api|bearer|refresh|bot|server)[_.-]?token$|secret$|passw(?:or)?d$/i;
+const NOT_A_CREDENTIAL_NAME = /sha|hash|commit|digest|checksum|fingerprint|etag|cache|nonce|salt|(?:^|[_.-])(?:id|rev|ref)(?:[_.-]|$)/i;
+function hexSecretUnderName(name, value) {
+  return (UUID.test(value) || HEX_SECRET.test(value))
+    && HEX_SECRET_NAME.test(name) && !NOT_A_CREDENTIAL_NAME.test(name);
+}
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
 const PATHLIKE = /^(?:\.{0,2}\/|~\/|[A-Za-z]:\\|https?:\/\/)/;
 const URL_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -1270,7 +1285,9 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
 
   function redactKeyedValue(key, input, bump) {
     if (!enabled || !key || typeof input !== 'string' || !input) return input;
-    if (MARKER.test(input) || UUID.test(input) || GIT_SHA.test(input) || REFERENCE.test(input) || PATHLIKE.test(input) || PLACEHOLDER.test(input)) return input;
+    const hexUnderSecretName = hexSecretUnderName(key, input);
+    if (MARKER.test(input) || REFERENCE.test(input) || PATHLIKE.test(input) || PLACEHOLDER.test(input)) return input;
+    if ((UUID.test(input) || GIT_SHA.test(input)) && !hexUnderSecretName) return input;
     if (/^authorization$/i.test(key)) {
       const auth = /^((?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})$/i.exec(input);
       if (auth) { bump('authorization'); return `${auth[1]}${marker('authorization')}`; }
@@ -1287,9 +1304,9 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     }
     if (assignments && secretPrefixStart(key, key.length, 0) !== -1) {
       const passwordish = /pass|pwd/i.test(key);
-      const isSecret = passwordish
+      const isSecret = hexUnderSecretName || (passwordish
         ? looksLikeSecretValue(input, { minLength: 8, minEntropy: 2.5 })
-        : looksLikeSecretValue(input);
+        : looksLikeSecretValue(input));
       if (isSecret) { bump('secret'); return marker('secret'); }
     }
     return input;
