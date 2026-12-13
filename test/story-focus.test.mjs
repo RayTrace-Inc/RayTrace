@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { keyMoments, momentForCall } from '../dashboard/app/story-data.ts';
+import { keyMoments, momentForCall, storyFor, scoreCall } from '../dashboard/app/story-data.ts';
 import { createCallFocusState, selectCallFocus, syncCallFocusState } from '../dashboard/app/call-focus.ts';
 
 test('momentForCall builds a story moment for low-scoring steps omitted from keyMoments', () => {
@@ -47,4 +47,20 @@ test('StoryView wires call-focus synchronization for Browser Back navigation', (
   const storySource = readFileSync(new URL('../dashboard/app/story-view.tsx', import.meta.url), 'utf8');
   assert.match(storySource, /syncCallFocusState\(/);
   assert.match(storySource, /momentForCall\(/);
+});
+
+test('a sibling proposal cannot be a reaction to a result from its own response', () => {
+  const first = { call_id: 'a', exchange_id: 'one', name: 'Bash', proposed: 'npm test' };
+  const next = { ...first, call_id: 'b' };
+  const trace = { title: 'Check project', callVerifications: [first, next], events: [
+    { title: 'Tool result: Bash', raw: JSON.stringify({ call_id: 'a', is_error: true, content: 'failed' }) },
+  ] };
+  const story = storyFor(trace, next);
+  assert.deepEqual(story.trigger, [{ kind: 'request', text: trace.title }]);
+  assert.doesNotMatch(story.why, /reaction/);
+  assert.ok(!scoreCall(trace, first, 0).reasons.some(reason => reason.includes('changed course')));
+
+  next.exchange_id = 'two';
+  assert.equal(storyFor(trace, next).trigger[0].kind, 'result');
+  assert.match(storyFor(trace, next).why, /reaction/);
 });
