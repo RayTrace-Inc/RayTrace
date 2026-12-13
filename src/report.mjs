@@ -82,7 +82,7 @@ const SECRETS = [
   /(?<=\bAccountKey=)[A-Za-z0-9+/]{86}==/g, // Azure storage account key; the name stays
   /(?<=[?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/_-]{20,}={0,2}/gi, // pre-signed URL signature
 ];
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED)[^\s"'&]{8,}/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -239,15 +239,37 @@ function redactSecretsSingleLine(input) {
   let count = 0;
   let out = redactCommandSecrets(input, () => { count += 1; }, '[REDACTED]');
   for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
-  out = out.replace(NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
-  out = out.replace(FLAG_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
+  const maskQuoted = (match, prefix, dbl, sgl, bare) => {
+    const val = dbl ?? sgl ?? bare;
+    if (!val || /^[\[$]/.test(val)) return match;
+    if (dbl != null && /^your[_-]|^example|^placeholder|^changeme/i.test(dbl)) return match;
+    if (sgl != null && /^your[_-]|^example|^placeholder|^changeme/i.test(sgl)) return match;
+    count += 1;
+    if (dbl != null) return `${prefix}"[REDACTED]"`;
+    if (sgl != null) return `${prefix}'[REDACTED]'`;
+    return `${prefix}[REDACTED]`;
+  };
+  out = out.replace(NAMED_SECRET, (match, name, dbl, sgl, bare) => {
+    const val = dbl ?? sgl ?? bare;
+    if (!val || /^[\[$]|^\[REDACTED|^your[_-]|^example|^placeholder|^changeme/i.test(val)) return match;
+    count += 1;
+    if (dbl != null) return `${name}"[REDACTED]"`;
+    if (sgl != null) return `${name}'[REDACTED]'`;
+    return `${name}[REDACTED]`;
+  });
+  out = out.replace(FLAG_SECRET, maskQuoted);
   // Only where `-p` means a password, so `mkdir -p src/components` and
   // `git add -p src/index.ts` stay readable.
   if (PASSWORD_FLAG_CONTEXT.test(out)) {
-    out = out.replace(STANDALONE_P, (_, flag) => { count += 1; return `${flag}[REDACTED]`; });
-    out = out.replace(GLUED_PASSWORD, (_, flag) => { count += 1; return `${flag}[REDACTED]`; });
+    out = out.replace(STANDALONE_P, maskQuoted);
+    out = out.replace(GLUED_PASSWORD, maskQuoted);
   }
-  out = out.replace(AWS_CONFIG_SECRET, () => { count += 1; return '[REDACTED]'; });
+  out = out.replace(AWS_CONFIG_SECRET, (match, dbl, sgl, bare) => {
+    const val = dbl ?? sgl ?? bare;
+    if (!val || /^[\[$]/.test(val)) return match;
+    count += 1;
+    return '[REDACTED]';
+  });
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(OPENSSL_PASS_FLAG, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(REGISTRY_AUTH_TOKEN, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });

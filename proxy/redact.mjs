@@ -356,7 +356,9 @@ function redactAssignments(text, bump) {
     while (j < n && isSpace(text.charCodeAt(j), text, j)) j += 1;
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    if (j < n && isQuote(text.charCodeAt(j))) j += 1;
+    const slashes = j - qStart;
+    const openQuote = j < n && isQuote(text.charCodeAt(j)) ? text.charCodeAt(j) : 0;
+    if (openQuote) j += 1;
     else j = qStart;
 
     const valStart = j;
@@ -366,7 +368,32 @@ function redactAssignments(text, bump) {
       continue;
     }
     let valEnd = valStart;
-    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (openQuote) {
+      let closed = false;
+      while (valEnd < n) {
+        const vc = text.charCodeAt(valEnd);
+        if (vc === 10 || vc === 13) break;
+        if (slashes === 0) {
+          if (vc === openQuote) { closed = true; break; }
+          if (vc === 92) break;
+        } else if (vc === 92) {
+          let s = 1;
+          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+            closed = true;
+            break;
+          }
+          break;
+        }
+        valEnd += 1;
+      }
+      if (!closed) {
+        valEnd = valStart;
+        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      }
+    } else {
+      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    }
     if (valEnd - valStart < 8) {
       scanFloor = opEnd;
       pos = opEnd;
@@ -469,8 +496,10 @@ function redactSpacedFlags(text, bump) {
     // An optional quote, JSON-escaped or not, then the value.
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    const quoted = j < n && isQuote(text.charCodeAt(j));
-    if (quoted) j += 1;
+    const slashes = j - qStart;
+    const openQuote = j < n && isQuote(text.charCodeAt(j)) ? text.charCodeAt(j) : 0;
+    const quoted = Boolean(openQuote);
+    if (openQuote) j += 1;
     else j = qStart;
     const valStart = j;
     // Already masked: the marker's `]` would otherwise end the value early.
@@ -479,7 +508,32 @@ function redactSpacedFlags(text, bump) {
     // --password as a boolean. Same rule as FLAG_SECRET in src/report.mjs.
     if (text.charCodeAt(valStart) === 45) continue;
     let valEnd = valStart;
-    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (openQuote) {
+      let closed = false;
+      while (valEnd < n) {
+        const vc = text.charCodeAt(valEnd);
+        if (vc === 10 || vc === 13) break;
+        if (slashes === 0) {
+          if (vc === openQuote) { closed = true; break; }
+          if (vc === 92) break;
+        } else if (vc === 92) {
+          let s = 1;
+          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+            closed = true;
+            break;
+          }
+          break;
+        }
+        valEnd += 1;
+      }
+      if (!closed) {
+        valEnd = valStart;
+        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      }
+    } else {
+      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    }
     if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
     // A flag whose name says pass/pwd gets the loose test; so does one that can
