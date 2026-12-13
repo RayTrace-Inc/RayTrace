@@ -307,3 +307,11 @@ test('eval export with --output creates an empty file and prints a stderr notice
   assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
   assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });
+
+test('explicit blank --since cannot silently include every recorded evaluation', async () => {
+  for (const command of [evalExportCommand, evalRunCommand]) {
+    for (const since of ['', ' ']) {
+      await assert.rejects(() => command({ since }, { traces: [], evalLabels: [], stdout: { write() {} } }), /Invalid --since/);
+    }
+  }
+});

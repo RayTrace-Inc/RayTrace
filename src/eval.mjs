@@ -20,7 +20,7 @@ export const EVAL_SCHEMA_VERSION = '1.0.0';
 export const CLAIM_LABELS = ['verified', 'contradicted', 'unverified'];
 
 function parseSinceMs(raw) {
-  if (raw === undefined || raw === null || raw === '') return null;
+  if (raw === undefined || raw === null) return null;
   const text = String(raw).trim(), ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
   const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(text)?.[1];
   const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
