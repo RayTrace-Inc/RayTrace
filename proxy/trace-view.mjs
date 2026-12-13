@@ -164,13 +164,15 @@ export async function readTraces(db, {
   // so the UI can jump from "this evidence" to "the decision that produced it".
   const origins = [];
   const originByCall = new Map();
+  const originPlanes = new WeakMap();
+  const originKey = (source, callId) => `${source?.session_id || ''}:${originPlanes.get(source) ?? (source?.provider === 'claude-code' ? 'claude-code' : 'wire')}:${callId}`;
   for (const row of exchangeRows) {
     const payload = row.response?.payload;
     const output = Array.isArray(payload?.output) ? payload.output : Array.isArray(payload?.content) ? payload.content : [];
     for (const [outputIndex, item] of output.entries()) {
       const { callId, name, args: itemArgs } = callItemMeta(item);
       if (callId && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
-        const scopedKey = `${row.session_id || ''}:${callId}`;
+        const scopedKey = originKey(row, callId);
         {
           const args = itemArgs ?? '';
           const info = {
@@ -187,8 +189,9 @@ export async function readTraces(db, {
             proposed: proposedCommand(args, name ?? undefined),
             args,
           };
+          originPlanes.set(info, row.provider === 'claude-code' ? 'claude-code' : 'wire');
           origins.push(info);
-          // Reused IDs inside one session cannot identify a result reliably.
+          // Reused IDs inside one capture stream cannot identify a result reliably.
           originByCall.set(scopedKey,originByCall.has(scopedKey)?null:info);
         }
       }
@@ -229,7 +232,7 @@ export async function readTraces(db, {
     trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
       const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
-      const origin = callId ? originByCall.get(`${row.session_id || ''}:${callId}`) : null;
+      const origin = callId ? originByCall.get(originKey(row, callId)) : null;
       // The tool result carries only a call_id and output, never the tool's
       // name — fall back to the exchange that originally proposed the call,
       // where the real name is known, instead of showing the raw id.
@@ -252,7 +255,7 @@ export async function readTraces(db, {
       return false;
     }));
     for (const item of evidence ? evidenceFor(row.request?.payload, row.span_id) : []) {
-      const origin = item.call_id ? originByCall.get(`${row.session_id || ''}:${item.call_id}`) : null;
+      const origin = item.call_id ? originByCall.get(originKey(row, item.call_id)) : null;
       trace.evidence.push({ ...item, origin: origin && origin.exchange_id !== row.span_id ? origin : null });
     }
     grouped.set(row.trace_id, trace);
@@ -269,7 +272,7 @@ export async function readTraces(db, {
     const shownResults = shownResultsByTrace.get(trace.id) || new Set();
     const traceOrigins = [...origins.values()].filter((origin) => origin.trace_id === trace.id);
     for (const origin of traceOrigins) {
-      if (!shownResults.has(origin.call_id) && originByCall.get(`${origin.session_id || ''}:${origin.call_id}`)===origin) {
+      if (!shownResults.has(origin.call_id) && originByCall.get(originKey(origin, origin.call_id))===origin) {
         const reported = db?.toolCallResult ? await db.toolCallResult(origin.call_id, { exchangeId: origin.exchange_id, sessionId: origin.session_id || trace.sandboxId }) : null;
         if (reported) {
           const rawItem = (reported && typeof reported === 'object')
@@ -289,7 +292,7 @@ export async function readTraces(db, {
     const divergenceRows = (await db.divergence(spanIds)).filter((row) => row.call_id);
     const callKey = (exchangeId, callId, outputIndex) => JSON.stringify([exchangeId, callId, outputIndex]);
     const byCall = new Map(divergenceRows.map((row) => [callKey(row.span_id, row.call_id, row.output_index), row]));
-    const isUnique = (origin) => originByCall.get(`${origin.session_id || ''}:${origin.call_id}`) === origin;
+    const isUnique = (origin) => originByCall.get(originKey(origin, origin.call_id)) === origin;
     const realFor = (origin) => origin ? byCall.get(callKey(origin.exchange_id, origin.call_id, origin.output_index)) : null;
     // Processes that ran underneath each call. divergence() joins on call_id
     // and a descendant's is null by definition, so these need their own query
