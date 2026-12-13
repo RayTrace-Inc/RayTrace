@@ -105,7 +105,7 @@ function normalizeMessages(row) {
   return {
     ...row,
     ...(metrics && !row.metrics ? { metrics } : {}),
-    request: { ...row.request, payload: { ...request, model: request.model ?? started?.model, ...(instructions ? { instructions } : {}), input: Array.isArray(request.messages) ? request.messages : [] } },
+    request: { ...row.request, payload: { ...request, model: request.model ?? started?.model, ...(instructions ? { instructions } : {}), input: Array.isArray(request.messages) ? request.messages : Array.isArray(request.input) ? request.input : [] } },
     response: { ...row.response, payload: { ...response, ...(stopReason ? { stop_reason: stopReason } : {}), status: response.status ?? anthropicStatus(stopReason, hasStreamError, output), output } },
   };
 }
@@ -122,6 +122,6 @@ export function normalizeOpenCodeExchange(row) {
     return { ...row, request: { ...row.request, payload: { ...request, input: request.input ?? request.messages } },
       response: { ...row.response, payload: { ...normalized, status: normalized?.status ?? chatStatus(row.response?.payload, output), output } } };
   }
-  if (isAnthropicExchange(row) && (Array.isArray(row.request?.payload?.messages) || Array.isArray(row.response?.payload?.content))) return normalizeMessages(row);
+  if (isAnthropicExchange(row) && (Array.isArray(row.request?.payload?.messages) || Array.isArray(row.response?.payload?.content) || Array.isArray(row.response?.payload?.events))) return normalizeMessages(row);
   return row;
 }
