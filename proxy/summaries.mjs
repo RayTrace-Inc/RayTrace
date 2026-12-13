@@ -10,6 +10,7 @@
  * costs a small fraction of what re-summarizing full context would.
  */
 import { digest, textOf, outcome, evidenceFor } from './experiment-engine.mjs';
+import { SHELL_TOOLS } from './call-category.mjs';
 
 // gpt-oss-120b is a reasoning model: through the Responses API its hidden
 // reasoning tokens count against max_output_tokens same as the visible
@@ -26,6 +27,10 @@ const NOISY_LINE = /^\s*(pid|ppid|hostname|cwd|wall[_ ]?time(_ms)?|duration_ms|e
 const ISO_TIMESTAMP = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g;
 const ANSI_CODE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
 const ERROR_LINE = /\b(error|exception|traceback|failed|failure|fatal)\b/i;
+// A shell's own failure line. PowerShell writes `Exit code 1` (the word is in
+// the middle, which the pattern below missed), so the recognised forms are the
+// ones the tools actually print: `exit 1`, `Exit code 1`, `returned 1`.
+const EXIT_LINE = /\bexit\s+(?:code\s+)?[1-9]\d*\b|\bexit(?:_code)?["':=\s]+[1-9]\d*\b/i;
 
 /** Strip obvious noise (timestamps, process metadata, ANSI codes, blank runs) from raw text. */
 export function stripBoilerplate(text) {
@@ -202,7 +207,10 @@ export function formatLocalSummary(completion, model) {
   };
 }
 
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+// The one list of shell tool names lives in call-category.mjs. This file kept a
+// copy that missed `powershell` and `terminal`, so a failed PowerShell or Hermes
+// `terminal` step was not recognised as a shell and was summarised as normal.
+
 
 /** Deterministic rules-only summary with no model call, built from tool calls,
  * error lines, exit codes, and touched files (inspired by call-assessment.mjs rulesOnly). */
@@ -212,7 +220,7 @@ export function rulesOnlySummary(entry, exchangeId, ownResults = []) {
   const tools = [...new Set(items.map((item) => item.from).filter(Boolean))];
   const failedItem = items.find((item) =>
     SHELL_TOOLS.test(item.from || '')
-    && (ERROR_LINE.test(item.excerpt || '') || /\bexit\s+[1-9]\d*/i.test(item.excerpt || '')));
+    && (ERROR_LINE.test(item.excerpt || '') || EXIT_LINE.test(item.excerpt || '')));
   const fileMatch = items
     .map((item) => (item.excerpt || '').match(/(?:[\w./-]+\.(?:mjs|js|ts|tsx|jsx|py|go|rs|java|json|md|sql|sh|yml|yaml))/))
     .find(Boolean);

@@ -47,7 +47,11 @@ const TOOLS = {
   web_extract: 'web', delegate_task: 'delegate', execute_code: 'run', process: 'run', todo: 'plan', clarify: 'plan',
 };
 /** Tools whose argument is a shell command line. */
-const SHELL_TOOLS = /^(bash|powershell|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
+/** Every tool name a shell command arrives under. Exported so a file that needs
+ * the list does not keep a copy that can drift: `summaries.mjs` had one without
+ * `powershell` or `terminal`, so a failed PowerShell step was summarised as a
+ * normal one. */
+export const SHELL_TOOLS = /^(bash|powershell|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const EDITOR_TOOLS = /^(str_replace_editor|str_replace_based_edit_tool|text_editor)$/;
 
 /** The call's arguments as an object; captures can carry them JSON-encoded twice. */
