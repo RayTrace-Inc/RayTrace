@@ -130,6 +130,21 @@ test('a search names the text it searched for, quoted or not', () => {
   assert.equal(describeCommand("find . -name '*.test.js'"), 'looked for files named *.test.js under .');
 });
 
+test('grep -v and -L correctly describe inverted and absent-match searches', () => {
+  // `-v` selects lines that do NOT match, so "searched for X" is wrong.
+  assert.equal(describeCommand('grep -v "^#" config.yml'), 'looked for lines not matching "^#" in config.yml');
+  assert.equal(describeCommand('rg --invert-match error app.log'), 'looked for lines not matching "error" in app.log');
+  // Combined short flags: -vl selects files whose contents do not match.
+  // -vl: files-with-matches on inverted output = files that have at least one non-matching line
+  assert.equal(describeCommand('grep -vl error src/'), 'found which files have lines not matching "error" in src/');
+  // `-L` / `--files-without-match` selects files that do NOT contain the pattern.
+  assert.equal(describeCommand('grep -L error app.log'), 'found which files do not contain "error" in app.log');
+  assert.equal(describeCommand('grep --files-without-match TODO src/'), 'found which files do not contain "TODO" in src/');
+  // A plain search without -v or -L is unchanged.
+  assert.equal(describeCommand('grep error app.log'), 'searched for "error" in app.log');
+  assert.equal(describeCommand('grep -l error app.log'), 'found which files mention "error" in app.log');
+});
+
 test('an inline script is described as one, and what follows it still counts', () => {
   assert.equal(describeCommand('node -e "doSomethingUnusual()"'), 'ran an inline JavaScript script');
   assert.equal(describeCommand("cd /workspace; python3 - <<'E'\nprint(1)\nE\nnpm test 2>&1 | tail -15"),

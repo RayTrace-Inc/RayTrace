@@ -329,7 +329,15 @@ function describeSearch(words) {
   }
   if (!pattern) return 'searched the contents of files';
   const onlyNames = args.some((arg) => arg === '-l' || arg === '--files-with-matches' || /^-[a-z]*l/.test(arg));
+  // `-v` / `--invert-match` selects lines that do NOT match, so "searched for X" is wrong.
+  const inverted = args.some((arg) => arg === '-v' || arg === '--invert-match' || /^-[a-z]*v[a-z]*$/.test(arg));
   const where = places.length ? ` in ${places.map(shortPath).slice(0, 2).join(', ')}` : '';
+  if (inverted) return `${onlyNames ? 'found which files have lines not matching' : 'looked for lines not matching'} "${clip(pattern, 40)}"${where}`;
+  // `-L` / `--files-without-match` selects files that do NOT contain the
+  // pattern (the complement of `-l`). "searched for" is wrong in direction
+  // and granularity: it produced a file list, and they lack the pattern.
+  const noMatch = args.some((arg) => arg === '-L' || arg === '--files-without-match' || /^-[A-Z]*L[A-Z]*$/.test(arg));
+  if (noMatch) return `found which files do not contain "${clip(pattern, 40)}"${where}`;
   return `${onlyNames ? 'found which files mention' : 'searched for'} "${clip(pattern, 40)}"${where}`;
 }
 
