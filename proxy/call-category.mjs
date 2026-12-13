@@ -512,7 +512,20 @@ function programCategory(words) {
     if (program === 'npm' && ['pack', 'publish', 'unpublish', 'deprecate', 'dist-tag', 'owner', 'access', 'hook',
       'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(pkgSub)) return 'write';
     if (program === 'bun' && SCRIPT_PATH.test(pkgSub)) return 'run';
-    return program === 'npm' ? VAGUE : scriptCategory(pkgSub) ?? VAGUE;
+    if (program === 'npm') return VAGUE;
+    // pnpm, yarn and bun run a local binary when no package script has that
+    // name: `pnpm vitest run` runs node_modules/.bin/vitest, and `yarn jest` the
+    // same. test-claims.mjs already counts those as test runs, so leaving the
+    // call uncategorised made the trace disagree with itself. The script name is
+    // tried first, so `pnpm build` and `pnpm dev` keep their own categories.
+    // The words after the binary are its own arguments, so
+    // `pnpm prettier --write .` reaches prettier's rule and stays an edit.
+    // They are taken verbatim from the command: `afterPlain` drops every flag,
+    // including the binary's own `--write`.
+    const binary = programCategory([pkgSub, ...args.slice(args.indexOf(pkgSub) + 1)]);
+    // `npx prettier --write .` is an edit; the binary behind `pnpm` must be
+    // placed the same way, not only the verb-named runners.
+    return scriptCategory(pkgSub) ?? (binary === VAGUE ? VAGUE : binary);
   }
   if (program === 'pip' || program === 'pip3') return ['install', 'uninstall', 'download', 'wheel'].includes(sub) ? 'build' : ['list', 'show', 'freeze'].includes(sub) ? 'read' : VAGUE;
   if (['uv', 'poetry', 'pdm', 'bundle'].includes(program)) {
