@@ -20,7 +20,7 @@ test('redact masks Groq, Replicate, Tavily, Tailscale, and Resend tokens in prox
   assert.equal(redact(tailscale).text, 'echo [REDACTED:tailscale_key]');
   assert.equal(redactSecrets(tailscale).text, 'echo [REDACTED]');
 
-  const resend = 'echo re_' + 'e'.repeat(28);
+  const resend = 'echo re_' + 'e'.repeat(8) + '_' + 'f'.repeat(24);
   assert.equal(redact(resend).text, 'echo [REDACTED:resend_api_key]');
   assert.equal(redactSecrets(resend).text, 'echo [REDACTED]');
 });
