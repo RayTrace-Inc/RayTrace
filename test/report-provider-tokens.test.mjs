@@ -26,3 +26,13 @@ test('redact ignores short/ordinary words sharing prefixes', () => {
   assert.equal(redact(safe).text, safe);
   assert.equal(redactSecrets(safe).text, safe);
 });
+
+test('redact masks Sentry sntrys_ base64 tokens containing +, /, and trailing non-word chars', () => {
+  const withSlashPlus = 'echo ' + ['sntrys', 'eyJpYXQiOjE3MDAwMDAwMDB9', 'ab+cdEFgh/ijKL=='].join('_');
+  assert.equal(redact(withSlashPlus).text, 'echo [REDACTED:sentry_token]');
+  assert.equal(redactSecrets(withSlashPlus).text, 'echo [REDACTED]');
+
+  const trailingPlusSlash = 'echo ' + ['sntrys', 'eyJpYXQiOjE3MDAwMDAwMDB9', 'ab+cdEFgh/ijKL/+'].join('_');
+  assert.equal(redact(trailingPlusSlash).text, 'echo [REDACTED:sentry_token]');
+  assert.equal(redactSecrets(trailingPlusSlash).text, 'echo [REDACTED]');
+});
