@@ -102,9 +102,9 @@ export function clearCustomRange(state: SearchState): SearchState {
 }
 
 /** Positions sorted bucket starts by elapsed time, leaving room for empty buckets. */
-export function bucketCoordinates(rows: readonly { t: number }[], bucketMs: number, width: number) {
-  const start = rows[0]?.t ?? 0;
-  const end = rows.at(-1)?.t ?? start;
+export function bucketCoordinates(times: readonly number[], bucketMs: number, width: number) {
+  const start = times[0] ?? 0;
+  const end = times.at(-1) ?? start;
   const slot = width / ((end - start) / bucketMs + 1);
-  return { slot, centers: rows.map(row => (row.t - start) / bucketMs * slot + slot / 2) };
+  return { slot, centers: times.map(time => (time - start) / bucketMs * slot + slot / 2) };
 }

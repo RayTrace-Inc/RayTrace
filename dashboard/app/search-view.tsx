@@ -78,7 +78,7 @@ function StackedBars({ rows, series, bucketMs = 86_400_000, height = 110, onBuck
   const width = 720;
   const pad = 18;
   const max = Math.max(...rows.map((row) => series.reduce((sum, s) => sum + (row[s.key] ?? 0), 0)), 1);
-  const { slot, centers } = bucketCoordinates(rows, bucketMs, width - pad);
+  const { slot, centers } = bucketCoordinates(rows.map(row => row.t), bucketMs, width - pad);
   const barW = Math.max(Math.min(slot - 2, 42), 1);
   const plotH = height - 22;
   return <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} aria-label="Events over time"><title>Events over time</title>

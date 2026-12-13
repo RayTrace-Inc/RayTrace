@@ -163,9 +163,9 @@ test('search chart positions retain gaps between nonempty time buckets', async (
   const { bucketCoordinates } = await import('../dashboard/app/search-state.ts');
   const day = 86_400_000;
   const first = Date.UTC(2026, 11, 7);
-  const { slot, centers } = bucketCoordinates([{ t: first }, { t: first + day }, { t: first + 5 * day }], day, 600);
+  const { slot, centers } = bucketCoordinates([first, first + day, first + 5 * day], day, 600);
   assert.equal(slot, 100);
   assert.deepEqual(centers, [50, 150, 550]);
-  assert.deepEqual(bucketCoordinates([{ t: first }], day, 600), { slot: 600, centers: [300] });
+  assert.deepEqual(bucketCoordinates([first], day, 600), { slot: 600, centers: [300] });
   assert.deepEqual(bucketCoordinates([], day, 600), { slot: 600, centers: [] });
 });
