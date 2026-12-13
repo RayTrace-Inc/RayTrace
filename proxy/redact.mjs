@@ -158,6 +158,21 @@ export const DEFAULT_RULES = [
 // than via an unanchored backtracking regex so huge alphanumeric/base64 runs
 // and repeated `secret_` identifiers stay strictly O(N).
 const SINGLE_SECRET_END = /(?:api|access|secret|private|auth)key$|clientsecret$|secret$|token$|passwd$|password$|passphrase$|pwd$|credentials?$/i;
+
+// A bare identifier that can only name a credential: `API_KEY`, `GITHUB_TOKEN`,
+// `AWS_SECRET_ACCESS_KEY`, `NPM_TOKEN`. A credential is a secret by position,
+// and a provider-issued key is often under 16 characters -- `abc123xyz789` is
+// 12 at 3.58 bits -- so the default 16-character, 3.5-bit test let it through
+// while the report redactor masked the same value.
+//
+// The ambiguous words only count in a name that is SCREAMING_CASE, the
+// environment-variable convention. Lowercase in code is a declaration or an
+// object key (`const token = response.token;`, `token: csrfToken,`), which is
+// ordinary source and must stay readable. `secret`, `password` and the `*_key`
+// compounds count in any case: `aws_secret_access_key` in a config file is a
+// credential whatever its case.
+const CREDENTIAL_NAME_UPPER = /^[A-Z0-9_-]*(?:TOKEN|SECRET|CLIENTSECRET|CREDENTIAL|CREDENTIALS|PASSWORD|PASSWD|PWD|API[_-]?KEY|PRIVATE[_-]?KEY|SECRET[_-]?KEY|ACCESS[_-]?KEY|AUTH[_-]?KEY)$/;
+const CREDENTIAL_NAME = /^[A-Za-z0-9_-]*(?:secret|clientsecret|password|passwd|pwd)$|^[A-Za-z0-9_-]*(?:api|private|secret|access|auth)[_.-]?key$/i;
 const COMPOUND_KEY_PREFIX = /(?:api|access|secret|private|auth|encryption|signing|master|hmac|jwt)$/i;
 // `SMTP_PASS`, `DB_PW`: short password names, only as the name's last segment,
 // so `BYPASS`, `PASS_RATE` and `pass_through` stay ordinary settings.
@@ -314,7 +329,14 @@ function redactAssignments(text, bump) {
     // loose test whatever the value holds, so `DB_PASSWORD=Summer:2024x` is
     // masked there; letting `flat` gate both rules exported it in the clear.
     const flat = !/[=:"']/.test(value);
-    const loose = passwordish || (isFlag && flat && CREDENTIAL_ONLY_FLAG.test(nameOnly));
+    // A bare identifier that can only name a credential gets the loose test too:
+    // the value is a secret by position, and a provider-issued key is often
+    // under 16 characters (`abc123xyz789` is 12 at 3.58 bits). `MAX_TOKENS` is
+    // not a credential and stays strict.
+    const bareName = text.slice(nameStart, identEnd).replace(/^[-_]+/, '');
+    const credentialName = !isFlag && flat
+      && (CREDENTIAL_NAME_UPPER.test(bareName) || CREDENTIAL_NAME.test(bareName));
+    const loose = passwordish || credentialName || (isFlag && flat && CREDENTIAL_ONLY_FLAG.test(nameOnly));
     const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (loose
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
       : looksLikeSecretValue(value));
