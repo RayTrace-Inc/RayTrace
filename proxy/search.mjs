@@ -350,11 +350,18 @@ function runStats(db, parsed, range) {
   const expr = pipe.by && Object.hasOwn(GROUP_EXPR, pipe.by) ? GROUP_EXPR[pipe.by] : null;
   if (pipe.by && !expr) return { mode: pipe.type, rows: [], error: `Cannot group by ${pipe.by}` };
   if (pipe.type === 'stats') {
-    const agg = pipe.agg === 'avg_duration' ? 'ROUND(AVG(se.duration_ms))' : 'COUNT(*)';
+    const averaging = pipe.agg === 'avg_duration';
+    const aggregate = averaging ? 'ROUND(AVG(se.duration_ms)) AS v, COUNT(se.duration_ms) AS sample_count' : 'COUNT(*) AS v';
     const sql = expr
-      ? `SELECT ${expr} AS k, ${agg} AS v, COUNT(*) AS n ${from} WHERE ${where} GROUP BY k ORDER BY ${pipe.agg === 'avg_duration' ? 'v DESC' : 'n DESC'} LIMIT 50`
-      : `SELECT NULL AS k, ${agg} AS v, COUNT(*) AS n ${from} WHERE ${where}`;
-    return { mode: 'stats', agg: pipe.agg, by: pipe.by, rows: db.prepare(sql).all(...params).map((r) => ({ key: r.k ?? (pipe.by ? '(none)' : '(all)'), value: pipe.agg === 'avg_duration' ? (r.v ?? null) : (r.v ?? 0), count: r.n })) };
+      ? `SELECT ${expr} AS k, ${aggregate}, COUNT(*) AS n ${from} WHERE ${where} GROUP BY k ORDER BY ${averaging ? 'v DESC' : 'n DESC'} LIMIT 50`
+      : `SELECT NULL AS k, ${aggregate}, COUNT(*) AS n ${from} WHERE ${where}`;
+    const rows = db.prepare(sql).all(...params).map((r) => ({
+      key: r.k ?? (pipe.by ? '(none)' : '(all)'),
+      value: averaging ? r.v : (r.v ?? 0),
+      count: r.n,
+      ...(averaging ? { sample_count: r.sample_count } : {}),
+    }));
+    return { mode: 'stats', agg: pipe.agg, by: pipe.by, rows };
   }
   // timechart
   const bucket = `(se.ts_ms / ${pipe.spanMs}) * ${pipe.spanMs}`;

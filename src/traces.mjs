@@ -279,7 +279,8 @@ export function searchCommand(query = '', {
     console.log(`Stats (${result.agg}${result.by ? ` by ${result.by}` : ''}):`);
     for (const row of result.rows) {
       const value = row.value == null ? 'n/a' : row.value;
-      console.log(`  ${oneLine(String(row.key), 200).padEnd(28)}  ${value}${result.agg !== 'count' ? ` (${row.count} events)` : ''}`);
+      const sample = result.agg === 'avg_duration' ? ` (${row.sample_count} of ${row.count} events measured)` : '';
+      console.log(`  ${oneLine(String(row.key), 200).padEnd(28)}  ${value}${sample}`);
     }
     return result;
   }
