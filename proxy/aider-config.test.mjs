@@ -54,6 +54,20 @@ test('aiderArgs respects caller --model flag', () => {
   assert.equal(args.filter((a) => a === '--model').length, 1);
 });
 
+test('aiderArgs forwards the -m message without treating it as a model', () => {
+  for (const flag of ['-m', '--message', '--msg']) {
+    for (const message of ['fix the bug', '--model']) {
+      const args = aiderArgs(OR_CONFIG, [flag, message], PORT);
+      const idx = args.indexOf(flag);
+      assert.equal(args[idx + 1], message);
+      assert.equal(args[args.indexOf('--model') + 1], `openai/${OR_CONFIG.defaultModel}`);
+    }
+  }
+  const explicit = aiderArgs(OR_CONFIG, ['-m', 'fix the bug', '--model', 'qwen/qwen3-coder'], PORT);
+  assert.equal(explicit[explicit.indexOf('-m') + 1], 'fix the bug');
+  assert.equal(explicit[explicit.indexOf('--model') + 1], 'openai/qwen/qwen3-coder');
+});
+
 test('aiderArgs blocks --openai-api-base bypass', () => {
   const args = aiderArgs(OR_CONFIG, ['--openai-api-base', 'https://evil.example/v1', 'somefile.py'], PORT);
   assert.ok(!args.includes('https://evil.example/v1'), 'bypass URL must be stripped');

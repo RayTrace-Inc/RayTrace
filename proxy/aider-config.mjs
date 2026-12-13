@@ -38,7 +38,10 @@ export function aiderArgs(config, args = [], port = '8797') {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') { forwarded.push(...args.slice(i)); break; }
-    if (arg === '-m' || arg === '--model') {
+    if (arg === '-m' || arg === '--message' || arg === '--msg') {
+      forwarded.push(arg);
+      if (i + 1 < args.length) forwarded.push(args[++i]);
+    } else if (arg === '--model') {
       hasModel = true;
       forwarded.push(arg, proxyModel(args[++i]));
     } else if (arg.startsWith('--model=')) {
