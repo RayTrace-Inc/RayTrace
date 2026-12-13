@@ -300,16 +300,22 @@ function redactAssignments(text, bump) {
     // reason as in redactSpacedFlags: `--token S3cr3tP4ssw0rd` is 14 characters
     // at 3.38 bits and the default test would have let it through.
     const nameOnly = text.slice(nameStart, identEnd).replace(/^[-_]+|[_.-]/g, '');
-    // A nested blob -- `token= client_secret:="..."` -- is not one value, so it
-    // keeps the strict test and stays readable.
-    const flat = !/[=:"']/.test(value);
+    // A nested blob -- `token= client_secret:="..."` -- is not one value, so the
+    // flag rule keeps the strict test on it and stays readable. This gates the
+    // flag rule only: main applies the loose test to every pass/pwd/_PW name
+    // whatever the value holds, and a value with a `:` in it is still a
+    // password -- `DB_PASSWORD=Summer:2024x` is one word to a person.
     // The `passwordish` expression main has, kept exactly as it was: it also
     // catches the `_PW` and `-pw` names (`DB_PW`, `SMTP_PW`, `pw`), which the
     // plain `pass|pwd` test above misses.
     const isFlag = text.charCodeAt(nameStart) === 45; // '-'
     const passwordish = /pass|pwd|(?:^|[_.-])pw$/i.test(text.slice(prefixStart, identEnd));
-    const credentialish = passwordish || (isFlag && CREDENTIAL_ONLY_FLAG.test(nameOnly));
-    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (credentialish && flat
+    // `flat` gates the flag rule alone. Main gives every pass/pwd/_PW name the
+    // loose test whatever the value holds, so `DB_PASSWORD=Summer:2024x` is
+    // masked there; letting `flat` gate both rules exported it in the clear.
+    const flat = !/[=:"']/.test(value);
+    const loose = passwordish || (isFlag && flat && CREDENTIAL_ONLY_FLAG.test(nameOnly));
+    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (loose
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
       : looksLikeSecretValue(value));
     if (secret) {

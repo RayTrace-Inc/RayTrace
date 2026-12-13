@@ -122,3 +122,42 @@ test('main\'s passwordish expression is what masks a _PW name, not the flag rule
     assert.equal(redact(line).text.includes('2024'), false);
   }
 });
+
+// Review round 3: `flat` -- the "this value is not a nested blob" test -- was
+// gating the password rule as well as the flag rule. Main gives every
+// pass/pwd/_PW name the loose test whatever the value holds, so a value with a
+// `:`, `=` or quote in it was exported in the clear.
+
+test('a pass/pwd/_PW value with a separator in it is still masked', () => {
+  for (const line of [
+    'DB_PASSWORD=Summer:2024x',
+    'PGPASSWORD=p4ss:w0rd!x',
+    '--password=Summer:2024x',
+    'SMTP_PW=hunter2=hunter2',
+  ]) {
+    const res = redact(line);
+    assert.match(res.text, /\[REDACTED:secret\]/, `${line} was not masked`);
+    for (const fragment of ['Summer', 'p4ss', 'hunter2']) {
+      assert.equal(res.text.includes(fragment), false, `${line} leaked ${fragment}`);
+    }
+  }
+});
+
+test('flat gates the flag rule only, and the three code lines stay readable', () => {
+  // These hold `:`, `=` and a quote, so `flat` is false for them. None of them
+  // is a flag, and none names a pass/pwd, so nothing should mask them.
+  for (const line of [
+    'const token = response.token;',
+    'token: csrfToken,',
+    "fetch(url, { credentials: 'same-origin' })",
+  ]) {
+    const res = redact(line);
+    assert.equal(res.text, line, `${line} was altered`);
+    assert.equal(res.text.includes('[REDACTED'), false, `${line} was masked`);
+  }
+});
+
+test('a flag rule still needs flat: a nested blob under --token stays readable', () => {
+  const res = redact('mytool --token=client_secret:"abc"');
+  assert.equal(res.text.includes('[REDACTED'), false);
+});
