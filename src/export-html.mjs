@@ -68,12 +68,24 @@ function formatDuration(startedAt, endedAt) {
  * "unknown") when no request reported one, so a missing price never reads as $0. */
 export function traceTotals(trace) {
   let cost = null; let input = 0; let output = 0; let hasTokens = false;
+  let costKnown = 0; let inputKnown = 0; let outputKnown = 0;
+  const requestCount = (trace.requests ?? []).length;
   for (const r of trace.requests ?? []) {
-    if (r.cost != null) cost = (cost ?? 0) + r.cost;
-    if (r.input_tokens != null) { input += r.input_tokens; hasTokens = true; }
-    if (r.output_tokens != null) { output += r.output_tokens; hasTokens = true; }
+    if (r.cost != null) { cost = (cost ?? 0) + r.cost; costKnown++; }
+    if (r.input_tokens != null) { input += r.input_tokens; hasTokens = true; inputKnown++; }
+    if (r.output_tokens != null) { output += r.output_tokens; hasTokens = true; outputKnown++; }
   }
-  return { cost, input, output, hasTokens, duration: formatDuration(trace.startedAt, trace.endedAt) };
+  return { cost, input, output, hasTokens, costKnown, inputKnown, outputKnown, requestCount, duration: formatDuration(trace.startedAt, trace.endedAt) };
+}
+
+/** Label incomplete sums so missing request metrics cannot appear as zero. */
+export function formatTraceUsage(totals) {
+  const partial = (value, known) => known === 0 ? 'unknown' : `${value}${known < totals.requestCount ? ` (partial: ${known}/${totals.requestCount} requests)` : ''}`;
+  return {
+    cost: partial(totals.cost == null ? '' : `$${totals.cost.toFixed(4)}`, totals.costKnown),
+    input: partial(String(totals.input), totals.inputKnown),
+    output: partial(String(totals.output), totals.outputKnown),
+  };
 }
 
 function statusClass(status) {
@@ -244,6 +256,7 @@ footer{margin-top:40px;font-size:12px;color:var(--muted)}
 /** The whole report as one HTML string. */
 export function formatTraceHtml(trace, { exportedAt = new Date().toISOString() } = {}) {
   const totals = traceTotals(trace);
+  const usage = formatTraceUsage(totals);
   const calls = trace.callVerifications ?? [];
   const title = trace.title || trace.promptRaw || trace.id;
   const fact = (label, value) => `<div><dt>${escapeHtml(label)}</dt><dd>${value}</dd></div>`;
@@ -253,8 +266,8 @@ export function formatTraceHtml(trace, { exportedAt = new Date().toISOString() }
     fact('Provider', escapeHtml(trace.provider ?? 'unknown')),
     fact('Started', escapeHtml(trace.startedAt ?? 'unknown')),
     fact('Duration', escapeHtml(totals.duration)),
-    fact('Cost', escapeHtml(totals.cost != null ? `$${totals.cost.toFixed(4)}` : 'unknown')),
-    ...(totals.hasTokens ? [fact('Tokens', escapeHtml(`${totals.input} in · ${totals.output} out`))] : []),
+    fact('Cost', escapeHtml(usage.cost)),
+    ...(totals.hasTokens ? [fact('Tokens', escapeHtml(`${usage.input} in · ${usage.output} out`))] : []),
     ...(trace.redactions ? [fact('Secrets hidden', escapeHtml(String(trace.redactions)))] : []),
   ].join('');
 

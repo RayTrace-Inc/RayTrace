@@ -149,6 +149,22 @@ test('traceTotals keeps an unknown cost as null', () => {
   assert.equal(traceTotals({ startedAt: '2026-12-03T10:00:00.000Z', endedAt: '2026-12-03T10:01:59.700Z' }).duration, '2 min 0 s');
 });
 
+test('Markdown and HTML exports distinguish partial and missing usage metrics', () => {
+  const trace = sampleTrace({ requests: [
+    { cost: 0.1, input_tokens: 10, output_tokens: null },
+    { cost: null, input_tokens: null, output_tokens: null },
+  ] });
+  const md = formatTraceMarkdown(trace), html = formatTraceHtml(trace);
+  assert.match(md, /\$0\.1000 \(partial: 1\/2 requests\)/);
+  assert.match(html, /\$0\.1000 \(partial: 1\/2 requests\)/);
+  assert.match(md, /10 \(partial: 1\/2 requests\) input · unknown output/);
+  assert.match(html, /10 \(partial: 1\/2 requests\) in · unknown out/);
+  const complete = sampleTrace({ requests: [{ cost: 0, input_tokens: 0, output_tokens: 0 }] });
+  assert.match(formatTraceMarkdown(complete), /\$0\.0000/);
+  assert.doesNotMatch(formatTraceMarkdown(complete), /partial/);
+  assert.match(formatTraceHtml(complete), /0 in · 0 out/);
+});
+
 test('raytrace export --format html writes a recorded trace from the evidence store', async () => {
   const writer = openEvidenceStore(dbFile);
   const at = Date.now();

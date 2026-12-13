@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { formatTraceHtml, timelineEventDetails } from './export-html.mjs';
+import { formatTraceHtml, timelineEventDetails, traceTotals, formatTraceUsage } from './export-html.mjs';
 import { netFileChanges } from './report.mjs';
 import { formatTraceOtlp, sendOtlp } from './otlp-export.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
@@ -123,20 +123,10 @@ export function formatTraceMarkdown(trace) {
   lines.push(`- **Started At:** ${trace.startedAt ?? 'unknown'}`);
   lines.push(`- **Ended At:** ${trace.endedAt ?? 'unknown'}`);
 
-  let totalCost = null;
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let hasTokenData = false;
-
-  for (const r of trace.requests ?? []) {
-    if (r.cost != null) totalCost = (totalCost ?? 0) + r.cost;
-    if (r.input_tokens != null) { totalInputTokens += r.input_tokens; hasTokenData = true; }
-    if (r.output_tokens != null) { totalOutputTokens += r.output_tokens; hasTokenData = true; }
-  }
-
-  lines.push(`- **Cost:** \`${totalCost != null ? `$${totalCost.toFixed(4)}` : 'unknown'}\``);
-  if (hasTokenData) {
-    lines.push(`- **Tokens:** ${totalInputTokens} input · ${totalOutputTokens} output`);
+  const totals = traceTotals(trace), usage = formatTraceUsage(totals);
+  lines.push(`- **Cost:** \`${usage.cost}\``);
+  if (totals.hasTokens) {
+    lines.push(`- **Tokens:** ${usage.input} input · ${usage.output} output`);
   }
   if (trace.redactions) {
     lines.push(`- **Secrets hidden:** ${trace.redactions}`);
