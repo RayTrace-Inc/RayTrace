@@ -83,3 +83,29 @@ test('a short value under a non-credential name is still left alone', () => {
   assert.equal(text(`REGION=${SHORT}`), `REGION=${SHORT}`);
   assert.equal(text(`TIMEOUT=${SHORT}`), `TIMEOUT=${SHORT}`);
 });
+
+// Review round 1: the rule masked ordinary source. `CREDENTIAL_NAME` matches in
+// any case, so camelCase object keys got the loose test, and `const TOKEN`
+// looks like an environment variable. A property read is code, not a value.
+
+test('a property read under a credential name stays unchanged', () => {
+  for (const line of [
+    'apiKey: config.apiKey,',
+    'secretKey: options.secretKey,',
+    'secret: response.secret,',
+    'const TOKEN = response.token;',
+  ]) {
+    assert.equal(text(line), line, `${line} was altered`);
+  }
+});
+
+test('a dotted path is code, so a literal under the same name still masks', () => {
+  // The code-value guard is scoped to paths. A single word under a credential
+  // name is a value and keeps the loose test -- `hunter2hunter2` (14 chars,
+  // 3.5 bits) is masked, where a path read is left alone.
+  assert.equal(text('apiKey: config.apiKey,'), 'apiKey: config.apiKey,');
+  assert.equal(text('API_KEY=hunter2hunter2').includes('hunter2hunter2'), false);
+  // `abcdabcdabcd` is 2.0 bits: below the loose test's 2.5, so it is readable
+  // on main too. That is the pre-existing entropy floor, not this rule.
+  assert.equal(text('API_KEY=abcdabcdabcd'), 'API_KEY=abcdabcdabcd');
+});

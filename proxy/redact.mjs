@@ -333,8 +333,17 @@ function redactAssignments(text, bump) {
     // the value is a secret by position, and a provider-issued key is often
     // under 16 characters (`abc123xyz789` is 12 at 3.58 bits). `MAX_TOKENS` is
     // not a credential and stays strict.
+    // A value that is a property read or a bare identifier is code, not a
+    // literal: `config.apiKey`, `options.secretKey`, `response.secret`. A
+    // credential written into a command is a value -- a quoted or unquoted
+    // literal with digits and punctuation -- so a dotted path or a single word
+    // keeps the default test, whatever the name is called.
+    // Only a dotted path is code. A single bare word is a plausible secret
+    // (`abcdabcdabcd` is one), and the names this rule covers are credential
+    // names by position, so a word under one stays masked.
+    const codeValue = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value);
     const bareName = text.slice(nameStart, identEnd).replace(/^[-_]+/, '');
-    const credentialName = !isFlag && flat
+    const credentialName = !isFlag && flat && !codeValue
       && (CREDENTIAL_NAME_UPPER.test(bareName) || CREDENTIAL_NAME.test(bareName));
     const loose = passwordish || credentialName || (isFlag && flat && CREDENTIAL_ONLY_FLAG.test(nameOnly));
     const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (loose
