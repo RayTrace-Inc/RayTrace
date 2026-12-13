@@ -13,3 +13,26 @@ test('unknown tools with Object member names remain commands', () => {
   assert.equal(nativeFileOperation('Read', { file_path: 'project.txt' }).op, 'read');
   assert.equal(callKind('mcp__server__constructor'), 'agent');
 });
+
+
+test('Codex, Gemini, OpenHands, and Hermes native file and agent tools do not classify as commands', () => {
+  for (const [name, expectedOp] of [
+    ['read_file', 'read'],
+    ['view_file', 'read'],
+    ['write_file', 'wrote'],
+    ['create_file', 'wrote'],
+    ['edit_file', 'wrote'],
+    ['replace', 'wrote'],
+    ['str_replace_editor', 'wrote'],
+    ['list_dir', 'listed'],
+    ['list_directory', 'listed'],
+    ['search_file_content', 'listed'],
+    ['grep_search', 'listed'],
+  ]) {
+    assert.equal(callKind(name), 'file', name);
+    assert.equal(nativeFileOperation(name, { file_path: 'src/app.js', query: 'needle' })?.op, expectedOp, name);
+  }
+  for (const agentTool of ['web_extract', 'delegate_task', 'todo', 'clarify', 'SlashCommand']) {
+    assert.equal(callKind(agentTool), 'agent', agentTool);
+  }
+});
