@@ -62,11 +62,7 @@ export function recapOutline(trace) {
   // What the agent wrote in the response that proposed a call: its own account of why.
   const notesByExchange = new Map();
   for (const event of events) {
-    if (event.title?.startsWith('Tool result:')) {
-      const raw = parsed(event.raw);
-      const id = raw?.call_id ?? raw?.tool_use_id ?? raw?.tool_call_id ?? raw?.id;
-      if (id) resultsByCall.set(id, raw);
-    }
+    if (event.title?.startsWith('Tool result:')) { const raw = parsed(event.raw); if (raw?.call_id) resultsByCall.set(raw.call_id, raw); }
     else if (event.title === 'Model answer' && event.exchange_id && event.detail) {
       notesByExchange.set(event.exchange_id, [...(notesByExchange.get(event.exchange_id) ?? []), event.detail]);
     }
@@ -80,9 +76,8 @@ export function recapOutline(trace) {
     const observed = !trace.sandboxId ? undefined
       : call.kernel_confirmed || call.verified ? { ran: true, ...(call.exit_code != null ? { exit_code: call.exit_code } : {}) }
         : SHELL_TOOL_NAMES.test(call.name ?? '') || /exec|shell/i.test(call.name ?? '') ? { ran: false } : undefined;
-    const askedText = call.proposed ?? (Array.isArray(call.argv) && call.argv.length ? call.argv.join(' ') : call.name);
     return {
-      step: index + 1, tool: call.name, asked: clip(askedText, 220),
+      step: index + 1, tool: call.name, asked: clip(call.proposed ?? call.name, 220),
       ...(note ? { agent_said_before: clip(note, 260) } : {}),
       ...(reported(resultsByCall, call.call_id) ? { agent_was_told: reported(resultsByCall, call.call_id) } : {}),
       ...(observed ? { sandbox_observed: observed } : {}),
