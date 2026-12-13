@@ -31,3 +31,13 @@ test('redact preserves env refs and non-auth redis-cli / ngrok subcommands', () 
   assert.equal(redact(redisGet).text, redisGet);
   assert.equal(redactSecrets(redisGet).text, redisGet);
 });
+
+test('redact masks redis-cli AUTH with boolean -c flag and -u <uri> option', () => {
+  const clusterAuth = 'redis-cli -c AUTH the-password';
+  assert.equal(redact(clusterAuth).text, 'redis-cli -c AUTH [REDACTED:secret]');
+  assert.equal(redactSecrets(clusterAuth).text, 'redis-cli -c AUTH [REDACTED]');
+
+  const uriAuth = 'redis-cli -u redis://host:6379 AUTH the-password';
+  assert.equal(redact(uriAuth).text, 'redis-cli -u redis://host:6379 AUTH [REDACTED:secret]');
+  assert.equal(redactSecrets(uriAuth).text, 'redis-cli -u redis://host:6379 AUTH [REDACTED]');
+});

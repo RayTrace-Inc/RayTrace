@@ -933,7 +933,7 @@ const POSITIONAL_SECRETS = [
     return [];
   } },
   // `redis-cli AUTH PASSWORD` and ACL `redis-cli AUTH USERNAME PASSWORD`.
-  { programs: /^redis-cli$/, takesValue: /^(?:-h|-p|-s|-a|-n|-r|-i|-c|-x|--user|--pass|--tls-ca-cert|--tls-cert|--tls-key|--cacertdir)$/, find: (w) => {
+  { programs: /^redis-cli$/, takesValue: /^(?:-h|-p|-s|-a|-n|-r|-i|-u|-d|-D|--user|--pass|--tls-ca-cert|--tls-cert|--tls-key|--cacertdir)$/, find: (w) => {
     if (!/^auth$/i.test(w[0] ?? '')) return [];
     const idx = w.length >= 3 ? 2 : 1;
     return w[idx] && !w[idx].startsWith('$') ? [idx] : [];
