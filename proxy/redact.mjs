@@ -117,6 +117,10 @@ export const DEFAULT_RULES = [
   { type: 'sendgrid_key', pattern: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
   { type: 'digitalocean_token', pattern: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
   { type: 'doppler_token', pattern: /\bdp\.(?:st|ct|sa|pt|scim)\.(?:[a-z0-9_-]+\.)?[A-Za-z0-9_-]{24,}\b/g },
+  { type: 'grafana_token', pattern: /\bglsa_[A-Za-z0-9]{32}_[a-f0-9]{8}\b/g },
+  { type: 'linear_api_key', pattern: /\blin_api_[A-Za-z0-9]{32,}\b/g },
+  { type: 'supabase_token', pattern: /\bsbp_[a-f0-9]{40}\b/g },
+  { type: 'sentry_token', pattern: /\bsntry[su]_[A-Za-z0-9_=.-]{30,}\b/g },
   { type: 'shopify_token', pattern: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
