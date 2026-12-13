@@ -1,7 +1,7 @@
 import type { Trace } from './types';
 
-export type FetchedTraceState = { id: string; trace: Trace | null };
-export type TraceLoadStatus = 'none' | 'loading' | 'ready' | 'missing';
+export type FetchedTraceState = { id: string; trace: Trace | null; failed?: boolean };
+export type TraceLoadStatus = 'none' | 'loading' | 'ready' | 'missing' | 'error';
 
 /** Returns the selected trace from recent history, or from an on-demand targeted fetch when older than the 100-trace history window. */
 export function resolveSelectedTrace(
@@ -22,17 +22,19 @@ export function traceLoadStatus({
   trace,
   fetching,
   fetchedTraceId,
+  failed,
 }: {
   loaded: boolean;
   selectedId: string;
   trace: Trace | undefined;
   fetching: boolean;
   fetchedTraceId: string | null;
+  failed?: boolean;
 }): TraceLoadStatus {
   if (!selectedId) return 'none';
   if (trace) return 'ready';
   if (!loaded || fetching || fetchedTraceId !== selectedId) return 'loading';
-  return 'missing';
+  return failed ? 'error' : 'missing';
 }
 
 /** Fetches a single trace by ID from /raytace/traces?trace=<id>, returning null on 404 or empty result. */
