@@ -27,6 +27,11 @@ function parseIntFlag(raw, name, { fallback, min = 0, max = 200 }) {
   return n;
 }
 
+function formatSearchBoundary(ms, original) {
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : String(original).trim();
+}
+
 function parseDateBound(raw, name, upper) {
   if (raw === undefined || raw === null) return null;
   const text = String(raw).trim();
@@ -262,8 +267,8 @@ export function searchCommand(query = '', {
       const nextOffset = boundedOffset + page.length;
       const parts = ['--signatures', '--offset', String(nextOffset)];
       if (sandbox) parts.push('--sandbox', sandbox);
-      if (from) parts.push('--from', from);
-      if (to) parts.push('--to', to);
+      if (fromMs != null) parts.push('--from', formatSearchBoundary(fromMs, from));
+      if (toMs != null) parts.push('--to', formatSearchBoundary(toMs, to));
       if (limit != null) parts.push('--limit', String(boundedLimit));
       console.log(`\n(next page: ${parts.join(' ')})`);
     }

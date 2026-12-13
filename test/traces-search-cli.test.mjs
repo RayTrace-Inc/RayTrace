@@ -320,3 +320,18 @@ test('raytrace search --signatures shows a next-page hint only when more results
   assert.equal(json1Data.signatures.length, 1, '--json --limit 1 must return exactly 1 signature');
   assert.equal(json1Data._hasMore, undefined, '_hasMore must not appear in JSON output');
 });
+
+test('failure signature continuation preserves spaced date boundaries', (t) => {
+  const home = makeFixture(t);
+  const from = '2020-01-01 00:00:00Z';
+  const to = '2030-01-01 23:59:59Z';
+  const first = runCli(home, ['search', '--signatures', '--limit', '1', '--from', from, '--to', to]);
+  assert.equal(first.status, 0, first.stderr);
+  const hint = first.stdout.match(/\(next page: ([^\n]+)\)/)?.[1];
+  assert.ok(hint);
+  const args = hint.split(' ');
+  const second = runCli(home, ['search', ...args]);
+  const direct = runCli(home, ['search', '--signatures', '--offset', '1', '--limit', '1', '--from', from, '--to', to]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(second.stdout, direct.stdout);
+});
