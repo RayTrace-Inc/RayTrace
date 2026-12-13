@@ -30,3 +30,13 @@ test('redact preserves env refs and non-secret ansible-vault and sonar-scanner o
   assert.equal(redact(sonarProject).text, sonarProject);
   assert.equal(redactSecrets(sonarProject).text, sonarProject);
 });
+
+test('redact masks ansible-vault encrypt_string secret when -n or --encrypt-vault-id precedes it', () => {
+  const shortName = "ansible-vault encrypt_string -n db_password 'the-secret'";
+  assert.equal(redact(shortName).text, "ansible-vault encrypt_string -n db_password '[REDACTED:secret]'");
+  assert.equal(redactSecrets(shortName).text, "ansible-vault encrypt_string -n db_password '[REDACTED]'");
+
+  const encryptVaultId = "ansible-vault encrypt_string --encrypt-vault-id dev 'the-secret'";
+  assert.equal(redact(encryptVaultId).text, "ansible-vault encrypt_string --encrypt-vault-id dev '[REDACTED:secret]'");
+  assert.equal(redactSecrets(encryptVaultId).text, "ansible-vault encrypt_string --encrypt-vault-id dev '[REDACTED]'");
+});
