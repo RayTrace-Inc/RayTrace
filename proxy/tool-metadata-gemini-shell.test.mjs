@@ -11,7 +11,7 @@ import { openEvidenceStore } from './evidence-store.mjs';
 // Gemini CLI's run_shell_command (packages/core/src/tools/shell.ts) answers
 // with functionResponse.response = { output: llmContent }, where llmContent is
 //   Output: <command output>
-//   [Error: <message>]          when the command could not run
+//   [Error: <message>]          when the command could not run (with Exit Code: 1)
 //   [Exit Code: N]              only when N is not 0
 //   [Signal: N] [Background PIDs: ...] [Process Group PGID: N]
 // The Gemini adapter stores that as a function_call_output whose output is the
@@ -36,15 +36,27 @@ test('a non-zero Exit Code line makes a Gemini shell result Failed, with that ex
   }
 });
 
-test('an Error or Signal line is a failure even without an exit code', () => {
-  for (const text of ['Output: (empty)\nError: spawn /bin/bash ENOENT\nProcess Group PGID: 1', 'Output: (empty)\nSignal: 15\nProcess Group PGID: 1']) {
-    assert.equal(toolResultStatus(gemini(text)), 'Failed', text);
-    assert.equal(toolResultFacts(gemini(text)).exitCode, null, text);
-    assert.notEqual(toolResultFacts(gemini(text)).impliedSuccess, true, text);
-  }
+test('a command that could not start (Error with Exit Code 1) or was killed (Signal) is Failed', () => {
+  // shellExecutionService.ts reports a spawn error as handleExit(1, null).
+  const spawn = gemini('Output: (empty)\nError: spawn /bin/bash ENOENT\nExit Code: 1\nProcess Group PGID: 1');
+  assert.equal(toolResultStatus(spawn), 'Failed');
+  assert.equal(toolResultFacts(spawn).exitCode, 1);
+  const killed = gemini('Output: (empty)\nSignal: 15\nProcess Group PGID: 1');
+  assert.equal(toolResultStatus(killed), 'Failed');
+  assert.equal(toolResultFacts(killed).exitCode, null);
+  assert.notEqual(toolResultFacts(killed).impliedSuccess, true);
 });
 
-test('no Exit Code, Error or Signal line is how Gemini CLI reports success', () => {
+test('output that ends in an Error: line, with no Exit Code or Signal, is a command that worked', () => {
+  // A `tail` or `grep` that exited 0 and printed a log line starting with "Error:".
+  const item = gemini('Output: 12:00 retrying\nError: connection refused\nProcess Group PGID: 4242');
+  assert.equal(toolResultStatus(item), 'Successful');
+  assert.equal(reportedOutcome(item), 'ok');
+  assert.equal(toolResultFacts(item).impliedSuccess, true);
+  assert.equal(toolResultFacts(item).exitCode, null);
+});
+
+test('no Exit Code or Signal line is how Gemini CLI reports success', () => {
   const item = gemini('Output: app.py\nrequirements.txt\nProcess Group PGID: 4246');
   assert.equal(toolResultStatus(item), 'Successful');
   assert.equal(reportedOutcome(item), 'ok');
