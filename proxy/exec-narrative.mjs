@@ -479,10 +479,23 @@ function stripRedirections(clause) {
   for (let i = 0; i < clause.length; i += 1) {
     const char = clause[i];
     if (quote) { out += char; if (char === quote) quote = null; continue; }
+    // A backslash outside single quotes escapes the next character, so the `'`
+    // in `don\'t` is text and does not open a quoted run. Inside single
+    // quotes a backslash is literal, so that branch above keeps it that way.
+    if (char === '\\' && (quote === null) && i + 1 < clause.length) {
+      out += char + clause[i + 1]; i += 1; continue;
+    }
     if (char === '"' || char === "'") { quote = char; out += char; continue; }
     if (char !== '>' && char !== '<') { out += char; continue; }
+    // `2>&1` / `>&2`: a descriptor copy, not a file. Drop the `>&1` and the
+    // descriptor number that was already copied before it, or `cat f 2>&1`
+    // reads as `cat f 2` and the narrative invents a file called `2`.
     const fdCopy = clause.slice(i).match(/^>&?\d+(?=\s|$)/);
-    if (fdCopy) { i += fdCopy[0].length - 1; continue; }
+    if (fdCopy) {
+      while (out.length && /[0-9]$/.test(out)) out = out.slice(0, -1);
+      i += fdCopy[0].length - 1;
+      continue;
+    }
     while (out.length && /[0-9&]$/.test(out)) out = out.slice(0, -1);
     while (i + 1 < clause.length && (clause[i + 1] === '>' || clause[i + 1] === ' ' || clause[i + 1] === '\t')) i += 1;
     i += 1;
@@ -516,7 +529,10 @@ function describeClause(clause) {
       const ch = clause[i];
       if (quote) { if (ch === quote) quote = null; continue; }
       if (ch === '"' || ch === "'") { quote = ch; continue; }
-      if (ch === '>') { at = i + 1; break; }
+      if (ch !== '>') continue;
+      // `2>&1` copies a descriptor; it writes no file, and `&1` is not a name.
+      if (clause.slice(i).match(/^>&?\d+(?=\s|$)/)) continue;
+      at = i + 1; break;
     }
     if (at !== -1) {
       while (clause[at] === '>' || clause[at] === ' ' || clause[at] === '\t') at += 1;

@@ -64,3 +64,27 @@ test('unquoted redirects in the middle of a pipeline keep their neighbours', () 
     'wrote out.txt, then counted the lines in out.txt',
   );
 });
+
+// Review: two cases that were worse than main, plus the descriptor copy that
+// both main and this branch read as a file before.
+
+test('a descriptor copy writes no file and leaves no number behind', () => {
+  // `cat package.json 2>&1` used to read as `wrote &1` -- the redirect scan saw
+  // the `>` in `2>&1` and took `&1` for the file name.
+  assert.equal(describeCommand('cat package.json 2>&1'), 'read package.json');
+  assert.equal(describeCommand('ls src 2>&1'), 'listed the files in src');
+  assert.equal(describeCommand('echo hi 2>&1'), 'printed "hi"');
+});
+
+test('a descriptor copy does not leave the descriptor digit behind', () => {
+  // The `>&1` was dropped but the `2` already copied was not, so this used to
+  // come back as `cat package.json 2`.
+  const out = describeCommand('cat package.json 2>&1');
+  assert.equal(out.includes('2'), false, `the number survived: ${out}`);
+});
+
+test("a backslash-escaped quote is text, not the start of a quoted run", () => {
+  // `don\'t` opened a quoted run, so everything after it counted as quoted and
+  // the real `> out.txt` was kept as part of the pattern.
+  assert.equal(describeCommand("grep don\\'t notes.md > out.txt"), 'searched for "don\'t" in notes.md');
+});
