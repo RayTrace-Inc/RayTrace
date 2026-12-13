@@ -1344,19 +1344,41 @@ def activity(container, since_ms=0, until_ms=0):
 BROKER_FILE = '/etc/raytace/broker'
 
 
-def gitconfig(bridge_url, token):
-    relay = bridge_url.rstrip('/')
-    return (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
-            f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
+_REFRESH_GITCONFIG_SCRIPT = (
+    'import json, os, subprocess, sys\n'
+    'cfg = json.load(sys.stdin)\n'
+    'relay, token = cfg["relay"].rstrip("/"), cfg["token"]\n'
+    'res = subprocess.run(["git", "config", "--global", "--get-regexp", "^(url\\\\..*\\\\.insteadof|http\\\\..*\\\\.extraheader)$"],\n'
+    '                     capture_output=True, text=True, check=False)\n'
+    'sections = set()\n'
+    'for line in res.stdout.splitlines():\n'
+    '    key, _, value = line.partition(" ")\n'
+    '    if key.startswith("url.") and key.lower().endswith("/raytace/external/github/.insteadof"):\n'
+    '        sections.add("url." + key[4:-len(".insteadof")])\n'
+    '    elif key.startswith("http.") and key.lower().endswith(".extraheader") and value.startswith("x-raytace-sandbox-token:"):\n'
+    '        sections.add("http." + key[5:-len(".extraheader")])\n'
+    'for sec in sorted(sections):\n'
+    '    subprocess.run(["git", "config", "--global", "--remove-section", sec], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)\n'
+    'subprocess.run(["git", "config", "--global", f"url.{relay}/raytace/external/github/.insteadOf", "https://github.com/"], check=True)\n'
+    'subprocess.run(["git", "config", "--global", f"http.{relay}/.extraHeader", f"x-raytace-sandbox-token: {token}"], check=True)\n'
+    'gc = os.path.join(os.environ.get("HOME", "/home/node"), ".gitconfig")\n'
+    'if os.path.exists(gc):\n'
+    '    os.chmod(gc, 0o600)\n'
+)
 
 
-def _refresh_bridge_configs(container, token='', bridge_url=None, write_gitconfig=True):
+def _refresh_gitconfig(sid, bridge_url, token):
+    payload = json.dumps({'relay': bridge_url.rstrip('/'), 'token': token}).encode()
+    run('docker', 'exec', '-i', '-u', '1000', sid, '/usr/bin/python3', '-I', '-c', _REFRESH_GITCONFIG_SCRIPT, input=payload)
+
+
+def _refresh_bridge_configs(container, token='', bridge_url=None):
     url = (bridge_url or bridge()).rstrip('/')
     write_as_root(container, BROKER_FILE, url.encode())
     write_as_root(container, '/etc/opencode/opencode.json', opencode_config(url, token))
     write_as_root(container, '/etc/hermes/config.yaml', hermes_config(url, token))
-    if write_gitconfig and token and TOKEN.fullmatch(token):
-        write_home_files(container, [('', '.gitconfig', gitconfig(url, token))])
+    if token and TOKEN.fullmatch(token):
+        _refresh_gitconfig(container, url, token)
     _stop_agents(container)
 
 
@@ -1366,16 +1388,12 @@ def write_home_files(sid, files):
     with io.BytesIO() as buffer:
         with tarfile.open(fileobj=buffer, mode='w') as archive:
             for folder, name, content in files:
-                if (folder and not re.fullmatch(r'\.?[A-Za-z0-9_-]{1,40}', folder)) or name in ('.', '..') or not re.fullmatch(r'[A-Za-z0-9_.-]{1,60}', name):
+                if not re.fullmatch(r'\.?[A-Za-z0-9_-]{1,40}', folder) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,60}', name):
                     raise ValueError('Invalid home file')
-                if folder:
-                    directory = tarfile.TarInfo(folder); directory.type = tarfile.DIRTYPE
-                    directory.uid = directory.gid = 1000; directory.mode = 0o700
-                    archive.addfile(directory)
-                    entry_name = folder + '/' + name
-                else:
-                    entry_name = name
-                entry = tarfile.TarInfo(entry_name); entry.uid = entry.gid = 1000
+                directory = tarfile.TarInfo(folder); directory.type = tarfile.DIRTYPE
+                directory.uid = directory.gid = 1000; directory.mode = 0o700
+                archive.addfile(directory)
+                entry = tarfile.TarInfo(folder+'/'+name); entry.uid = entry.gid = 1000
                 entry.mode = 0o600; entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
         run('docker', 'cp', '-a', '-', sid+':/home/node', input=buffer.getvalue())
@@ -1384,9 +1402,8 @@ def set_token(sid, token):
     """The token the sandbox's hook and external-service relay use, plus git relay config."""
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
-    url = bridge().rstrip('/')
-    write_home_files(sid, [('.raytace', 'sandbox-token', token.encode()), ('', '.gitconfig', gitconfig(url, token))])
-    _refresh_bridge_configs(sid, token, url, write_gitconfig=False)
+    write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
+    _refresh_bridge_configs(sid, token)
 
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""

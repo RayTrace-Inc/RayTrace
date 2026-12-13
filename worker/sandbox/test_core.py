@@ -940,17 +940,20 @@ class BridgeFreshnessTests(unittest.TestCase):
     def test_set_token_writes_gitconfig_and_broker_file(self):
         written_home = []
         written_root = {}
+        refreshed = []
         with mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790/'), \
                 mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
                 mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                mock.patch.object(mechanics, '_refresh_gitconfig', side_effect=lambda sid, url, tok: refreshed.append((sid, url, tok))), \
                 mock.patch.object(mechanics, '_stop_agents'):
             mechanics.set_token(SID, 'a' * 48)
-        self.assertIn(('', '.gitconfig', mechanics.gitconfig('http://172.30.60.1:8790', 'a' * 48)), written_home)
+        self.assertEqual(written_home, [('.raytace', 'sandbox-token', b'a' * 48)])
+        self.assertEqual(refreshed, [(SID, 'http://172.30.60.1:8790', 'a' * 48)])
         self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
 
     def test_start_refreshes_broker_and_gitconfig_without_claude_hook(self):
-        written_home = []
         written_root = {}
+        refreshed = []
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
@@ -961,16 +964,16 @@ class BridgeFreshnessTests(unittest.TestCase):
                     mock.patch.object(mechanics, 'remember'), \
                     mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
                     mock.patch.object(mechanics, '_read_sandbox_token', return_value='b' * 48), \
-                    mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
                     mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                    mock.patch.object(mechanics, '_refresh_gitconfig', side_effect=lambda sid, url, tok: refreshed.append((sid, url, tok))), \
                     mock.patch.object(mechanics, '_stop_agents'):
                 mechanics.start(SID)
         self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
-        self.assertIn(('', '.gitconfig', mechanics.gitconfig('http://172.30.60.1:8790', 'b' * 48)), written_home)
+        self.assertEqual(refreshed, [(SID, 'http://172.30.60.1:8790', 'b' * 48)])
 
     def test_start_skips_gitconfig_when_token_is_empty(self):
-        written_home = []
         written_root = {}
+        refreshed = []
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
@@ -981,12 +984,34 @@ class BridgeFreshnessTests(unittest.TestCase):
                     mock.patch.object(mechanics, 'remember'), \
                     mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
                     mock.patch.object(mechanics, '_read_sandbox_token', return_value=''), \
-                    mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
                     mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                    mock.patch.object(mechanics, '_refresh_gitconfig', side_effect=lambda sid, url, tok: refreshed.append((sid, url, tok))), \
                     mock.patch.object(mechanics, '_stop_agents'):
                 mechanics.start(SID)
         self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
-        self.assertEqual(written_home, [])
+        self.assertEqual(refreshed, [])
+
+    def test_refresh_gitconfig_script_preserves_user_settings_across_bridge_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, 'HOME': td, 'GIT_CONFIG_NOSYSTEM': '1'}
+            gitconfig = Path(td) / '.gitconfig'
+            gitconfig.write_text(
+                '[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n'
+                '[alias]\n\tst = status\n'
+                '[url "http://192.168.5.2:8799/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
+                '[http "http://192.168.5.2:8799/"]\n\textraHeader = x-raytace-sandbox-token: oldtok\n'
+            )
+            payload = json.dumps({'relay': 'http://172.30.60.1:8790', 'token': 'c' * 48}).encode()
+            subprocess.run([sys.executable, '-I', '-c', mechanics._REFRESH_GITCONFIG_SCRIPT],
+                           input=payload, env=env, check=True)
+            updated = gitconfig.read_text()
+            self.assertIn('name = Ada Lovelace', updated)
+            self.assertIn('email = ada@example.com', updated)
+            self.assertIn('st = status', updated)
+            self.assertNotIn('192.168.5.2:8799', updated)
+            self.assertIn('http://172.30.60.1:8790/raytace/external/github/', updated)
+            self.assertIn('x-raytace-sandbox-token: ' + 'c' * 48, updated)
+            self.assertEqual(gitconfig.stat().st_mode & 0o777, 0o600)
 
     def test_exec_in_sandbox_passes_fresh_raytrace_broker(self):
         with mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {'io.raytace.sandbox': '1'}}}), \
