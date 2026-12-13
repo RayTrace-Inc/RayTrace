@@ -26,3 +26,9 @@ test('redact preserves short identifiers sharing prefixes', () => {
   assert.equal(redact(safe).text, safe);
   assert.equal(redactSecrets(safe).text, safe);
 });
+
+test('redact masks current Dropbox sl.u. short-lived tokens in proxy and report', () => {
+  const dropboxU = 'echo sl.u.' + 'd'.repeat(96);
+  assert.equal(redact(dropboxU).text, 'echo [REDACTED:dropbox_token]');
+  assert.equal(redactSecrets(dropboxU).text, 'echo [REDACTED]');
+});
