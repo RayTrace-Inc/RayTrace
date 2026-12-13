@@ -154,6 +154,17 @@ const TOOL_BASIC_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-
 // Only where the flag means a credential: `http -a`/`--auth`, `ab -A`,
 // `smbclient -U`, `redis-cli -a`.
 const TOOL_AUTH_CONTEXT = /(?:^|[\s(])(?:https?|ab|smbclient|rpcclient|smbcacls|smbget|redis-cli)\b/;
+// `curl -b "session=…"` / `--cookie "session=…"` sends a cookie without a
+// header name. A cookie list may hold spaces (`-b "theme=dark; session=…"`),
+// so the quoted form is read to its closing quote and the unquoted form ends
+// at the first space. Both must hold a `name=value` pair: `-b cookies.txt` is
+// a file and `-b "/tmp/cookiejar"` is a path. Case-sensitive and anchored on
+// the `curl` command itself, ending at an unquoted `;`, `&&` or `|`, so another
+// program's `-b` (`git checkout -b`, `grep -B`) on the same line stays. Those
+// characters are common *inside* a header value or a URL, so a quoted string is
+// stepped over as one unit and a `\` continuation before the flag is a single
+// step; without that the command looked finished and the cookie stayed.
+const CURL_COOKIE = /(\bcurl(?:\.exe)?\b(?:\\[\s\S]|"[^"\r\n]*"|'[^'\r\n]*'|[^\\\r\n;&|"'])*?(?<![\w-])(?:-b|--cookie)(?:=|\s+))(?:"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|([^\s"'&]*=[^\s"'&]{1,200}))/g;
 // Cloud secret stores write with a flag whose name says "value":
 // `az keyvault secret set --value`, `aws ssm put-parameter --value`,
 // `aws secretsmanager create-secret --secret-string`. The subcommand is what
@@ -221,6 +232,16 @@ export function redactSecrets(text) {
     return `${prefix}[REDACTED]`;
   });
   out = out.replace(SMB_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(CURL_COOKIE, (match, prefix, double, single, bare) => {
+    const value = double ?? single ?? bare ?? '';
+    // The quoted forms carry a path too, so the `=` test is what separates a
+    // cookie from a jar; a `$VAR` is a reference.
+    if (!/[^=\s;]=[^=\s;]/.test(value)) return match;
+    if (value.endsWith('.txt') || value.endsWith('.jar')) return match;
+    if (value[0] === '$' || value.startsWith('[REDACTED')) return match;
+    count += 1;
+    return `${prefix}[REDACTED]`;
+  });
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });

@@ -577,6 +577,41 @@ const programOf = (word) => {
  * archive and `smbclient -U user%password` passwords, and the value of a
  * `Cookie:` header on curl. Scanned linearly; a value is masked, never a flag.
  */
+// `curl -b "…"` / `--cookie "…"`: the value holds `;`, `&`, `|` and may be split
+// from the flag by a `\` continuation, so the flag scan below -- which ends a
+// command at those bytes, as it must for every other rule, and which main's
+// behaviour depends on -- never reaches it. This one pass finds the curl
+// command with its quotes and continuations intact and masks only the cookie
+// value, bare or JSON-escaped. It runs before the scan so every other rule
+// keeps its behaviour; anything already masked is skipped, so nothing is
+// counted twice.
+const CURL_COOKIE_COMMAND = /(\bcurl(?:\.exe)?\b(?:\\[\s\S]|"[^"\r\n]*"|'[^'\r\n]*'|[^\\\r\n;&|"'])*?(?<![\w-])(?:-b|--cookie)\s*=?\s*)(?:\\"([^"\r\n]{6,})\\"|"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|([^\s"'&]*=[^\s"'&]{1,200}))/gd;
+
+function redactCurlCookies(text, bump) {
+  if (!text.includes('curl')) return text;
+  const out = [];
+  let last = 0;
+  CURL_COOKIE_COMMAND.lastIndex = 0;
+  for (let m; (m = CURL_COOKIE_COMMAND.exec(text)) !== null;) {
+    if (m[0].length === 0) { CURL_COOKIE_COMMAND.lastIndex += 1; continue; }
+    const group = m[2] !== undefined ? 2 : m[3] !== undefined ? 3 : m[4] !== undefined ? 4 : 5;
+    const value = m[group];
+    // A file (`-b cookies.txt`), a jar path and a `$VAR` are not the cookie.
+    if (!/[^=\s;]=[^=\s;]/.test(value)) continue;
+    if (/^\$|^\[REDACTED|\.txt$|\.jar$/.test(value)) continue;
+    // The group's own span says exactly where the value is; the quotes around
+    // it (bare or JSON-escaped) are outside that span and stay verbatim, so a
+    // `?a=b` or `&& rm -rf` after the closing quote is untouched.
+    const [from, to] = m.indices[group];
+    out.push(text.slice(last, from), marker('secret'));
+    last = to;
+    bump('secret');
+  }
+  if (!out.length) return text;
+  out.push(text.slice(last));
+  return out.join('');
+}
+
 function redactFlagSecrets(text, bump) {
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
@@ -1288,6 +1323,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     // After the exact .env values, so a password that is also a whole .env
     // value is already masked and is not counted twice.
     text = redactBasicAuth(text, bump);
+    text = redactCurlCookies(text, bump);
     text = redactFlagSecrets(text, bump);
     text = redactPositionalSecrets(text, bump);
     // A cloud secret store's `--value`: only where the subcommand writes one.
