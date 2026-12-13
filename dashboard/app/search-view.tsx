@@ -11,6 +11,7 @@ import { api } from './api';
 import {
   applySubmittedQuery,
   bucketLabel,
+  bucketCoordinates,
   clearCustomRange,
   createSearchState,
   RANGES,
@@ -77,7 +78,7 @@ function StackedBars({ rows, series, bucketMs = 86_400_000, height = 110, onBuck
   const width = 720;
   const pad = 18;
   const max = Math.max(...rows.map((row) => series.reduce((sum, s) => sum + (row[s.key] ?? 0), 0)), 1);
-  const slot = (width - pad) / Math.max(rows.length, 1);
+  const { slot, centers } = bucketCoordinates(rows, bucketMs, width - pad);
   const barW = Math.max(Math.min(slot - 2, 42), 1);
   const plotH = height - 22;
   return <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} aria-label="Events over time"><title>Events over time</title>
@@ -90,10 +91,10 @@ function StackedBars({ rows, series, bucketMs = 86_400_000, height = 110, onBuck
         {series.map((s) => {
           const h = ((row[s.key] ?? 0) / max) * plotH;
           y -= h;
-          return h > 0 ? <rect key={s.key} x={pad + index * slot + (slot - barW) / 2} y={y} width={barW} height={h} fill={s.color} /> : null;
+          return h > 0 ? <rect key={s.key} x={pad + centers[index] - barW / 2} y={y} width={barW} height={h} fill={s.color} /> : null;
         })}
         {(index === 0 || index === rows.length - 1 || index === Math.floor(rows.length / 2)) &&
-          <text x={pad + index * slot + slot / 2} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{label}</text>}
+          <text x={pad + centers[index]} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{label}</text>}
       </g>;
     })}
   </svg>;
