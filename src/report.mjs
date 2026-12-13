@@ -537,7 +537,7 @@ async function localTrace(traceId) {
     return (await readTraces(store, {
       turnId: traceId, includeHistory: true, evidence: true,
       policyForSandbox: localPolicyResolver(),
-    })).find((t) => t.id === traceId) ?? null;
+    }))[0] ?? null;
   } finally { store.close(); }
 }
 

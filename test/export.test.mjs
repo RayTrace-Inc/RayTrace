@@ -127,6 +127,50 @@ test('JSON export retains recorded step identity so tool events can be joined to
   assert.ok(trace.events.some((event) => !Object.hasOwn(event, 'output_index')));
 });
 
+test('local reports and datasets accept exchange IDs for a complete recorded turn', async (t) => {
+  const first = createTestRecord('alias-first', 'alias-session');
+  const followup = createTestRecord('alias-followup', 'alias-session');
+  followup.request.payload.input = [PROMPT, CALL, RESULT];
+  followup.response.payload.output = [{ type: 'message', content: 'Tests passed.' }];
+  const writer = openEvidenceStore(dbFile);
+  writer.recordExchange(first);
+  writer.recordExchange(followup);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get(followup.span_id).turn_id;
+  const resolved = writer.turnExchanges(turnId);
+  writer.close();
+  assert.equal(resolved.length, 2);
+
+  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+  const run = (args) => spawnSync(process.execPath, [cli, ...args], {
+    env: { ...process.env, RAYTRACE_NO_UPDATE_CHECK: '1' }, encoding: 'utf8',
+  });
+  for (const [name, args] of [
+    ['report', (id) => ['report', id, '--dry-run']],
+    ['dataset', (id) => ['export', id, '--dataset']],
+  ]) {
+    await t.test(name, () => {
+      const canonical = run(args(turnId));
+      assert.equal(canonical.status, 0, canonical.stderr);
+      assert.ok(canonical.stdout.includes(turnId));
+
+      const missing = run(args('alias-missing'));
+      assert.equal(missing.status, 1, missing.stderr);
+      assert.equal(missing.stdout, '');
+      assert.match(missing.stderr, /Trace not found/);
+
+      const alias = run(args(followup.span_id));
+      assert.equal(alias.status, 0, alias.stderr);
+      assert.equal(alias.stdout, canonical.stdout);
+    });
+  }
+  await t.test('dataset still applies filters to an exchange alias', () => {
+    const excluded = run(['export', followup.span_id, '--dataset', '--provider', 'openai']);
+    assert.equal(excluded.status, 1);
+    assert.equal(excluded.stdout, '');
+    assert.match(excluded.stderr, /Trace excluded by dataset filters: alias-followup/);
+  });
+});
+
 test('exports a recorded exchange as OTLP through the command', async () => {
   const writer = openEvidenceStore(dbFile);
   const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
