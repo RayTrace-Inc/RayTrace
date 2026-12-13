@@ -24,7 +24,8 @@ RayTrace looks for the policy in this order:
 5. Built-in defaults when no file exists.
 
 A policy file that exists but cannot be parsed is an error, not a silent
-fallback. The error names the file and the line.
+fallback. The error names the file and the line. Local CLI reports, exports and
+evaluations stop if the file policy for a reviewed trace cannot be loaded.
 A rule whose pattern is not a valid glob, such as the out-of-order class
 `[2024-2025]` or braces that expand past the limit, is also an error that
 names the rule number and pattern, so `raytrace policy validate` reports it.

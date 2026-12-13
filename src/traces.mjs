@@ -62,7 +62,7 @@ export function resolveSandboxRef(ref, boxes = registry()) {
  * (proxy/raytace-proxy.mjs), wherever the command runs; any other run (no
  * sandbox, a removed sandbox, a fork) by the policy of the current folder. */
 export function localPolicyResolver({ boxes = registry(), cwd = process.cwd() } = {}) {
-  const load = (projectRoot) => { try { return loadFilePolicy({ projectRoot }); } catch { return null; } };
+  const load = (projectRoot) => loadFilePolicy({ projectRoot });
   return async (sandboxId) => {
     const root = sandboxId ? boxes[sandboxId]?.root : null;
     return root ? { policy: load(root), workspaceRoot: '/workspace', homeDir: '/home/node' } : load(cwd);

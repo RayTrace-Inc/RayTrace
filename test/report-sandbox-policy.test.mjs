@@ -97,8 +97,8 @@ test('each registered sandbox is judged by its own project; anything else by the
   // A deleted project has no policy file left: the built-in defaults, as the dashboard uses.
   assert.equal(firstPattern(await resolve(boxGone)), null);
   assert.equal((await resolve(boxGone)).policy.source, 'default');
-  // An unreadable policy turns reporting off for that sandbox rather than guessing.
-  assert.equal((await resolve(boxBroken)).policy, null);
+  // An unreadable policy cannot be reported as a successful evaluation.
+  await assert.rejects(resolve(boxBroken), /files\.yaml/);
   // Not a registered sandbox (a run outside a sandbox, a removed sandbox, a fork): this folder's policy, as before.
   assert.equal(firstPattern(await resolve(null)), '/opt/**');
   assert.equal(firstPattern(await resolve(`rtf-${'5'.repeat(32)}`)), '/opt/**');
