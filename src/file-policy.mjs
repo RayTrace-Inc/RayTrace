@@ -608,7 +608,16 @@ function globToRegExp(pattern, { caseInsensitive = false } = {}) {
       index -= 1;
       if (stars >= 2) {
         if (pattern[index + 1] === '/') { source += '(?:.*/)?'; index += 1; }
-        else source += '.*';
+        else {
+          // `secrets/**` names the whole subtree, the directory itself
+          // included: `tar czf out.tgz secrets/` reads every file in it, and a
+          // rule that only matched `secrets/...` let the archive through. A
+          // glob that ends in `**` therefore also matches the path before the
+          // separator, so `secrets/**` and `secrets/**/*` behave the same and
+          // neither matches `secretsx`.
+          source = `${source.replace(/\/$/, '')}(?:/.*)?`;
+          continue;
+        }
       } else source += '[^/]*';
       continue;
     }
