@@ -81,6 +81,22 @@ test('a backslash inside single quotes is literal, not an escape', () => {
   assert.equal(describeCommand(`echo 'a ${'\\'} # b' > out.txt`), 'wrote out.txt');
 });
 
+test('quote state carries across newlines', () => {
+  // Review round 3: stripping line by line restarted outside quotes, so a `#`
+  // on a later line of a quoted string was taken for a comment and the closing
+  // quote went with it. A commit message with a Markdown heading is the shape.
+  const command = 'git commit -m "Fix parser\n\n# details" && git push';
+  assert.equal(
+    describeCommand(command),
+    'saved the changes as a commit (git commit), then uploaded its commits (git push)',
+  );
+  // The same with a heading that looks like a redirect.
+  assert.equal(
+    describeCommand('git commit -m "Fix parser\n\n# > out.txt" && ls'),
+    'saved the changes as a commit (git commit), then listed the files here',
+  );
+});
+
 test('a comment ends at the newline, not at the end of the command', () => {
   // Review round 2: the first version dropped everything from the `#` onward,
   // so a command on the next line disappeared from the audit. It ran; it has

@@ -520,57 +520,59 @@ function stripRedirections(clause) {
  * cannot be proved from its text. Plain words come first; the command's own
  * name rides along in brackets where a reader may not know it (`pwd`).
  */
-/**
- * Cuts a shell comment off a clause: `cat f.txt # see > here` reads `f.txt`,
- * it does not write `here`. A `#` starts a comment only at the start of a word
- * and outside quotes, which is what the shell does -- `a#b` and `"a # b"` keep
- * their `#`.
- */
-function stripShellComment(clause) {
-  let quote = null;
-  for (let i = 0; i < clause.length; i += 1) {
-    const ch = clause[i];
-    if (quote) {
-      // Inside double quotes a backslash escapes the next character, so `\"`
-      // does not close the string. Inside single quotes it is literal.
-      if (quote === '"' && ch === '\\') { i += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === '\\') { i += 1; continue; }
-    if (ch === '#' && (i === 0 || /\s/.test(clause[i - 1]))) return clause.slice(0, i);
-  }
-  return clause;
-}
 
 /**
- * Replaces the body of each shell comment with a space, across every line of a
- * multi-line command.
+ * Replaces the body of each shell comment with a space, in one pass over the
+ * whole command.
  *
- * A comment ends at the newline, not at the end of the command. `cat a.txt #
- * note` on one line and `rm -rf build` on the next is two commands, and the
- * second one ran. Dropping everything from the `#` onward hid it, which is
- * worse than the bug this is fixing: a command that ran and left the audit.
+ * Two rules have to hold at the same time, and they pull in opposite
+ * directions:
  *
- * What the comment body must not do is take part in splitting or narrating,
- * so it becomes whitespace and the newline that ends it survives.
+ *  - A comment ends at the newline, not at the end of the command. `cat a.txt
+ *    # note` on one line and `rm -rf build` on the next is two commands, and
+ *    the second one ran. Hiding it would be worse than the bug this fixes.
+ *  - Quote state carries across newlines. A `#` on a later line of a quoted
+ *    string is text, not a comment -- a commit message with a Markdown
+ *    heading is the common shape -- and treating it as one eats the closing
+ *    quote and every command after it.
+ *
+ * So the walk is over characters, not lines: the quote state advances the same
+ * way on a newline as on anything else, and only an unquoted `#` at the start
+ * of a word ends the run, at the next newline.
  */
 function stripCommandComments(command) {
   const text = String(command ?? '');
-  const lines = text.split('\n');
-  let changed = false;
-  const kept = lines.map((line) => {
-    const cut = stripShellComment(line);
-    if (cut.length === line.length) return line;
-    changed = true;
-    return `${cut} `;
-  });
-  return changed ? kept.join('\n') : text;
+  if (text.indexOf('#') === -1) return text;
+  let out = '';
+  let quote = null;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (quote) {
+      out += ch;
+      if (quote === '"' && ch === '\\' && i + 1 < text.length) { out += text[i + 1]; i += 2; continue; }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; out += ch; i += 1; continue; }
+    if (ch === '\\' && i + 1 < text.length) { out += ch + text[i + 1]; i += 2; continue; }
+    if (ch === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
+      // The comment body becomes a space; the newline that ends it stays, so
+      // the next command is parsed normally.
+      out += ' ';
+      let j = i + 1;
+      while (j < text.length && text[j] !== '\n') j += 1;
+      i = j;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
-function describeClause(rawClause) {
-  const clause = stripShellComment(rawClause);
+function describeClause(clause) {
   if (/^(?:cat|echo|printf)\b/.test(clause)) {
     // `echo hi > "my report.md"` writes one file whose name holds spaces, not
     // a file called `"my`; a `>` inside quotes is text, not a redirect.
