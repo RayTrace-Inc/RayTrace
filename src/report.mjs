@@ -154,6 +154,31 @@ const TOOL_BASIC_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-
 // Only where the flag means a credential: `http -a`/`--auth`, `ab -A`,
 // `smbclient -U`, `redis-cli -a`.
 const TOOL_AUTH_CONTEXT = /(?:^|[\s(])(?:https?|ab|smbclient|rpcclient|smbcacls|smbget|redis-cli)\b/;
+// Cloud secret stores write with a flag whose name says "value":
+// `az keyvault secret set --value`, `aws ssm put-parameter --value`,
+// `aws secretsmanager create-secret --secret-string`. The subcommand is what
+// makes the value a secret; a read (`get-parameter`, `secret show`) and a
+// `--with-decryption` leave it readable.
+const CLOUD_SECRET_WRITE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|secretsmanager\s+(?:create|put)-secret)\b/i;
+// A quoted value reads to its closing quote, so `--value "correct horse
+// battery"` is masked whole and not just to the first space; an unquoted one
+// stops at the next space, a flag, a redirect or the next command.
+const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)(?:"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|((?!\[REDACTED|--|\$|@)[^\s"'&;|<>]{6,}))/gi;
+// `dotnet user-secrets set KEY VALUE`: the key names a setting, not a secret,
+// so the value after it is missed by the name-based rule.
+// The key is exactly one word and the value is the next, so a `--project`
+// after the value cannot shift the mask onto the flag. A quoted value reads
+// to its closing quote.
+// The options come first just as often (`set --project ./src/Api KEY VALUE`),
+// so the key is looked for past any number of `--flag value` / `--flag=value`
+// pairs. Without that the path was masked and the value stayed in the comment.
+// `-{1,2}\w[\w-]*` and not `--?[\w-]+`: the latter matches `--name` two ways,
+// so a line that never resolves to a value doubles in cost per option (7 ms at
+// 36 options, 119 ms at 44 -- a report must not be a way to stall the CLI).
+// A valueless flag (`-v`, `--verbose`) must not eat the key, so the options
+// that take a value are named and the rest may only stand alone.
+const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|--?sdk|--?runtime)$/;
+const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
@@ -175,6 +200,21 @@ export function redactSecrets(text) {
   out = out.replace(CLI_SECRET_VALUE, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(OPENSSL_PASS, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(OPENSSL_KEY, (match, prefix, double, single, bare) => {
+    const value = double ?? single ?? bare;
+    if (!value) return match;
+    count += 1;
+    return `${prefix}[REDACTED]`;
+  });
+  if (CLOUD_SECRET_WRITE.test(out)) {
+    out = out.replace(CLOUD_SECRET_VALUE, (match, prefix, double, single, bare) => {
+      const value = double ?? single ?? bare;
+      // A reference, a file operand or a flag is not the secret itself.
+      if (!value || /^[\[\]$@]/.test(value)) return match;
+      count += 1;
+      return `${prefix}[REDACTED]`;
+    });
+  }
+  out = out.replace(USER_SECRETS_VALUE, (match, prefix, double, single, bare) => {
     const value = double ?? single ?? bare;
     if (!value) return match;
     count += 1;
