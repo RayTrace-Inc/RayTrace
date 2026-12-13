@@ -560,7 +560,7 @@ function redactBasicAuth(text, bump) {
  * redis-cli and nothing in `ls -a`. */
 const FLAG_SECRETS = [
   // docker & friends: `-p` is a password only for `login`.
-  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah)$/, needs: /^login$/ },
+  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
   // mongosh and the MongoDB tools take the password glued, like mysql.
@@ -902,6 +902,8 @@ const POSITIONAL_SECRETS = [
   { programs: /^cf$/, takesValue: /^--origin$/, find: (w) => (w[0] === 'auth' ? [2] : []) },
   // `rabbitmqctl add_user NAME PASSWORD`, `change_password NAME PASSWORD`.
   { programs: /^rabbitmqctl$/, takesValue: /^(?:-n|--node|-t|--timeout|--vhost|-p)$/, find: (w) => (/^(?:add_user|change_password)$/.test(w[0] ?? '') ? [2] : []) },
+  // `vault login TOKEN` (positional root/service/batch token; `-` reads stdin, `key=val` is handled by NAMED_SECRET).
+  { programs: /^vault$/, takesValue: /^(?:-address|-ca-cert|-ca-path|-client-cert|-client-key|-tls-server-name|-format|-method|-path|-ns|-namespace|-output-curl-string)$/, find: (w) => (w[0] === 'login' && w[1] && !w[1].includes('=') && w[1] !== '-' && !w[1].startsWith('$') ? [1] : []) },
   // Windows `net user NAME PASSWORD [/add]` and `net use [X:] \\\\server\\share PASSWORD
   // [/user:NAME]`. Its options start with `/`, so they are dropped here; `*` prompts.
   { programs: /^net(?:\.exe)?$/i, find: (all) => {
