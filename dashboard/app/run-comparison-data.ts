@@ -120,6 +120,15 @@ export function firstDifference(a:ComparisonTrace,b:ComparisonTrace):Difference|
     if(left.reportedFailure!=null&&right.reportedFailure!=null&&left.reportedFailure!==right.reportedFailure) return {kind:'result',summary:`Step ${index+1}: the tool's reported error status changed.`,...pair};
     if(left.result!==undefined&&right.result!==undefined&&left.result!==right.result) return {kind:'result',summary:`Step ${index+1}: ${/^(?:read|read_file|readfile|read_text_file|read_multiple_files)$/i.test(left.name)?'Captured file content':'Tool output'} changed.`,...pair};
   }
+  // An answer-only continuation has no action row. Compare its request
+  // after the preceding tool evidence, before attributing a changed answer.
+  const lastA=ax.at(-1),lastB=bx.at(-1);
+  if(ax.length>1 && bx.length>1 && lastA && lastB &&
+     !aa.some(action=>action.exchangeId===lastA.exchangeId) &&
+     !bb.some(action=>action.exchangeId===lastB.exchangeId) &&
+     stable(config(lastA))!==stable(config(lastB))) {
+    return {kind:'settings',summary:'Final request settings differ.',baselineEvidence:config(lastA),comparisonEvidence:config(lastB)};
+  }
   if(answer(a)!==answer(b))return {kind:'answer',summary:'Last captured model answers differ.',baselineEvidence:answer(a),comparisonEvidence:answer(b)};
   return null;
 }

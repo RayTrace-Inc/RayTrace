@@ -74,3 +74,16 @@ test('keeps quoted exit codes and header-like lines in the actual output',()=>{
  const wrapped='Process exited with code 1\nOutput:\n'+output;
  assert.equal(actions(detailed(wrapped))[0].result,output);
 });
+
+test('a final answer without tool calls still has recorded request settings',()=>{
+ const a=detailed('ok'),b=detailed('ok');
+ for(const t of [a,b]) t.comparisonRequests.push({...t.comparisonRequests[0],exchangeId:'final',settings:{temperature:0}});
+ assert.equal(firstDifference(a,b),null);
+ b.comparisonRequests[1].settings.temperature=1;
+ const diff=firstDifference(a,b);
+ assert.equal(diff.kind,'settings');
+ assert.equal(diff.baselineEvidence.settings.temperature,0);
+ assert.equal(diff.comparisonEvidence.settings.temperature,1);
+ b.promptRaw='changed';
+ assert.equal(firstDifference(a,b).kind,'prompt');
+});
