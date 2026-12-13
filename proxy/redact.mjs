@@ -571,6 +571,9 @@ const FLAG_SECRETS = [
   { flag: '-a', programs: /^redis-cli$/ },
   { flag: '--pass', programs: /^redis-cli$/ },
   { flag: '--account-key', programs: /^az$/ },
+  { flag: '-Dsonar.login', programs: /^sonar-scanner$/ },
+  { flag: '-Dsonar.token', programs: /^sonar-scanner$/ },
+  { flag: '-Dsonar.password', programs: /^sonar-scanner$/ },
   { flag: '-pass', programs: /^openssl$/, strip: /^(?:pass:)?/ },
   // `openssl enc -k PASSWORD` and the raw key `-K HEX`; exact, so `-keyform`,
   // `-kdf` and `-kfile` stay readable.
@@ -902,6 +905,8 @@ const POSITIONAL_SECRETS = [
   { programs: /^cf$/, takesValue: /^--origin$/, find: (w) => (w[0] === 'auth' ? [2] : []) },
   // `rabbitmqctl add_user NAME PASSWORD`, `change_password NAME PASSWORD`.
   { programs: /^rabbitmqctl$/, takesValue: /^(?:-n|--node|-t|--timeout|--vhost|-p)$/, find: (w) => (/^(?:add_user|change_password)$/.test(w[0] ?? '') ? [2] : []) },
+  // `ansible-vault encrypt_string SECRET --name VAR`.
+  { programs: /^ansible-vault$/, takesValue: /^(?:--vault-id|--vault-password-file|--new-vault-id|--new-vault-password-file|--output|--name|--stdin-name)$/, find: (w) => (w[0] === 'encrypt_string' && w[1] && !w[1].startsWith('$') ? [1] : []) },
   // `vault login TOKEN` (positional root/service/batch token; `-` reads stdin, `key=val` is handled by NAMED_SECRET).
   { programs: /^vault$/, takesValue: /^(?:-address|-ca-cert|-ca-path|-client-cert|-client-key|-tls-server-name|-format|-method|-path|-ns|-namespace|-output-curl-string)$/, find: (w) => (w[0] === 'login' && w[1] && !w[1].includes('=') && w[1] !== '-' && !w[1].startsWith('$') ? [1] : []) },
   // Windows `net user NAME PASSWORD [/add]` and `net use [X:] \\\\server\\share PASSWORD
