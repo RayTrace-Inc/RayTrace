@@ -251,7 +251,11 @@ function infraVerb(args) {
   }
   return words;
 }
-const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link dedupe prune sync lock create require');
+const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link unlink dedupe prune sync lock create require');
+/** pnpm/yarn/bun verbs that only report: `yarn ls`, `pnpm why`, `pnpm outdated`. */
+const PKG_READ_VERBS = set('ls list why outdated licenses bin root store');
+/** pnpm/yarn/bun verbs that change the project or the store: `pnpm unlink`, `pnpm patch`. */
+const PKG_BUILD_VERBS = set('patch patch-commit patch-remove');
 /** A file run by its path: ./check.sh, /opt/tool/run, scripts/build.py. */
 const SCRIPT_PATH = /[\\/]|\.(sh|bash|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd)$/i;
 
@@ -513,6 +517,14 @@ function programCategory(words) {
       'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(pkgSub)) return 'write';
     if (program === 'bun' && SCRIPT_PATH.test(pkgSub)) return 'run';
     if (program === 'npm') return VAGUE;
+    // pnpm, yarn and bun have verbs of their own that are not npm's, and a few
+    // of them share a name with a program: `pnpm unlink html` undoes a `link`
+    // (a build, like installing), `yarn ls` lists the dependencies (a read),
+    // and `pnpm patch` writes a patch file (a build). Without these they fell
+    // into the binary fallback below and were placed by whatever program has
+    // that name -- `unlink` was a delete, `ls` a search, `patch` an edit.
+    if (PKG_READ_VERBS.has(pkgSub)) return 'read';
+    if (PKG_BUILD_VERBS.has(pkgSub)) return 'build';
     // pnpm, yarn and bun run a local binary when no package script has that
     // name: `pnpm vitest run` runs node_modules/.bin/vitest, and `yarn jest` the
     // same. test-claims.mjs already counts those as test runs, so leaving the

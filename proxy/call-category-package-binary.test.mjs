@@ -69,6 +69,32 @@ test('a bare package manager and an install are unchanged', () => {
   assert.equal(shellCategory('yarn add lodash'), 'build');
 });
 
+test("the package manager's own verbs are not read as programs", () => {
+  // `pnpm unlink html` undoes a `link`, which is a build like installing; it
+  // used to fall into the binary fallback and match the `unlink` program, a
+  // delete. `ls` matched the `ls` program (a search) and `patch` the `patch`
+  // program (an edit). A dependency manager's undo is not a file deletion.
+  for (const command of ['pnpm unlink html', 'yarn unlink html', 'bun unlink html']) {
+    assert.equal(shellCategory(command), 'build', command);
+  }
+  // These only report.
+  for (const command of ['pnpm ls', 'yarn ls', 'pnpm why react', 'yarn outdated', 'pnpm root']) {
+    assert.equal(shellCategory(command), 'read', command);
+  }
+  // These write a patch file or the store, so they are builds, not edits.
+  for (const command of ['pnpm patch left-pad@1.0.0', 'pnpm patch-commit /tmp/x', 'pnpm patch-remove left-pad']) {
+    assert.equal(shellCategory(command), 'build', command);
+  }
+  assert.equal(shellCategory('pnpm link html'), 'build');
+});
+
+test('a dependency manager never reports a delete or a file edit', () => {
+  // A delete or an edit here would claim the call removed or rewrote a file.
+  for (const command of ['pnpm unlink html', 'yarn unlink html', 'pnpm patch', 'pnpm ls', 'yarn why react']) {
+    assert.doesNotMatch(String(shellCategory(command)), /^(?:delete|edit|write)$/, command);
+  }
+});
+
 test('an unknown binary is still unplaced', () => {
   // A program no rule knows stays null rather than being guessed at.
   assert.equal(shellCategory('pnpm some-unknown-tool'), null);
