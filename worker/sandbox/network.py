@@ -1,4 +1,5 @@
 """Dedicated VM firewall: agent egress cannot reach private networks or VM services."""
+import ipaddress
 import os
 import subprocess
 import sys
@@ -34,16 +35,20 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def is_local_lima():
-    """Return True when running inside a local Lima VM (independent of DNS choice)."""
+def _lima_nameserver():
     try:
         for line in VM_RESOLV.read_text().splitlines():
             words = line.split()
-            if len(words) > 1 and words[0] == 'nameserver' and words[1].startswith('192.168.5.'):
-                return True
+            if len(words) > 1 and words[0] == 'nameserver' and words[1] in (LIMA_HOST, '192.168.5.3'):
+                return words[1]
     except OSError:
         pass
-    return False
+    return None
+
+
+def is_local_lima():
+    """Return True when running inside a local Lima VM (independent of DNS choice)."""
+    return _lima_nameserver() is not None
 
 
 def resolver():
@@ -89,24 +94,43 @@ def forward_to():
     dns = resolver()
     if dns != LIMA_HOST:
         return dns
-    try:
-        for line in VM_RESOLV.read_text().splitlines():
-            words = line.split()
-            if len(words) > 1 and words[0] == 'nameserver' and words[1].startswith('192.168.5.'):
-                return words[1]
-    except OSError:
-        pass
-    return LIMA_HOST
+    return _lima_nameserver() or LIMA_HOST
+
+
+def _normalize_bridge(raw):
+    value = raw.strip().removeprefix('http://').rstrip('/')
+    if ':' not in value:
+        raise ValueError(f'Invalid bridge address: {raw!r}')
+    address, port_str = value.rsplit(':', 1)
+    ipaddress.IPv4Address(address)
+    if not port_str.isdigit():
+        raise ValueError(f'Invalid bridge port: {raw!r}')
+    port = int(port_str)
+    if not (0 < port < 65536 and port != 53):
+        raise ValueError(f'Invalid bridge port: {raw!r}')
+    return f'{address}:{port}'
 
 
 def private_bridge():
     """...or, hosted, the control plane's bridge at its private address:port
     (RAYTACE_BRIDGE, set once at setup like RAYTACE_DNS, then kept in BRIDGE)."""
-    if os.environ.get('RAYTACE_BRIDGE'):
-        return os.environ['RAYTACE_BRIDGE']
-    source = BRIDGE_UPSTREAM if BRIDGE_UPSTREAM.exists() else BRIDGE
-    written = source.read_text().strip().removeprefix('http://') if source.exists() else ''
-    return written if written and not written.startswith((LIMA_HOST + ':', GATEWAY + ':')) else None
+    env_bridge = os.environ.get('RAYTACE_BRIDGE', '').strip()
+    if env_bridge:
+        return _normalize_bridge(env_bridge)
+    for source in (BRIDGE_UPSTREAM, BRIDGE):
+        try:
+            raw = source.read_text().strip()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        try:
+            written = _normalize_bridge(raw)
+        except ValueError:
+            print(f'RayTrace: ignoring unparseable {source}', file=sys.stderr)
+            continue
+        return written if not written.startswith((LIMA_HOST + ':', GATEWAY + ':')) else None
+    return None
 
 
 def front_port():
@@ -118,22 +142,34 @@ def front_port():
     return port if 0 < port < 65536 and port != 53 else None
 
 
+def _write_atomic(path, text, mode=None):
+    staged = path.with_name(f'{path.name}.{os.getpid()}.new')
+    try:
+        staged.write_text(text)
+        if mode is not None:
+            os.chmod(staged, mode)
+        staged.replace(path)
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
+
+
 def write_bridge(direct):
     """Writes where sandboxes reach the bridge; the front's port when they reach it through one."""
     port = front_port()
     if port:
-        BRIDGE_UPSTREAM.write_text(direct + '\n')
-        BRIDGE.write_text(f'http://{GATEWAY}:{port}\n')
+        _write_atomic(BRIDGE_UPSTREAM, direct + '\n')
+        _write_atomic(BRIDGE, f'http://{GATEWAY}:{port}\n')
         return port
+    _write_atomic(BRIDGE, f'http://{direct}\n')
     BRIDGE_UPSTREAM.unlink(missing_ok=True)
-    BRIDGE.write_text(f'http://{direct}\n')
     return None
 
 
 if __name__ == '__main__':
     dns = resolver()
-    UPSTREAM.write_text(dns + '\n')
-    RESOLV.write_text(f'nameserver {GATEWAY}\n')
+    _write_atomic(UPSTREAM, dns + '\n')
+    _write_atomic(RESOLV, f'nameserver {GATEWAY}\n', mode=0o644)
     if subprocess.run(['docker', 'network', 'inspect', 'raytace-egress'], stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
         run('docker', 'network', 'create', '--driver=bridge', '--subnet=172.30.60.0/24',
