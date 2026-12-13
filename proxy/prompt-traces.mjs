@@ -26,6 +26,35 @@ export function promptAsWritten(text) {
   return title.replace(/<\/?pasted_content\b[^>\n]*>[ \t]*\n?/g, '').trim() || title;
 }
 
+/** The conversation prefix as a stable key. Claude Code resends the same
+ * prompt in a different shape as its tool loop goes on (a text block carrying
+ * a cache marker first, then a plain string), so each message is keyed by its
+ * content, not its encoding. Otherwise the loop's later requests open a turn of
+ * their own and strand the answer from the call it reports on.
+ *
+ * Only the provider's cache marker is dropped, and only where the API puts it:
+ * on a message, on one of its content blocks, or on a block inside a tool
+ * result. Tool arguments and every other payload are left as sent, so a
+ * `cache_control` the user or a tool wrote is still part of the key. */
+const withoutCacheMarker = (part) => {
+  if (!part || typeof part !== 'object' || Array.isArray(part) || !('cache_control' in part)) return part;
+  const { cache_control: _marker, ...rest } = part;
+  return rest;
+};
+
+function stableItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const { content, ...rest } = withoutCacheMarker(item);
+  if (typeof content === 'string' && typeof rest.role === 'string') return { ...rest, content: [{ type: 'text', text: content }] };
+  if (!Array.isArray(content)) return content === undefined ? rest : { ...rest, content };
+  return { ...rest, content: content.map((part) => {
+    const block = withoutCacheMarker(part);
+    return block?.type === 'tool_result' && Array.isArray(block.content) ? { ...block, content: block.content.map(withoutCacheMarker) } : block;
+  }) };
+}
+
+const stablePrefix = (items) => JSON.stringify(items.map(stableItem));
+
 export function promptInfo(payload) {
   const input = payload?.input ?? payload?.messages;
   if (typeof input === 'string') return !input.trim() || isBackgroundPrompt(input.trim()) ? null : { title: input.trim(), prefix: input, continuation: false };
@@ -38,7 +67,7 @@ export function promptInfo(payload) {
     if (isBackgroundPrompt(text)) return null;
     const title = text.replace(/<in-app-browser-context\b[^>]*>[\s\S]*?<\/in-app-browser-context>\s*/g, '').replace(/^## My request:\s*/, '').trim();
     if (!title) continue;
-    return { title, prefix: JSON.stringify(input.slice(0, i + 1)), continuation: i < input.length - 1 };
+    return { title, prefix: stablePrefix(input.slice(0, i + 1)), continuation: i < input.length - 1 };
   }
   return null;
 }

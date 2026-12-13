@@ -42,3 +42,59 @@ test('trace titles show the request after a Claude Code attribution reminder', a
     assert.equal(promptAsWritten(text), text);
   }
 });
+
+const marker = { type: 'ephemeral' };
+const anthropic = (...messages) => ({ messages });
+const key = (payload) => promptInfo(payload).prefix;
+const history = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: [{ type: 'text', text: 'done' }] }];
+
+test('a resumed Claude Code loop keeps one turn key when the prompt changes shape between requests', () => {
+  const first = anthropic(...history, { role: 'user', content: [{ type: 'text', text: 'run the tests', cache_control: marker }] });
+  const later = anthropic(...history, { role: 'user', content: 'run the tests' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'node --test' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'x', cache_control: marker }] });
+  assert.equal(promptInfo(first).continuation, false);
+  assert.equal(promptInfo(later).continuation, true);
+  assert.equal(key(first), key(later));
+});
+
+test('only the provider cache marker is ignored when keying a conversation', () => {
+  const plain = anthropic({ role: 'user', content: [{ type: 'text', text: 'hi' }] });
+  // Marker on the message, on the block, and on a block inside a tool result.
+  assert.equal(key(anthropic({ role: 'user', content: [{ type: 'text', text: 'hi', cache_control: marker }] })), key(plain));
+  assert.equal(key(anthropic({ role: 'user', cache_control: marker, content: 'hi' })), key(plain));
+  const result = (block) => anthropic({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: [block] }] }, { role: 'user', content: 'go' });
+  assert.equal(key(result({ type: 'text', text: 'out', cache_control: marker })), key(result({ type: 'text', text: 'out' })));
+  // A `cache_control` the agent or a tool wrote is content, wherever it is nested deeper than that.
+  const call = (input) => anthropic({ role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Write', input }] }, { role: 'user', content: 'go' });
+  assert.notEqual(key(call({ file: 'a', cache_control: 'on' })), key(call({ file: 'a', cache_control: 'off' })));
+  assert.notEqual(key(call({ file: 'a', cache_control: 'on' })), key(call({ file: 'a' })));
+  const struct = (value) => anthropic({ role: 'user', content: [{ type: 'text', text: 'hi' }], metadata: { cache_control: value } });
+  assert.notEqual(key(struct('a')), key(struct('b')));
+  const args = (arguments_) => ({ input: [{ type: 'function_call', call_id: 'c', name: 'x', arguments: arguments_ }, { role: 'user', content: [{ type: 'input_text', text: 'go' }] }] });
+  assert.notEqual(key(args('{"cache_control":1}')), key(args('{"cache_control":2}')));
+});
+
+test('different prompts, histories and attachments keep different keys', () => {
+  const ask = (text, past = history) => anthropic(...past, { role: 'user', content: text });
+  assert.notEqual(key(ask('run the tests')), key(ask('run the linter')));
+  assert.notEqual(key(ask('run the tests')), key(ask('run the tests', [{ role: 'user', content: 'other' }, ...history.slice(1)])));
+  assert.notEqual(key(ask('run the tests')), key(ask('run the tests', [])));
+  const image = (data) => anthropic({ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data } }, { type: 'text', text: 'what is this' }] });
+  assert.equal(key(image('AAAA')), key(image('AAAA')));
+  assert.notEqual(key(image('AAAA')), key(image('BBBB')));
+  const withBlock = (extra) => anthropic({ role: 'user', content: [{ type: 'text', text: 'hi' }, ...extra] });
+  assert.notEqual(key(withBlock([])), key(withBlock([{ type: 'text', text: 'and more' }])));
+});
+
+test('Responses and Codex request shapes keep their keys', () => {
+  const codex = { input: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'rules' }] },
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'fix it' }] }] };
+  const again = JSON.parse(JSON.stringify(codex));
+  assert.equal(key(codex), key(again));
+  assert.equal(promptInfo(codex).continuation, false);
+  const loop = { input: [...codex.input, { type: 'function_call', call_id: 'c', name: 'shell', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: 'ok' }] };
+  assert.equal(key(loop), key(codex));
+  assert.equal(promptInfo(loop).continuation, true);
+  assert.equal(promptInfo({ input: 'plain string prompt' }).prefix, 'plain string prompt');
+});
