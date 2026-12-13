@@ -594,8 +594,12 @@ function describeClause(clause) {
     }
     case 'wc': {
       if (!last) return null;
-      const what = hasFlag('w') ? 'words' : hasFlag('c') ? 'bytes' : hasFlag('m') ? 'characters'
-        : hasFlag('l') ? 'lines' : 'lines, words and bytes';
+      const what = hasFlag('w') || args.includes('--words') ? 'words'
+        : hasFlag('c') || args.includes('--bytes') ? 'bytes'
+          : hasFlag('m') || args.includes('--chars') ? 'characters'
+            : hasFlag('l') || args.includes('--lines') ? 'lines'
+              : hasFlag('L') || args.includes('--max-line-length') ? 'longest line length'
+                : 'lines, words and bytes';
       return `counted the ${what} in ${shortPath(last)}`;
     }
     case 'sed': return hasFlag('i') && plain.length >= 2 ? `edited ${shortPath(last)} with a find-and-replace` : null;

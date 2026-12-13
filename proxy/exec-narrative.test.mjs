@@ -473,6 +473,12 @@ test('wc -m says characters and wc with no flag says lines, words and bytes', ()
   assert.equal(describeCommand('wc -c file.txt'), 'counted the bytes in file.txt');
   // `-m` counts characters (multibyte-aware), not lines.
   assert.equal(describeCommand('wc -m file.txt'), 'counted the characters in file.txt');
+  assert.equal(describeCommand('wc --lines file.txt'), 'counted the lines in file.txt');
+  assert.equal(describeCommand('wc --words file.txt'), 'counted the words in file.txt');
+  assert.equal(describeCommand('wc --bytes file.txt'), 'counted the bytes in file.txt');
+  assert.equal(describeCommand('wc --chars file.txt'), 'counted the characters in file.txt');
+  assert.equal(describeCommand('wc -L file.txt'), 'counted the longest line length in file.txt');
+  assert.equal(describeCommand('wc --max-line-length file.txt'), 'counted the longest line length in file.txt');
   // No flag: wc reports all three counts; "lines" alone is misleading.
   assert.equal(describeCommand('wc file.txt'), 'counted the lines, words and bytes in file.txt');
 });
