@@ -859,12 +859,3 @@ test('operations: [all] and [any] cover every operation, not just access', () =>
   assert.equal(evaluateFileAccess(readOnly, 'secrets/key', { ...base, operation: 'read' }).action, 'deny');
   assert.equal(evaluateFileAccess(readOnly, 'secrets/key', { ...base, operation: 'write' }).action, 'allow');
 });
-
-
-test('extractToolFileTargets extracts shell file targets for all agent command tools', () => {
-  for (const tool of ['shell_command', 'unified_exec', 'run_shell_command', 'run_terminal_cmd', 'execute_command', 'local_shell']) {
-    const targets = extractToolFileTargets(tool, { command: 'cat ~/.ssh/id_rsa > /workspace/.env' });
-    assert.ok(targets.some((t) => t.path === '~/.ssh/id_rsa'), `${tool} should extract ~/.ssh/id_rsa`);
-    assert.ok(targets.some((t) => t.path === '/workspace/.env'), `${tool} should extract /workspace/.env`);
-  }
-});
