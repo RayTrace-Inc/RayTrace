@@ -502,6 +502,8 @@ const FLAG_SECRETS = [
   { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah)$/, needs: /^login$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
+  // mongosh and the MongoDB tools take the password glued, like mysql.
+  { flag: '-p', programs: /^(?:mongosh|mongo|mongodump|mongorestore|mongostat|mongotop|mongoexport|mongoimport)$/, glued: true },
   // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
   { flag: '-p', programs: /^sshpass$/ },
   { flag: '-P', programs: /^sqlcmd$/ },
