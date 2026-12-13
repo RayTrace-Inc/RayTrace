@@ -69,7 +69,7 @@ export function normalizeErrorLine(text) {
     .replace(/\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?z?)?\b/g, '<date>')
     .replace(/\b\d+(?:\.\d+)?\s*(ms|s|sec|seconds|bytes|kb|mb|gb)\b/g, '<n>$1')
     .replace(/:\d+(?::\d+)?\b/g, ':<n>') // file:line:col
-    .replace(/([\w.-]+\.[a-z0-9]{1,8})\(\d+,\d+\)/gi, '$1(<n>,<n>)') // file.ts(line,col)
+    .replace(/([\w.-]+\.(?:[cm]?[jt]sx?|cs|vb|fs|cpp|cc|c|h|hpp|java|kt|py|rs|go))\(\d+,\d+\)/gi, '$1(<n>,<n>)') // file.ts(line,col)
     .replace(/\bpid[:= ]\s*\d+\b/gi, 'pid=<n>')
     .replace(/\s+/g, ' ')
     .trim()

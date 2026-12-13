@@ -27,4 +27,8 @@ test('failure normalization collapses Windows paths, temp dirs, (line,col), and 
   const e1 = failureSignature({ errorText: 'AssertionError: expected (1,2) got (3,4)', exitCode: 1, toolName: 'Bash' });
   const e2 = failureSignature({ errorText: 'AssertionError: expected (9,9) got (7,7)', exitCode: 1, toolName: 'Bash' });
   assert.notEqual(e1.signature, e2.signature);
+
+  const m1 = failureSignature({ errorText: 'AssertionError: calc.add(1,2) returned wrong value', exitCode: 1, toolName: 'Bash' });
+  const m2 = failureSignature({ errorText: 'AssertionError: calc.add(9,9) returned wrong value', exitCode: 1, toolName: 'Bash' });
+  assert.notEqual(m1.signature, m2.signature);
 });
