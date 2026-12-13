@@ -160,6 +160,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
   const controllers = new Map();
   const activeRuns = new Map();
   const pendingRemovals = new Map();
+  let shuttingDown = false;
   // Forks of a batch waiting their turn, with what they are run from. Only
   // in memory: a restart interrupts them (recover), like a running one.
   const queue = [];
@@ -307,8 +308,13 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     // On a shared host the fork waits its turn; one deleted meanwhile never starts.
     const start = () => {
       if (controller.signal.aborted) {
-        job.status = 'cancelled'; job.error = null;
-        if (job.check && ['pending', 'running'].includes(job.check.status)) job.check.status = 'skipped';
+        if (shuttingDown) {
+          job.status = 'interrupted'; job.error = 'RayTrace stopped while this fork was starting.';
+          if (job.check && ['pending', 'running'].includes(job.check.status)) job.check.status = 'error';
+        } else {
+          job.status = 'cancelled'; job.error = null;
+          if (job.check && ['pending', 'running'].includes(job.check.status)) job.check.status = 'skipped';
+        }
         save(job);
         return undefined;
       }
@@ -396,10 +402,22 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       clearTimeout(deadline);
       controller.signal.removeEventListener('abort', forwardAbort);
       if (!finalized && controller.signal.aborted) {
-        job.status = 'cancelled';
-        job.error = null;
-        if (job.check) job.check.status = 'skipped';
-        save(job);
+        if (shuttingDown) {
+          try {
+            await vmJson('stop', job.id, null);
+          } catch {
+            return;
+          }
+          job.status = 'interrupted';
+          job.error = 'RayTrace stopped while this fork was running; its sandbox is stopped or no longer exists.';
+          if (job.check && ['pending', 'running'].includes(job.check.status)) job.check.status = 'error';
+          save(job);
+        } else {
+          job.status = 'cancelled';
+          job.error = null;
+          if (job.check) job.check.status = 'skipped';
+          save(job);
+        }
       } else {
         // Never reached the check: the fork could not start, or was stopped before checking.
         if (job.check?.status === 'pending') job.check.status = 'skipped';
@@ -547,8 +565,19 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
 
   return {
     create, remove, stopGroup, recover, preview, snapshot,
-    async close() {
-      queue.length = 0;
+    async close({ interrupt = false } = {}) {
+      if (interrupt) {
+        shuttingDown = true;
+        for (const entry of queue.splice(0)) {
+          entry.job.status = 'interrupted';
+          entry.job.deleted_at = new Date().toISOString();
+          entry.job.error = 'RayTrace stopped before this run started.';
+          if (entry.job.check && ['pending', 'running'].includes(entry.job.check.status)) entry.job.check.status = 'error';
+          save(entry.job);
+        }
+      } else {
+        queue.length = 0;
+      }
       for (const controller of controllers.values()) controller.abort();
       await Promise.allSettled([...activeRuns.values(), ...pendingRemovals.values()]);
     },

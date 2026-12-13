@@ -27,7 +27,7 @@ async function waitFor(predicate, label, timeoutMs = 4000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function setupHarness(t, { hold = {}, checkCommand = 'npm test', exclusive = null, snapshotsForAgentSession = null } = {}) {
+async function setupHarness(t, { hold = {}, failStop = false, checkCommand = 'npm test', exclusive = null, snapshotsForAgentSession = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-pg-cancel-'));
   const sandboxDir = join(dir, 'transcripts', SANDBOX_ID);
   await mkdir(sandboxDir, { recursive: true });
@@ -54,7 +54,7 @@ async function setupHarness(t, { hold = {}, checkCommand = 'npm test', exclusive
   const traceLog = join(dir, 'vm-events.jsonl');
   const boxesFile = join(dir, 'boxes.json');
   await writeFile(boxesFile, JSON.stringify({}));
-  await writeFile(join(dir, 'config.json'), JSON.stringify({ hold, commitB: COMMIT_B }));
+  await writeFile(join(dir, 'config.json'), JSON.stringify({ hold, failStop, commitB: COMMIT_B }));
 
   await writeFile(join(dir, 'limactl'), `#!${process.execPath}
 const fs = require('node:fs');
@@ -91,6 +91,11 @@ function finish() {
   } else if (action === 'collect-snapshots') {
     console.log(JSON.stringify({ final: config.commitB, changes: [] }));
   } else if (action === 'stop') {
+    if (config.failStop) {
+      record('stop-failed');
+      console.error('Simulated stop failure');
+      process.exit(1);
+    }
     if (!boxes[id]) {
       record('stop-missing');
       console.error('No such container: ' + id);
@@ -394,4 +399,34 @@ test('failed create() releases the in-flight lock so a subsequent create() can s
   const job = await h.createFork({ message: 'recovers' });
   assert.ok(job.id);
   await waitFor(() => ['completed', 'failed'].includes(h.playground.get(job.id)?.status), 'recovery fork finished', 6000);
+});
+
+test('close({ interrupt: true }) stops running fork and records interrupted instead of cancelled', { skip: skipFakeLimactl }, async (t) => {
+  const h = await setupHarness(t, { hold: { exec: true } });
+  const job = await h.createFork();
+  await h.waitForAction('exec', job.id);
+
+  await h.playground.close({ interrupt: true });
+
+  const saved = h.playground.get(job.id);
+  assert.equal(saved.status, 'interrupted');
+  assert.equal(saved.deleted_at, undefined);
+  assert.equal(saved.check?.status, 'error');
+  assert.match(saved.error, /RayTrace stopped while this fork was running/);
+  const actions = h.events().filter((e) => e.kind === 'start').map((e) => e.action);
+  assert.ok(actions.includes('stop'));
+  assert.ok(!actions.includes('delete'));
+});
+
+test('close({ interrupt: true }) leaves active status for recover() when stop fails', { skip: skipFakeLimactl }, async (t) => {
+  const h = await setupHarness(t, { hold: { exec: true }, failStop: true });
+  const job = await h.createFork();
+  await h.waitForAction('exec', job.id);
+
+  await h.playground.close({ interrupt: true });
+
+  const saved = h.playground.get(job.id);
+  assert.equal(saved.status, 'running');
+  assert.equal(saved.deleted_at, undefined);
+  assert.ok(h.events().some((e) => e.kind === 'stop-failed' && e.id === job.id));
 });

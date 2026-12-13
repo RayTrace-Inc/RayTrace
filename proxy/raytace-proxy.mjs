@@ -1332,7 +1332,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => {
   closing = true;
   try {
     gvisorForwarder?.stop();
-    await Promise.race([playground.close(), new Promise((r) => setTimeout(r, 2000))]);
+    await Promise.race([playground.close({ interrupt: true }), new Promise((r) => setTimeout(r, 2000))]);
     db.close();
   } finally { process.exit(0); }
 });
