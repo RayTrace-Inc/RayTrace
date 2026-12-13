@@ -100,3 +100,19 @@ test('an unknown binary is still unplaced', () => {
   assert.equal(shellCategory('pnpm some-unknown-tool'), null);
   assert.equal(shellCategory('pnpm rimraf dist'), null);
 });
+
+test('pnpm store is decided by the word after it, not by `store` alone', () => {
+  // `store path` and `store status` only report where the store is and what
+  // it holds; `store prune` deletes packages from it and `store add` downloads
+  // into it. Read as one word, `store` made both of those a read -- the same
+  // mistake npm's `config` and `cache` were already handled for.
+  assert.equal(shellCategory('pnpm store path'), 'read');
+  assert.equal(shellCategory('pnpm store status'), 'read');
+  assert.equal(shellCategory('pnpm store prune'), 'build');
+  assert.equal(shellCategory('pnpm store add lodash'), 'build');
+  // A bare `pnpm store` prints the same summary `store status` does.
+  assert.equal(shellCategory('pnpm store'), 'read');
+  // npm's own sub-verb rule is untouched.
+  assert.equal(shellCategory('npm config set registry https://r.example'), 'write');
+  assert.equal(shellCategory('npm config get registry'), 'read');
+});

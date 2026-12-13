@@ -253,7 +253,7 @@ function infraVerb(args) {
 }
 const INSTALL_VERBS = set('install i ci add remove uninstall rm update upgrade up rebuild link unlink dedupe prune sync lock create require');
 /** pnpm/yarn/bun verbs that only report: `yarn ls`, `pnpm why`, `pnpm outdated`. */
-const PKG_READ_VERBS = set('ls list why outdated licenses bin root store');
+const PKG_READ_VERBS = set('ls list why outdated licenses bin root');
 /** pnpm/yarn/bun verbs that change the project or the store: `pnpm unlink`, `pnpm patch`. */
 const PKG_BUILD_VERBS = set('patch patch-commit patch-remove');
 /** A file run by its path: ./check.sh, /opt/tool/run, scripts/build.py. */
@@ -523,6 +523,15 @@ function programCategory(words) {
     // and `pnpm patch` writes a patch file (a build). Without these they fell
     // into the binary fallback below and were placed by whatever program has
     // that name -- `unlink` was a delete, `ls` a search, `patch` an edit.
+    // `store` is decided by the word after it, the way npm's `config` and
+    // `cache` are above: `pnpm store path` and `pnpm store status` only report
+    // where the store is and what it holds, but `pnpm store prune` deletes
+    // packages from it and `pnpm store add x` downloads into it. Read as one
+    // word, `store` made both of those a read.
+    if (pkgSub === 'store') {
+      const verb = firstPlain(afterPlain(args, pkgFlags), pkgFlags);
+      return ['path', 'status'].includes(verb) ? 'read' : verb ? 'build' : 'read';
+    }
     if (PKG_READ_VERBS.has(pkgSub)) return 'read';
     if (PKG_BUILD_VERBS.has(pkgSub)) return 'build';
     // pnpm, yarn and bun run a local binary when no package script has that
