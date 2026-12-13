@@ -1243,6 +1243,62 @@ function positionalSecretSpans(text, passes) {
   return found;
 }
 
+/**
+ * Runs `fn` with shell backslash line continuations (`\\\n` / `\\\r\n`)
+ * temporarily joined as single spaces, then restores the original line breaks
+ * in the masked output so multi-line commands redact like single-line ones.
+ */
+export function withLineContinuations(input, fn) {
+  if (typeof input !== 'string' || (!input.includes('\\\n') && !input.includes('\\\r\n'))) return fn(input);
+  const slots = [];
+  let joined = '';
+  let last = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    if (input.charCodeAt(i) !== 92) continue; // '\'
+    const next = input.charCodeAt(i + 1);
+    const len = next === 10 ? 2 : (next === 13 && input.charCodeAt(i + 2) === 10) ? 3 : 0;
+    if (!len) continue;
+    joined += input.slice(last, i);
+    slots.push([joined.length, input.slice(i, i + len)]);
+    joined += ' ';
+    i += len - 1;
+    last = i + 1;
+  }
+  if (!slots.length) return fn(input);
+  joined += input.slice(last);
+  const masked = fn(joined);
+  if (masked === joined) return input;
+
+  let out = '';
+  let p = 0;
+  let q = 0;
+  let slotIdx = 0;
+  while (q < masked.length) {
+    if (masked.startsWith('[REDACTED', q)) {
+      const close = masked.indexOf(']', q);
+      if (close === -1) { out += masked.slice(q); break; }
+      const qEnd = close + 1;
+      out += masked.slice(q, qEnd);
+      q = qEnd;
+      const nextRedacted = masked.indexOf('[REDACTED', q);
+      const literal = nextRedacted === -1 ? masked.slice(q) : masked.slice(q, nextRedacted);
+      if (nextRedacted === -1) p = joined.length - literal.length;
+      else if (literal.length > 0) { const sync = joined.indexOf(literal, p); if (sync !== -1) p = sync; }
+      while (slotIdx < slots.length && slots[slotIdx][0] < p) slotIdx += 1;
+      continue;
+    }
+    if (slotIdx < slots.length && p === slots[slotIdx][0] && masked[q] === ' ') {
+      out += slots[slotIdx][1];
+      slotIdx += 1;
+    } else {
+      out += masked[q];
+    }
+    p += 1;
+    q += 1;
+  }
+  return out;
+}
+
 /** Masks secrets piped via echo/printf or fed via <<< here-strings to commands that read them from stdin. */
 export function redactStdinSecrets(text, bump = () => {}, replacement = marker('secret')) {
   return redactPositionalSecrets(text, bump, { positional: false, stdin: true, replacement });
@@ -1425,49 +1481,52 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     const counts = {};
     if (!enabled || typeof input !== 'string' || !input) return { text: input, count: 0, counts };
     const bump = (type) => { counts[type] = (counts[type] ?? 0) + 1; };
-    let text = input;
-    const apply = ({ type, pattern, group, test }) => {
-      pattern.lastIndex = 0;
-      if (!group) {
-        text = text.replace(pattern, (match) => {
-          if (MARKER.test(match) || (test && !test(match))) return match;
+    let text = withLineContinuations(input, (normalized) => {
+      let cur = normalized;
+      const apply = ({ type, pattern, group, test }) => {
+        pattern.lastIndex = 0;
+        if (!group) {
+          cur = cur.replace(pattern, (match) => {
+            if (MARKER.test(match) || (test && !test(match))) return match;
+            bump(type);
+            return marker(type);
+          });
+          return;
+        }
+        let out = '';
+        let cursor = 0;
+        for (let m; (m = pattern.exec(cur)) !== null;) {
+          if (m[0].length === 0) { pattern.lastIndex += 1; continue; }
+          const span = m.indices?.[group];
+          const secret = m[group];
+          if (!secret || !span || MARKER.test(secret) || (test && !test(secret))) continue;
           bump(type);
-          return marker(type);
-        });
-        return;
+          out += cur.slice(cursor, span[0]) + marker(type);
+          cursor = span[1];
+        }
+        if (cursor > 0) cur = out + cur.slice(cursor);
+      };
+      for (const rule of rules) apply(rule);
+      if (envPattern) {
+        envPattern.lastIndex = 0;
+        cur = cur.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
       }
-      let out = '';
-      let cursor = 0;
-      for (let m; (m = pattern.exec(text)) !== null;) {
-        if (m[0].length === 0) { pattern.lastIndex += 1; continue; }
-        const span = m.indices?.[group];
-        const secret = m[group];
-        if (!secret || !span || MARKER.test(secret) || (test && !test(secret))) continue;
-        bump(type);
-        out += text.slice(cursor, span[0]) + marker(type);
-        cursor = span[1];
+      // After the exact .env values, so a password that is also a whole .env
+      // value is already masked and is not counted twice.
+      cur = redactBasicAuth(cur, bump);
+      cur = redactCurlCookies(cur, bump);
+      cur = redactFlagSecrets(cur, bump);
+      cur = redactPositionalSecrets(cur, bump);
+      // A cloud secret store's `--value`: only where the subcommand writes one.
+      if (WRITES_SECRET_VALUE.test(cur)) {
+        cur = cur.replace(SECRET_VALUE_FLAG, () => { bump('secret'); return marker('secret'); });
       }
-      if (cursor > 0) text = out + text.slice(cursor);
-    };
-    for (const rule of rules) apply(rule);
-    if (envPattern) {
-      envPattern.lastIndex = 0;
-      text = text.replace(envPattern, () => { bump('env_value'); return marker('env_value'); });
-    }
-    // After the exact .env values, so a password that is also a whole .env
-    // value is already masked and is not counted twice.
-    text = redactBasicAuth(text, bump);
-    text = redactCurlCookies(text, bump);
-    text = redactFlagSecrets(text, bump);
-    text = redactPositionalSecrets(text, bump);
-    // A cloud secret store's `--value`: only where the subcommand writes one.
-    if (WRITES_SECRET_VALUE.test(text)) {
-      text = text.replace(SECRET_VALUE_FLAG, () => { bump('secret'); return marker('secret'); });
-    }
-    if (assignments) {
-      text = redactSpacedFlags(text, bump);
-      text = redactAssignments(text, bump);
-    }
+      if (assignments) {
+        cur = redactSpacedFlags(cur, bump);
+        cur = redactAssignments(cur, bump);
+      }
+      return cur;
+    });
     const count = Object.values(counts).reduce((sum, n) => sum + n, 0);
     return { text, count, counts };
   }
