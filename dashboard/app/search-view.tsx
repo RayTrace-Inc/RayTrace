@@ -109,7 +109,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   const [searchState, setSearchState] = useState(() => createSearchState(initialQuery));
   const { input, query, range, custom, offset } = searchState;
   const lastExternalQuery = useRef(initialQuery);
-  const [result, setResult] = useState<SearchResult | null>(null);
+  const [result, setResult] = useState<(SearchResult & { requestedWindow: ReturnType<typeof bounds> }) | null>(null);
   const [signatures, setSignatures] = useState<Signature[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -136,7 +136,8 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
     activeRequest.current = controller;
     const mine = ++run.current;
     if (!silent) setLoading(true);
-    const { from, to } = bounds();
+    const requestedWindow = bounds();
+    const { from, to } = requestedWindow;
     const params = new URLSearchParams({ q: query, limit: '50', offset: String(offset) });
     if (from) params.set('from', String(from));
     if (to) params.set('to', String(to));
@@ -157,7 +158,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       const searchData = await searchRes.json() as SearchResult;
       const sigData = sigRes.ok ? await sigRes.json() as { signatures: Signature[] } : null;
       if (mine !== run.current) return;
-      setResult(searchData);
+      setResult({ ...searchData, requestedWindow });
       if (sigData) setSignatures(sigData.signatures ?? []);
       setError(null);
     } catch (caught) {
@@ -218,7 +219,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       {histogram.length > 0 && <div className="rt-search-chart">
         <StackedBars rows={histogram} bucketMs={bucketMs} height={110}
           series={[{ key: 'other', color: '#c2caba', label: 'ok / unknown' }, { key: 'failed', color: '#b03a48', label: 'failed' }]}
-          onBucket={(t) => setSearchState((prev) => zoomToBucket(prev, t, bucketMs))} />
+          onBucket={(t) => setSearchState((prev) => zoomToBucket(prev, t, bucketMs, result.requestedWindow))} />
         <small>Grey ok/unknown, red failed. Click a bar to zoom to that window.</small>
       </div>}
 

@@ -43,8 +43,13 @@ export function selectTimeRange(state: SearchState, range: RangeId): SearchState
 }
 
 /** Zooms into a histogram bucket and resets pagination to the first page. */
-export function zoomToBucket(state: SearchState, from: number, bucketMs: number): SearchState {
-  return { ...state, range: 'custom', custom: { from, to: from + bucketMs - 1 }, offset: 0 };
+export function zoomToBucket(state: SearchState, start: number, bucketMs: number,
+  bounds?: { from: number | null; to: number | null },
+): SearchState {
+  const end = start + bucketMs - 1;
+  const from = Math.max(start, bounds?.from ?? start);
+  const to = Math.min(end, bounds?.to ?? end);
+  return { ...state, range: 'custom', custom: { from, to }, offset: 0 };
 }
 
 const FIELD_ALIAS_GROUPS: Record<string, string[]> = {

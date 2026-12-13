@@ -133,3 +133,13 @@ test('SearchView facet output retains the backend phrase and replaces only real 
   assert.deepEqual(after.pipe, before.pipe);
   assert.deepEqual(after.errors, []);
 });
+
+test('histogram zoom stays inside the window used to count the displayed bucket', async () => {
+  const { createSearchState, zoomToBucket } = await import('../dashboard/app/search-state.ts');
+  const state = createSearchState('kind:call');
+  const bounds = { from: 15, to: 125 };
+  assert.deepEqual(zoomToBucket(state, 0, 60, bounds).custom, { from: 15, to: 59 });
+  assert.deepEqual(zoomToBucket(state, 60, 60, bounds).custom, { from: 60, to: 119 });
+  assert.deepEqual(zoomToBucket(state, 120, 60, bounds).custom, { from: 120, to: 125 });
+  assert.deepEqual(zoomToBucket(state, 0, 60, { from: null, to: null }).custom, { from: 0, to: 59 });
+});
