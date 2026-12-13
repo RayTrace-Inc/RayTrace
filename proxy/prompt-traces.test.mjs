@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { promptInfo, latestSessionRows } from './prompt-traces.mjs';
+import { promptInfo, latestSessionRows, isBackgroundRequest } from './prompt-traces.mjs';
 
 test('only the latest launched session is shown, even when an older session finishes later', () => {
   const rows = [
@@ -133,4 +133,45 @@ test('only the agent\'s own work after the prompt makes a request a continuation
   assert.equal(continues({ type: 'function_call', call_id: 'c', name: 'shell', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: 'ok' }), true);
   assert.equal(continues({ type: 'reasoning', summary: [] }), true);
   assert.equal(continues({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }), true);
+});
+
+test('OpenCode background title-generation is ignored while legitimate user prompts with similar text are preserved', () => {
+  const titleSystem = 'You name conversations so the user can find them later in a list of past sessions.\n\nYou will receive the first message of a conversation. Reply with a title for it and nothing else.';
+  const titleUser = 'Here is the first message of the conversation:\n\n<message>\nRead alpha.txt\n</message>\n\nReply with only the title.';
+
+  const chatRequest = {
+    messages: [{ role: 'system', content: titleSystem }, { role: 'user', content: titleUser }],
+  };
+  const responsesRequest = {
+    instructions: titleSystem,
+    input: [{ role: 'user', content: [{ type: 'input_text', text: titleUser }] }],
+  };
+  assert.equal(promptInfo(chatRequest), null);
+  assert.equal(promptInfo(responsesRequest), null);
+  assert.equal(isBackgroundRequest(chatRequest), true);
+  assert.equal(isBackgroundRequest(responsesRequest), true);
+
+  // Legitimate user pasting the wrapper text under a normal agent system prompt stays a user turn.
+  const userQuotedWrapper = {
+    messages: [
+      { role: 'system', content: 'You are an AI agent running in OpenCode.' },
+      { role: 'user', content: titleUser },
+    ],
+  };
+  assert.equal(promptInfo(userQuotedWrapper).title, titleUser);
+  assert.equal(isBackgroundRequest(userQuotedWrapper), false);
+
+  // Legitimate user discussing session-naming instructions in a regular prompt stays a user turn.
+  const userDiscussingNaming = {
+    messages: [{ role: 'user', content: titleSystem }],
+  };
+  assert.equal(promptInfo(userDiscussingNaming).title, titleSystem);
+  assert.equal(isBackgroundRequest(userDiscussingNaming), false);
+
+  // Legitimate user under titleSystem without the <message> title wrapper stays preserved.
+  const userWithoutWrapper = {
+    messages: [{ role: 'system', content: titleSystem }, { role: 'user', content: 'Summarize alpha.txt' }],
+  };
+  assert.equal(promptInfo(userWithoutWrapper).title, 'Summarize alpha.txt');
+  assert.equal(isBackgroundRequest(userWithoutWrapper), false);
 });

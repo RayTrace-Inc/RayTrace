@@ -8,7 +8,7 @@
 import { callItemMeta, evidenceFor, outcome, proposedCommand } from './experiment-engine.mjs';
 import { callKind } from './tool-metadata.mjs';
 import { callCategory } from './call-category.mjs';
-import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
+import { isBackgroundRequest, latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
 import { omitToolChunkIds, reportedSuccess, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
@@ -156,9 +156,24 @@ export async function readTraces(db, {
   // Rows arrive already grouped: each carries its turn as trace_id and the
   // turn's prompt as promptTitle, decided once at capture (evidence-store.mjs).
   const groupedRows = rows;
+  // When listing traces (no explicit turnId), omit legacy turns made exclusively of background jobs.
+  let visibleRows = groupedRows;
+  if (!turnId) {
+    const byTrace = new Map();
+    for (const row of groupedRows) {
+      if (!row.trace_id) continue;
+      let group = byTrace.get(row.trace_id);
+      if (!group) byTrace.set(row.trace_id, group = []);
+      group.push(row);
+    }
+    const backgroundTurns = new Set(
+      [...byTrace.entries()].filter(([, list]) => list.every((row) => isBackgroundRequest(row.request?.payload))).map(([id]) => id),
+    );
+    if (backgroundTurns.size) visibleRows = groupedRows.filter((row) => !backgroundTurns.has(row.trace_id));
+  }
   // The store already scopes the live view to the newest session; keep the
   // filter so captures made before session tracking behave as they always did.
-  const exchangeRows = (turnId || includeHistory) ? groupedRows : (latestSessionRows(groupedRows).length ? latestSessionRows(groupedRows) : groupedRows);
+  const exchangeRows = (turnId || includeHistory) ? visibleRows : (latestSessionRows(visibleRows).length ? latestSessionRows(visibleRows) : visibleRows);
   // A tool call proposed in one captured exchange comes back as evidence (its
   // result) in a later one. Index call_id -> the exchange that first proposed it
   // so the UI can jump from "this evidence" to "the decision that produced it".

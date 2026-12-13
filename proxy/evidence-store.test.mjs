@@ -780,3 +780,74 @@ test('a background request between two sessions opens no turn and joins none', (
   assert.notEqual(turn('s1'), turn('s2'));
 }));
 
+test('OpenCode background title-generation opens no turn and repairs existing misclassified turns on reopen', async () => {
+  const { readTraces } = await import('./trace-view.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'raytace-opencode-bg-'));
+  const dbFile = join(dir, 'evidence.db');
+  const titleSystem = {
+    role: 'system',
+    content: 'You name conversations so the user can find them later in a list of past sessions.\n\nYou will receive the first message of a conversation. Reply with a title for it and nothing else.',
+  };
+  const titleUser = {
+    role: 'user',
+    content: 'Here is the first message of the conversation:\n\n<message>\nRead alpha.txt\n</message>\n\nReply with only the title.',
+  };
+  const agentSystem = { role: 'system', content: 'You are an AI agent running in OpenCode.' };
+  const realUser = { role: 'user', content: 'Read alpha.txt' };
+  const quotedUser = { role: 'user', content: titleUser.content };
+
+  const chatExchange = (id, messages, at) => ({
+    event_type: 'model.exchange',
+    span_id: id,
+    session_id: 'opencode-sess-1',
+    session_started_at: new Date(1_790_000_000_000).toISOString(),
+    provider: 'openai',
+    route: '/v1/chat/completions',
+    method: 'POST',
+    timestamp: new Date(1_790_000_000_000 + at).toISOString(),
+    completed_at: new Date(1_790_000_000_000 + at + 200).toISOString(),
+    request: { headers: { 'user-agent': 'OpenCode/1.0' }, bytes: 100, sha256: `req-${id}`, payload: { model: 'qwen3', messages } },
+    response: { status: 200, headers: {}, bytes: 50, sha256: `res-${id}`, payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Alpha file read' }] }] } },
+  });
+
+  try {
+    const store = openEvidenceStore(dbFile);
+    try {
+      // Live capture ignores OpenCode's background title job while still recording the exchange.
+      store.recordExchange(chatExchange('oc-bg-live', [titleSystem, titleUser], 1000));
+      store.recordExchange(chatExchange('oc-real', [agentSystem, realUser], 2000));
+      store.recordExchange(chatExchange('oc-quoted', [agentSystem, quotedUser], 3000));
+
+      assert.equal(one(store, "SELECT turn_id FROM agent_exchanges WHERE id = 'oc-bg-live'").turn_id, null);
+      assert.ok(one(store, "SELECT turn_id FROM agent_exchanges WHERE id = 'oc-real'").turn_id);
+      assert.ok(one(store, "SELECT turn_id FROM agent_exchanges WHERE id = 'oc-quoted'").turn_id);
+
+      // Seed a legacy misclassified turn + search row for oc-bg-live, simulating recordings captured before this fix.
+      const sessionId = one(store, 'SELECT session_id FROM agent_exchanges WHERE id = ?', 'oc-bg-live').session_id;
+      store.db.prepare('INSERT INTO agent_payloads (sha, content) VALUES (?, ?)').run('legacy-title-sha', JSON.stringify(titleUser.content));
+      store.db.prepare("INSERT INTO agent_turns (id, session_id, sequence_number, user_prompt_sha, started_at_ms, ended_at_ms, status, prompt_key) VALUES (?, ?, ?, ?, ?, ?, 'completed', ?)")
+        .run('legacy-bg-turn', sessionId, 99, 'legacy-title-sha', 1_790_000_001_000, 1_790_000_001_200, 'legacy-key');
+      store.db.prepare("UPDATE agent_exchanges SET turn_id = 'legacy-bg-turn' WHERE id = 'oc-bg-live'").run();
+      store.db.prepare("INSERT INTO search_events (id, kind, ts_ms, session_id, session_external, turn_id, exchange_id, outcome, outcome_reported, outcome_observed, indexed_at_ms) VALUES (?, 'turn', ?, ?, ?, ?, ?, 'ok', 'unknown', 'unknown', ?)")
+        .run('turn:legacy-bg-turn', 1_790_000_001_000, sessionId, 'opencode-sess-1', 'legacy-bg-turn', 'oc-bg-live', 1_790_000_001_200);
+    } finally {
+      store.close();
+    }
+
+    // Reopening writable repairs the legacy misclassified turn without deleting the raw exchange.
+    const reopened = openEvidenceStore(dbFile);
+    try {
+      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM agent_turns WHERE id = 'legacy-bg-turn'").n, 0);
+      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM search_events WHERE id = 'turn:legacy-bg-turn'").n, 0);
+      assert.equal(one(reopened, "SELECT turn_id FROM agent_exchanges WHERE id = 'oc-bg-live'").turn_id, null);
+      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM agent_turns").n, 2, 'legitimate user prompts (including quoted wrapper without title system prompt) remain');
+      const traces = await readTraces(reopened, { includeHistory: true });
+      assert.equal(traces.length, 2);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+

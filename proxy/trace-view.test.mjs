@@ -318,3 +318,45 @@ test('readTraces classifies tool_call items carrying nested function.name and at
   assert.equal(toolEv.source_call.name, 'Bash');
   assert.equal(toolEv.source_call.arguments, '{"command":"npm test"}');
 });
+
+test('readTraces omits OpenCode background title-generation turns from list views while keeping explicit turnId lookups', async () => {
+  const titleSystem = 'You name conversations so the user can find them later in a list of past sessions.\n\nReply with a title.';
+  const titleUser = 'Here is the first message of the conversation:\n\n<message>\nRead alpha.txt\n</message>\n\nReply with only the title.';
+  const rows = [
+    {
+      span_id: 'ex_oc_bg',
+      trace_id: 'turn_oc_bg',
+      session_id: 'sess_oc',
+      provider: 'openai',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-13T18:00:12.000Z',
+      completed_at: '2026-12-13T18:00:12.200Z',
+      promptTitle: titleUser,
+      request: { payload: { model: 'qwen3', messages: [{ role: 'system', content: titleSystem }, { role: 'user', content: titleUser }] } },
+      response: { payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Read alpha file' }] }] } },
+    },
+    {
+      span_id: 'ex_oc_real',
+      trace_id: 'turn_oc_real',
+      session_id: 'sess_oc',
+      provider: 'openai',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-13T18:00:12.500Z',
+      completed_at: '2026-12-13T18:00:13.000Z',
+      promptTitle: 'Read alpha.txt',
+      request: { payload: { model: 'qwen3', messages: [{ role: 'system', content: 'You are an AI agent running in OpenCode.' }, { role: 'user', content: 'Read alpha.txt' }] } },
+      response: { payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }] } },
+    },
+  ];
+  const db = {
+    exchangeRows: async () => rows,
+    turnExchanges: async (turnId) => rows.filter((r) => r.trace_id === turnId),
+    divergence: async () => [],
+    descendants: async () => [],
+    snapshotsForCalls: async () => new Map(),
+  };
+  const listed = await readTraces(db, { includeHistory: true });
+  assert.deepEqual(listed.map((t) => t.id), ['turn_oc_real']);
+  const direct = await readTraces(db, { turnId: 'turn_oc_bg', includeHistory: true });
+  assert.deepEqual(direct.map((t) => t.id), ['turn_oc_bg']);
+});

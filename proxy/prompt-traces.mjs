@@ -11,9 +11,45 @@ function textOf(item) {
   return '';
 }
 
-function isBackgroundPrompt(text) {
-  return (text.startsWith('Generate a concise, single-line task title') && text.includes('User prompt:')) ||
-    (text.startsWith('Write a brief catch-up for a user returning to this Codex task.') && text.includes('Recent conversation:'));
+const OPENCODE_TITLE_SYSTEM = 'You name conversations so the user can find them later in a list of past sessions.';
+
+function isOpenCodeTitleUserText(text) {
+  return text.startsWith('Here is ') && /<message>[\s\S]*<\/message>/.test(text) && /Reply with only the title\.?$/.test(text);
+}
+
+function hasOpenCodeTitleSystem(payload, input) {
+  const candidates = [];
+  if (typeof payload?.instructions === 'string') candidates.push(payload.instructions);
+  if (payload?.system != null) candidates.push(typeof payload.system === 'string' ? payload.system : textOf({ content: payload.system }));
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (item?.role === 'system' || item?.role === 'developer') candidates.push(textOf(item));
+    }
+  }
+  return candidates.some((s) => s.trimStart().startsWith(OPENCODE_TITLE_SYSTEM));
+}
+
+function isBackgroundPrompt(text, payload = null, input = null) {
+  if ((text.startsWith('Generate a concise, single-line task title') && text.includes('User prompt:')) ||
+    (text.startsWith('Write a brief catch-up for a user returning to this Codex task.') && text.includes('Recent conversation:'))) {
+    return true;
+  }
+  return Boolean(payload && isOpenCodeTitleUserText(text) && hasOpenCodeTitleSystem(payload, input));
+}
+
+/** True when the payload's latest real user turn is an internal agent background job (title or catch-up). */
+export function isBackgroundRequest(payload) {
+  const input = payload?.input ?? payload?.messages;
+  if (typeof input === 'string') return Boolean(input.trim() && isBackgroundPrompt(input.trim(), payload, null));
+  if (!Array.isArray(input)) return false;
+  for (let i = input.length - 1; i >= 0; i--) {
+    if (input[i]?.role !== 'user') continue;
+    const text = textOf(input[i]).trim();
+    if (!text || /^<(environment_context|permissions instructions|INSTRUCTIONS)>/i.test(text) || /^# AGENTS\.md instructions/i.test(text)) continue;
+    if (RESUME_AFTER_CUTOFF.test(text)) continue;
+    return isBackgroundPrompt(text, payload, input);
+  }
+  return false;
 }
 
 /** The user message Claude Code sends to carry on after a max_tokens cutoff (see promptInfo). */
@@ -67,7 +103,7 @@ const isAgentWork = (item) => item?.role === 'assistant' || (typeof item?.type =
 
 export function promptInfo(payload) {
   const input = payload?.input ?? payload?.messages;
-  if (typeof input === 'string') return !input.trim() || isBackgroundPrompt(input.trim()) ? null : { title: input.trim(), prefix: input, continuation: false };
+  if (typeof input === 'string') return !input.trim() || isBackgroundPrompt(input.trim(), payload, null) ? null : { title: input.trim(), prefix: input, continuation: false };
   if (!Array.isArray(input)) return null;
   for (let i = input.length - 1; i >= 0; i--) {
     if (input[i]?.role !== 'user') continue;
@@ -76,8 +112,8 @@ export function promptInfo(payload) {
     // After a max_tokens cutoff Claude Code asks the model to carry on with a user message of its own. It is the
     // agent resuming the answer, not a new prompt, so the turn stays the one the person started.
     if (RESUME_AFTER_CUTOFF.test(text)) continue;
-    // Codex sends its background title-generation job as a user message too.
-    if (isBackgroundPrompt(text)) return null;
+    // Codex and OpenCode send background title-generation or catch-up jobs as user messages too.
+    if (isBackgroundPrompt(text, payload, input)) return null;
     const title = text.replace(/<in-app-browser-context\b[^>]*>[\s\S]*?<\/in-app-browser-context>\s*/g, '').replace(/^## My request:\s*/, '').trim();
     if (!title) continue;
     return { title, prefix: stablePrefix(input.slice(0, i + 1)), continuation: input.slice(i + 1).some(isAgentWork) };
