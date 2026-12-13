@@ -51,5 +51,10 @@ test('a real redirect before a comment still reads as a write', () => {
 
 test('an escaped # is not a comment', () => {
   // `\#` is a literal, so the word continues rather than starting a comment.
-  assert.equal(describeCommand('echo a \\# b'), 'printed "a # b"');
+  // A backslash in a string literal is the one place a shell-shaped test can
+  // differ between Node versions, so the input is built from the code units
+  // rather than written into the literal.
+  const command = `echo a ${String.fromCharCode(92)}# b`;
+  assert.equal(command, 'echo a \\# b');
+  assert.equal(describeCommand(command), 'printed "a # b"');
 });
