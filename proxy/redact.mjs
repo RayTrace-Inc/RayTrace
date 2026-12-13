@@ -926,6 +926,18 @@ const POSITIONAL_SECRETS = [
   { programs: /^cargo$/, takesValue: /^(?:--registry|--config|-C|-Z)$/, find: (w) => (w[0] === 'login' && w[1] && !w[1].startsWith('$') ? [1] : []) },
   // `poetry config http-basic.<repo> USERNAME PASSWORD`.
   { programs: /^poetry$/, takesValue: /^(?:-C|--directory)$/, find: (w) => (w[0] === 'config' && /^http-basic\.[^.\s]+/.test(w[1] ?? '') && w[3] && !w[3].startsWith('$') ? [3] : []) },
+  // `ngrok authtoken TOKEN` and `ngrok config add-authtoken TOKEN`.
+  { programs: /^ngrok$/, takesValue: /^(?:--config|--log|--log-format|--region)$/, find: (w) => {
+    if (w[0] === 'authtoken' && w[1] && !w[1].startsWith('$')) return [1];
+    if (w[0] === 'config' && w[1] === 'add-authtoken' && w[2] && !w[2].startsWith('$')) return [2];
+    return [];
+  } },
+  // `redis-cli AUTH PASSWORD` and ACL `redis-cli AUTH USERNAME PASSWORD`.
+  { programs: /^redis-cli$/, takesValue: /^(?:-h|-p|-s|-a|-n|-r|-i|-c|-x|--user|--pass|--tls-ca-cert|--tls-cert|--tls-key|--cacertdir)$/, find: (w) => {
+    if (!/^auth$/i.test(w[0] ?? '')) return [];
+    const idx = w.length >= 3 ? 2 : 1;
+    return w[idx] && !w[idx].startsWith('$') ? [idx] : [];
+  } },
   // Windows `net user NAME PASSWORD [/add]` and `net use [X:] \\\\server\\share PASSWORD
   // [/user:NAME]`. Its options start with `/`, so they are dropped here; `*` prompts.
   { programs: /^net(?:\.exe)?$/i, find: (all) => {
