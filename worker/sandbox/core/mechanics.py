@@ -1453,7 +1453,7 @@ def shell(sid, agent=None, env_file=None):
                 '-u GEMINI_API_KEY -u GOOGLE_API_KEY -u DEEPSEEK_API_KEY '
                 'aider --no-auto-commits '
                 '--openai-api-base "$AIDER_URL" '
-                '--model openai/meta-llama/llama-3.1-8b-instruct:free; '
+                '--model coder; '
                 'else echo "raytrace connect --aider: bridge token unavailable." >&2; fi'
             )
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

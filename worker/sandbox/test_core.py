@@ -898,8 +898,8 @@ class AiderAgentTests(unittest.TestCase):
         # Provider keys are stripped so Aider cannot call providers directly.
         self.assertIn('-u ANTHROPIC_API_KEY', command)
         self.assertIn('-u OPENROUTER_API_KEY', command)
-        # An explicit model is passed so Aider does not fall back to OAuth.
-        self.assertIn('--model openai/meta-llama/llama-3.1-8b-instruct:free', command)
+        # An alias is passed so the proxy resolves the model (configurable via RAYTACE_OPENROUTER_MODELS).
+        self.assertIn('--model coder', command)
         # Error path when bridge is unavailable.
         self.assertIn('bridge token unavailable', command)
 
