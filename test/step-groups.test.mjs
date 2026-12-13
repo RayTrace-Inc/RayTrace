@@ -86,7 +86,7 @@ test('classify supports Gemini dir_path/absolute_path, Hermes read_file/search_f
     { absolute_path: '/workspace/src/server.ts' },
   );
   assert.equal(gemRead.kind, 'read');
-  assert.deepEqual(gemRead.targets, ['server.ts']);
+  assert.deepEqual(gemRead.targets, ['/workspace/src/server.ts']);
 
   const hermesSearch = stepGroups.classify(
     { call_id: 'c3', exchange_id: 'ex_1', name: 'search_files', kind: 'command', verified: false },
@@ -101,4 +101,15 @@ test('classify supports Gemini dir_path/absolute_path, Hermes read_file/search_f
   );
   assert.equal(shellArray.kind, 'search');
   assert.deepEqual(shellArray.targets, ['timeout']);
+});
+
+test('groupSteps keeps distinct read and edit paths separate even with matching basenames or prefixes', () => {
+  for (const name of ['Read', 'Edit', 'Write', 'Bash']) {
+    const paths = ['client/index.ts', 'server/index.ts', 'server/Index.ts', 'server/index.tsx', 'server/index.tsx'];
+    const trace = mkTrace(paths.map((path, i) => ({
+      call_id: 'r' + i, exchange_id: 'ex_1', name, kind: 'file', category: name === 'Bash' ? 'read' : name.toLowerCase(),
+      args: name === 'Bash' ? { command: 'cat ' + path } : { file_path: path },
+    })));
+    assert.deepEqual(stepGroups.groupSteps(trace, trace.callVerifications).map(g => g.calls.length), [1, 1, 1, 2], name);
+  }
 });

@@ -103,9 +103,10 @@ export function classify(call: CallVerification, args: Record<string, unknown> |
     return found.targets.length ? { kind: 'search', ...found, wide: isWide(dir) } : none;
   }
   if (READ_TOOLS.has(name) || EDIT_TOOLS.has(name)) {
-    const file = basename(str('file_path') || str('filePath') || str('absolute_path') || str('notebook_path') || str('path'));
+    const path = str('file_path') || str('filePath') || str('absolute_path') || str('notebook_path') || str('path');
+    const file = basename(path);
     if (!file) return none;
-    return { kind: READ_TOOLS.has(name) ? 'read' : 'edit', targets: [file.toLowerCase()], display: [file], wide: false };
+    return { kind: READ_TOOLS.has(name) ? 'read' : 'edit', targets: [path], display: [file], wide: false };
   }
   const command = str('command') || str('cmd') || (SHELL_TOOLS.test(name) ? call.proposed ?? '' : '');
   if (!command) return none;
@@ -133,9 +134,9 @@ export function classify(call: CallVerification, args: Record<string, unknown> |
   }
   const edits = /\bsed\s+-i|(?:^|\s)(?:cat|echo|printf)\b[^|]*>\s*\S|\btee\b/.test(command);
   if (edits || READ.has(program) || (program === 'sed' && words.includes('-n'))) {
-    const files = [...new Set(shellWords(command.split(/<<-?\s*['"]?\w+['"]?/)[0]).filter(looksLikePath).map(basename).filter(Boolean))];
+    const files = [...new Set(shellWords(command.split(/<<-?\s*['"]?\w+['"]?/)[0]).filter(looksLikePath))];
     if (!files.length) return none;
-    return { kind: edits ? 'edit' : 'read', targets: files.map((file) => file.toLowerCase()), display: files, wide: false };
+    return { kind: edits ? 'edit' : 'read', targets: files, display: files.map(basename), wide: false };
   }
   return none;
 }
@@ -156,7 +157,9 @@ export function groupSteps(trace: Trace, calls: CallVerification[]): StepGroup[]
     const kind: CallCategory | null = call.category === undefined ? (info.kind === 'other' ? null : info.kind) : call.category === 'unsure' ? null : call.category;
     const current = groups.at(-1);
     const previous = current?.calls.at(-1);
-    const joins = current && kind && current.kind === kind && overlaps(current.targets, info.targets)
+    const joins = current && kind && current.kind === kind && (info.kind === 'read' || info.kind === 'edit'
+      ? info.targets.some(path => current.targets.includes(path))
+      : overlaps(current.targets, info.targets))
       && previous && reportedResult(trace.events, previous.call_id).state !== 'rejected';
     if (joins) {
       current.calls.push(call);
