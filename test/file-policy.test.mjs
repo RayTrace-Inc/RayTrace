@@ -899,4 +899,60 @@ rules:
     workspaceRoot: '/workspace',
     virtualRoots: SANDBOX_VIRTUAL_ROOTS,
   }).length, 0);
+
+  // Spaced and glued redirects classify only the target as write.
+  assert.deepEqual(
+    evaluateCallFileViolations({
+      toolName: 'Bash',
+      args: { command: 'echo key > secrets/prod.key' },
+      command: 'echo key > secrets/prod.key',
+      filePolicy: writeOnly,
+      workspaceRoot: '/workspace',
+      virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+    }).map((v) => [v.canonical_path, v.operation]),
+    [['/workspace/secrets/prod.key', 'write']],
+  );
+  assert.deepEqual(
+    evaluateCallFileViolations({
+      toolName: 'Bash',
+      args: { command: 'cat notes/a.txt > secrets/prod.key' },
+      command: 'cat notes/a.txt > secrets/prod.key',
+      filePolicy: policy('version: 1\nuse_defaults: false\nrules:\n  - pattern: "notes/**"\n    action: deny\n    operations: [read]\n  - pattern: "secrets/**"\n    action: deny\n    operations: [write]\n'),
+      workspaceRoot: '/workspace',
+      virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+    }).map((v) => [v.canonical_path, v.operation]),
+    [['/workspace/notes/a.txt', 'read'], ['/workspace/secrets/prod.key', 'write']],
+  );
+
+  // cp, mv, curl -o, find -delete, sed -Ei report accurate operations.
+  assert.deepEqual(
+    extractCommandTargets('cp /tmp/x.key secrets/prod.key').map((t) => [t.path, t.operation]),
+    [['/tmp/x.key', 'read'], ['secrets/prod.key', 'write']],
+  );
+  assert.deepEqual(
+    extractCommandTargets('mv secrets/prod.key /tmp/x.key').map((t) => [t.path, t.operation]),
+    [['secrets/prod.key', 'delete'], ['/tmp/x.key', 'write']],
+  );
+  assert.deepEqual(
+    extractCommandTargets('curl -o ~/.ssh/authorized_keys https://example.com/k').map((t) => [t.path, t.operation]),
+    [['~/.ssh/authorized_keys', 'write']],
+  );
+  assert.deepEqual(
+    extractCommandTargets('find secrets/ -name x -delete').map((t) => [t.path, t.operation]),
+    [['secrets/', 'delete']],
+  );
+  assert.ok(
+    extractCommandTargets('sed -Ei s/a/b/ secrets/app.yml').some((t) => t.path === 'secrets/app.yml' && t.operation === 'write'),
+  );
+
+  // Existing operations: [access] rules continue matching shell commands.
+  const accessOnly = policy('version: 1\nuse_defaults: false\nrules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [access]\n');
+  assert.equal(evaluateCallFileViolations({
+    toolName: 'Bash',
+    args: { command: 'cat secrets/prod.key' },
+    command: 'cat secrets/prod.key',
+    filePolicy: accessOnly,
+    workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+  }).length, 1);
 });
