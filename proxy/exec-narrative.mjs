@@ -520,7 +520,26 @@ function stripRedirections(clause) {
  * cannot be proved from its text. Plain words come first; the command's own
  * name rides along in brackets where a reader may not know it (`pwd`).
  */
-function describeClause(clause) {
+/**
+ * Cuts a shell comment off a clause: `cat f.txt # see > here` reads `f.txt`,
+ * it does not write `here`. A `#` starts a comment only at the start of a word
+ * and outside quotes, which is what the shell does -- `a#b` and `"a # b"` keep
+ * their `#`.
+ */
+function stripShellComment(clause) {
+  let quote = null;
+  for (let i = 0; i < clause.length; i += 1) {
+    const ch = clause[i];
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === '#' && (i === 0 || /\s/.test(clause[i - 1]))) return clause.slice(0, i);
+  }
+  return clause;
+}
+
+function describeClause(rawClause) {
+  const clause = stripShellComment(rawClause);
   if (/^(?:cat|echo|printf)\b/.test(clause)) {
     // `echo hi > "my report.md"` writes one file whose name holds spaces, not
     // a file called `"my`; a `>` inside quotes is text, not a redirect.
