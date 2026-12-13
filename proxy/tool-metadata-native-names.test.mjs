@@ -36,3 +36,12 @@ test('Codex, Gemini, OpenHands, and Hermes native file and agent tools do not cl
     assert.equal(callKind(agentTool), 'agent', agentTool);
   }
 });
+
+test('editor tools classify command: "view" as read and edit commands as wrote', () => {
+  for (const tool of ['str_replace_editor', 'str_replace_based_edit_tool', 'text_editor']) {
+    assert.equal(callKind(tool), 'file', tool);
+    assert.equal(nativeFileOperation(tool, { command: 'view', path: 'src/app.js' })?.op, 'read', `${tool} view`);
+    assert.equal(nativeFileOperation(tool, { command: 'str_replace', path: 'src/app.js' })?.op, 'wrote', `${tool} str_replace`);
+    assert.equal(nativeFileOperation(tool, { command: 'create', path: 'src/new.js' })?.op, 'wrote', `${tool} create`);
+  }
+});

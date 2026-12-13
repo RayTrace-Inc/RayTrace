@@ -224,8 +224,12 @@ export function nativeFileOperation(name, argsRaw) {
   const lower = name.toLowerCase();
   const isSearch = lower === 'grep' || lower === 'grep_files' || lower === 'grep_search' || lower === 'search_files' || lower === 'search_file_content';
   const isGlob = lower === 'glob';
-  // A search that prints matching lines puts file contents in context.
-  const op = isSearch && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
+  const isEditor = lower === 'str_replace_editor' || lower === 'str_replace_based_edit_tool' || lower === 'text_editor';
+  // A search that prints matching lines puts file contents in context;
+  // editor tools (`str_replace_editor`, etc.) read when `command: "view"`.
+  const op = isEditor
+    ? (String(args.command ?? '').toLowerCase() === 'view' ? 'read' : 'wrote')
+    : (isSearch && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name]);
   const pattern = typeof args.pattern === 'string' ? args.pattern : (typeof args.query === 'string' ? args.query : null);
   if (!path && !pattern) return null;
   const range = (lower === 'read' || lower === 'read_file' || lower === 'view_file') && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
