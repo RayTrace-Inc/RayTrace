@@ -122,6 +122,11 @@ export const DEFAULT_RULES = [
   { type: 'supabase_token', pattern: /\bsbp_[a-f0-9]{40}\b/g },
   { type: 'sentry_token', pattern: /\bsntry[su]_[A-Za-z0-9+/=_.-]{30,}(?![A-Za-z0-9+/=_.-])/g },
   { type: 'shopify_token', pattern: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
+  { type: 'groq_api_key', pattern: /\bgsk_[A-Za-z0-9]{48,}\b/g },
+  { type: 'replicate_token', pattern: /\br8_[A-Za-z0-9]{37,}\b/g },
+  { type: 'tavily_api_key', pattern: /\btvly-[A-Za-z0-9-]{20,}\b/g },
+  { type: 'tailscale_key', pattern: /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g },
+  { type: 'resend_api_key', pattern: /\bre_[A-Za-z0-9]{24,}\b/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
   { type: 'vault_token', pattern: /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, test: (match) => /\d/.test(match) },
