@@ -287,7 +287,7 @@ const observerModel = process.env.RAYTACE_OBSERVER_MODEL || DEFAULT_OBSERVER;
 const pendingRecaps = new Map();
 /** The recap request for one prompt as it stands now, or null (no such prompt, or no tool calls). */
 async function currentRecapRequest(traceId) {
-  const trace = (await readTraces(true, { evidence: false })).find((item) => item.id === traceId);
+  const trace = (await readTraces(true, { evidence: false, turnId: traceId })).find((item) => item.id === traceId);
   const outline = trace ? recapOutline(trace) : null;
   return outline ? { outline, ...recapRequest(outline, observerModel) } : null;
 }

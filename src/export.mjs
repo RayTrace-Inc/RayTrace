@@ -240,9 +240,12 @@ export function formatTraceMarkdown(trace) {
   }
   const destinations = [...new Set((trace.callVerifications ?? []).flatMap((call) => call.network ?? []))].sort();
   const deniedDestinations = new Set(trace.egress_policy?.denied ?? []);
-  if (destinations.length) {
+  if (destinations.length || trace.egress_policy_error) {
     lines.push('## Network destinations');
     lines.push('');
+    if (trace.egress_policy_error) {
+      lines.push(`- **egress policy unreadable** — This run was not judged against any egress policy. ${inlineCode(trace.egress_policy_error)}`);
+    }
     for (const destination of destinations) {
       lines.push(`- ${inlineCode(destination)}${deniedDestinations.has(destination) ? ' — **denied by egress policy**' : ''}`);
     }

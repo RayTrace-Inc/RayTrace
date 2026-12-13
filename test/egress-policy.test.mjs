@@ -350,3 +350,53 @@ test('a rule that sets both aliases keeps both, and refuses to drop one', () => 
     parseEgressPolicy(rule('    cidr: 10.0.0.0/8\n')).rules[0].cidr.network);
   assert.equal(parseEgressPolicy(rule('    cidr: 10.1.2.3/32\n    ip: 10.1.2.3\n')).rules[0].cidr.raw, '10.1.2.3/32');
 });
+
+test('RT-BUG-070: formatTraceMarkdown and exportCommand report egress_policy_error consistently with JSON and HTML', async () => {
+  const { formatTraceMarkdown, formatTraceJson } = await import('../src/export.mjs');
+  const { formatTraceHtml } = await import('../src/export-html.mjs');
+  const errorMsg = 'egress policy line 2: `bad` rule\nwith newline';
+  const baseTrace = {
+    id: 'trace-egress-md',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4-5',
+    status: 'completed',
+    title: 'Check egress warning',
+    startedAt: '2026-12-13T00:00:00.000Z',
+    requests: [],
+    events: [],
+    callVerifications: [],
+  };
+
+  // Unreadable policy with zero destinations.
+  const noDestErr = formatTraceMarkdown({ ...baseTrace, egress_policy_error: errorMsg });
+  assert.match(noDestErr, /## Network destinations/);
+  assert.match(noDestErr, /egress policy unreadable/);
+  assert.match(noDestErr, /not judged against any egress policy/i);
+  assert.match(noDestErr, /egress policy line 2:/);
+  assert.doesNotMatch(noDestErr, /line 2: `bad` rule\nwith newline/);
+
+  // Unreadable policy with recorded destinations.
+  const withDestErr = formatTraceMarkdown({
+    ...baseTrace,
+    egress_policy_error: errorMsg,
+    callVerifications: [{ call_id: 'c1', name: 'Bash', network: ['api.example.com'] }],
+  });
+  assert.match(withDestErr, /egress policy unreadable/);
+  assert.match(withDestErr, /api\.example\.com/);
+
+  // Valid policy and absent policy do not emit unreadable warning.
+  const validMd = formatTraceMarkdown({
+    ...baseTrace,
+    egress_policy: { mode: 'audit', rules: 1, default: 'allow', destinations: ['api.example.com'], denied: [], violations: 0 },
+    callVerifications: [{ call_id: 'c1', name: 'Bash', network: ['api.example.com'] }],
+  });
+  assert.doesNotMatch(validMd, /egress policy unreadable/);
+  const absentMd = formatTraceMarkdown(baseTrace);
+  assert.doesNotMatch(absentMd, /## Network destinations/);
+
+  // JSON and HTML remain consistent and unchanged.
+  const jsonOut = JSON.parse(formatTraceJson({ ...baseTrace, egress_policy_error: errorMsg }));
+  assert.equal(jsonOut.trace.egress_policy_error, errorMsg);
+  const htmlOut = formatTraceHtml({ ...baseTrace, egress_policy_error: errorMsg });
+  assert.match(htmlOut, /egress policy unreadable/);
+});

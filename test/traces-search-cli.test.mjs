@@ -273,3 +273,36 @@ test('explicit blank sandbox filters cannot expand to all recordings', (t) => {
     }
   }
 });
+
+test('raytrace search --signatures shows a next-page hint only when more results are confirmed', (t) => {
+  // The fixture has exactly 2 signatures in my-app. Fetching one extra row is how
+  // we confirm more exist without a separate COUNT query.
+  const home = makeFixture(t);
+
+  // --limit 1: probe fetches 2, gets 2 -> confirmed more -> hint shown.
+  const full = runCli(home, ['search', '--signatures', '--limit', '1']);
+  assert.equal(full.status, 0, full.stderr);
+  assert.match(full.stdout, /next page.*--signatures.*--offset 1.*--limit 1/i);
+
+  // --limit 2: probe fetches 3, gets 2 -> last page -> no hint (exact-multiple case).
+  const exact = runCli(home, ['search', '--signatures', '--limit', '2']);
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.doesNotMatch(exact.stdout, /next page/i);
+
+  // --limit 100: fewer than limit returned -> no hint.
+  const all = runCli(home, ['search', '--signatures', '--limit', '100']);
+  assert.equal(all.status, 0, all.stderr);
+  assert.doesNotMatch(all.stdout, /next page/i);
+
+  // Hint includes --sandbox when a sandbox filter is active.
+  const sandboxed = runCli(home, ['search', '--signatures', '--limit', '1', '--sandbox', 'my-app']);
+  assert.equal(sandboxed.status, 0, sandboxed.stderr);
+  assert.match(sandboxed.stdout, /next page.*--sandbox/i);
+
+  // --json --limit 1: JSON output must contain exactly 1 signature, not the probe row.
+  const json1 = runCli(home, ['search', '--signatures', '--sandbox', 'my-app', '--limit', '1', '--json']);
+  assert.equal(json1.status, 0, json1.stderr);
+  const json1Data = JSON.parse(json1.stdout);
+  assert.equal(json1Data.signatures.length, 1, '--json --limit 1 must return exactly 1 signature');
+  assert.equal(json1Data._hasMore, undefined, '_hasMore must not appear in JSON output');
+});
