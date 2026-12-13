@@ -77,3 +77,15 @@ test('aiderArgs passes remaining args through', () => {
   assert.ok(args.includes('--no-auto-commits'));
   assert.ok(args.includes('src/main.py'));
 });
+
+test('aiderArgs blocks --env-file, --api-key and --set-env bypasses', () => {
+  const args = aiderArgs(OR_CONFIG, [
+    '--env-file', '.env.secret',
+    '--api-key', 'anthropic=sk-leaked',
+    '--set-env', 'ANTHROPIC_API_KEY=sk-leaked',
+    'src/main.py',
+  ], PORT);
+  assert.ok(!args.some((a) => a.includes('.env.secret')), '--env-file value must be stripped');
+  assert.ok(!args.some((a) => a.includes('sk-leaked')), 'leaked key must not appear');
+  assert.ok(args.includes('src/main.py'), 'other args pass through');
+});

@@ -4,6 +4,8 @@ export const TOKEN_ENV = 'RAYTRACE_API_TOKEN';
 
 // Keys Aider must not see. The proxy swaps the local token for the upstream
 // key, so Aider cannot call providers directly and bypass recording.
+// CLI flags that could override the proxy endpoint or inject provider keys
+// are stripped in aiderArgs() below.
 export const HIDDEN_FROM_AIDER = [
   'OPENROUTER_API_KEY',
   'RAYTRACE_API_KEY',
@@ -40,9 +42,11 @@ export function aiderArgs(config, args = [], port = '8797') {
     } else if (arg.startsWith('--model=')) {
       hasModel = true;
       forwarded.push('--model', proxyModel(arg.slice('--model='.length)));
-    } else if (arg === '--openai-api-base' || arg === '--openai-api-key') {
-      i += 1; // Skip: RayTrace controls the proxy endpoint and token.
-    } else if (arg.startsWith('--openai-api-base=') || arg.startsWith('--openai-api-key=')) {
+    } else if (arg === '--openai-api-base' || arg === '--openai-api-key' ||
+               arg === '--env-file' || arg === '--api-key' || arg === '--set-env') {
+      i += 1; // Skip: RayTrace controls the proxy endpoint, token and env.
+    } else if (arg.startsWith('--openai-api-base=') || arg.startsWith('--openai-api-key=') ||
+               arg.startsWith('--env-file=') || arg.startsWith('--api-key=') || arg.startsWith('--set-env=')) {
       // Skip bypass override.
     } else {
       forwarded.push(arg);
