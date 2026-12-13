@@ -1421,7 +1421,12 @@ def shell(sid, agent=None, env_file=None):
     if agent == 'opencode':
         line += f'if [ -f /home/node/.raytace/sandbox-token ]; then OC_URL="{bridge()}/raytace/opencode/$(cat /home/node/.raytace/sandbox-token)/v1"; export OPENAI_BASE_URL="$OC_URL" ANTHROPIC_BASE_URL="$OC_URL"; fi; '
     if agent == 'aider':
-        line += f'if [ -s /home/node/.raytace/sandbox-token ]; then AIDER_URL="{bridge()}/raytace/aider/$(cat /home/node/.raytace/sandbox-token)/v1"; fi; '
+        line += (
+            f'if [ -s /home/node/.raytace/sandbox-token ]; then '
+            f'AIDER_TOK="$(cat /home/node/.raytace/sandbox-token)"; '
+            f'AIDER_URL="{bridge()}/raytace/aider/${{AIDER_TOK}}/v1"; '
+            f'export OPENAI_API_KEY="$AIDER_TOK"; fi; '
+        )
     if agent == 'hermes':
         line += (
             f'if [ -f /home/node/.raytace/sandbox-token ]; then '
@@ -1442,9 +1447,15 @@ def shell(sid, agent=None, env_file=None):
                 'else hermes chat; fi'
             )
         if agent == 'aider':
-            command = ('if [ -n "$AIDER_URL" ]; then '
-                       'aider --no-auto-commits --openai-api-base "$AIDER_URL"; '
-                       'else echo "Aider bridge token is unavailable." >&2; fi')
+            command = (
+                'if [ -n "$AIDER_URL" ] && [ -n "$OPENAI_API_KEY" ]; then '
+                'env -u OPENROUTER_API_KEY -u RAYTRACE_API_KEY -u ANTHROPIC_API_KEY '
+                '-u GEMINI_API_KEY -u GOOGLE_API_KEY -u DEEPSEEK_API_KEY '
+                'aider --no-auto-commits '
+                '--openai-api-base "$AIDER_URL" '
+                '--model openai/meta-llama/llama-3.1-8b-instruct:free; '
+                'else echo "raytrace connect --aider: bridge token unavailable." >&2; fi'
+            )
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '
     env_args = ['--env-file', str(env_file)] if env_file else []
     return subprocess.run(['docker', 'exec', '-it', *env_args, sid, '/bin/bash', '-c', line+'exec /bin/bash'], check=False).returncode

@@ -3,9 +3,11 @@ import { selectModel } from './providers.mjs';
 export const TOKEN_ENV = 'RAYTRACE_API_TOKEN';
 
 // Keys Aider must not see. The proxy swaps the local token for the upstream
-// key, so Aider cannot call providers directly and bypass recording.
-// CLI flags that could override the proxy endpoint or inject provider keys
-// are stripped in aiderArgs() below.
+// key. aiderArgs() strips --openai-api-base, --openai-api-key, --env-file,
+// --api-key and --set-env to close the most direct bypass paths. Note that
+// Aider also loads .env files from the home directory, repo root and working
+// directory on its own; those are not filtered here and may still expose keys
+// present in the sandbox environment.
 export const HIDDEN_FROM_AIDER = [
   'OPENROUTER_API_KEY',
   'RAYTRACE_API_KEY',

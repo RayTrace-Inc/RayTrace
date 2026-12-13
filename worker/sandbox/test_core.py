@@ -891,9 +891,17 @@ class AiderAgentTests(unittest.TestCase):
                 mock.patch('subprocess.run', side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             self.assertEqual(mechanics.shell(SID, agent='aider'), 0)
         command = calls[0][-1]
-        self.assertIn('/raytace/aider/$(cat /home/node/.raytace/sandbox-token)/v1', command)
-        self.assertIn('aider --no-auto-commits --openai-api-base "$AIDER_URL"', command)
-        self.assertIn('Aider bridge token is unavailable.', command)
+        # Token is read once and used for both the URL and OPENAI_API_KEY.
+        self.assertIn('AIDER_TOK="$(cat /home/node/.raytace/sandbox-token)"', command)
+        self.assertIn('/raytace/aider/${AIDER_TOK}/v1', command)
+        self.assertIn('export OPENAI_API_KEY="$AIDER_TOK"', command)
+        # Provider keys are stripped so Aider cannot call providers directly.
+        self.assertIn('-u ANTHROPIC_API_KEY', command)
+        self.assertIn('-u OPENROUTER_API_KEY', command)
+        # An explicit model is passed so Aider does not fall back to OAuth.
+        self.assertIn('--model openai/meta-llama/llama-3.1-8b-instruct:free', command)
+        # Error path when bridge is unavailable.
+        self.assertIn('bridge token unavailable', command)
 
 
 class StopAgentsTests(unittest.TestCase):
