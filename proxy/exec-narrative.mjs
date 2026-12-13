@@ -592,7 +592,12 @@ function describeClause(clause) {
       const said = args.filter((arg) => arg !== '-n' && arg !== '-e').join(' ');
       return said ? `printed "${clip(said, 40)}"` : 'printed a blank line';
     }
-    case 'wc': return last ? `counted the ${hasFlag('w') ? 'words' : hasFlag('c') ? 'bytes' : 'lines'} in ${shortPath(last)}` : null;
+    case 'wc': {
+      if (!last) return null;
+      const what = hasFlag('w') ? 'words' : hasFlag('c') ? 'bytes' : hasFlag('m') ? 'characters'
+        : hasFlag('l') ? 'lines' : 'lines, words and bytes';
+      return `counted the ${what} in ${shortPath(last)}`;
+    }
     case 'sed': return hasFlag('i') && plain.length >= 2 ? `edited ${shortPath(last)} with a find-and-replace` : null;
     case 'test': case '[': {
       const checked = args.filter((arg) => arg !== ']');

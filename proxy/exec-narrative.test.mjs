@@ -465,3 +465,14 @@ test('a leading option is not mistaken for the script a package manager ran', ()
   assert.equal(describeCommand('npm run build'), 'ran the build script');
   assert.equal(describeCommand('npm exec vitest'), 'ran vitest (via npm exec)');
 });
+
+test('wc -m says characters and wc with no flag says lines, words and bytes', () => {
+  // `-l` is lines, `-w` words, `-c` bytes — these already worked.
+  assert.equal(describeCommand('wc -l file.txt'), 'counted the lines in file.txt');
+  assert.equal(describeCommand('wc -w file.txt'), 'counted the words in file.txt');
+  assert.equal(describeCommand('wc -c file.txt'), 'counted the bytes in file.txt');
+  // `-m` counts characters (multibyte-aware), not lines.
+  assert.equal(describeCommand('wc -m file.txt'), 'counted the characters in file.txt');
+  // No flag: wc reports all three counts; "lines" alone is misleading.
+  assert.equal(describeCommand('wc file.txt'), 'counted the lines, words and bytes in file.txt');
+});
