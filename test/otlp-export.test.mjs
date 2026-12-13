@@ -299,11 +299,14 @@ test('a listening socket is runtime evidence, not an outbound client span', asyn
   });
   store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: session, facts: [
     { id: 1, fact_id: 'local', kind: 'network', call_id: 'server', effect: 'listen', ip: '127.0.0.1', port: 8080 },
-    { id: 2, fact_id: 'remote', kind: 'network', call_id: 'server', effect: 'connect', ip: '192.0.2.1', port: 443 },
+    { id: 2, fact_id: 'remote', kind: 'network', call_id: 'server', effect: 'connect', ip: '192.0.2.1', port: 443, outcomes: { connected: 1 } },
+    { id: 3, fact_id: 'refused', kind: 'network', call_id: 'server', effect: 'connect', ip: '192.0.2.2', port: 443, outcomes: { refused_by_policy: 1 } },
   ] });
   const [trace] = await readTraces(store, { includeActivity: true, includeHistory: true });
   const spans = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
   const tool = spans.find(s => s.name === 'execute_tool bash');
-  assert.equal(tool.events.filter(e => e.name === 'runtime.network').length, 2);
-  assert.deepEqual(spans.filter(s => s.name.startsWith('connect ')).map(s => s.name), ['connect 192.0.2.1:443']);
+  assert.equal(tool.events.filter(e => e.name === 'runtime.network').length, 3);
+  assert.deepEqual(spans.filter(s => s.name.startsWith('connect ')).map(s => s.name).sort(), ['connect 192.0.2.1:443', 'connect 192.0.2.2:443']);
+  assert.equal(spans.find(s => s.name === 'connect 192.0.2.1:443').status.code, 0);
+  assert.equal(spans.find(s => s.name === 'connect 192.0.2.2:443').status.code, 2);
 });
