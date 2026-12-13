@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,4 +129,18 @@ test('raytrace report evaluates non-sandbox host traces against the project cwd 
   assert.match(out, /1 denied/);
   assert.match(out, /deny .*secrets\/prod\.env.*matched <code>secrets\/&#42;&#42;<\/code>/);
   assert.doesNotMatch(out, /outside_workspace/);
+});
+
+test('an invalid sandbox review policy fails export and report before emitting artifacts', (t) => {
+  const { home, project, elsewhere } = fixture(t);
+  const id = JSON.parse(run(home, elsewhere, ['traces', '--json']).stdout).traces[0].id;
+  writeFileSync(join(project, '.raytrace', 'files.yaml'), 'outside_workspace: invalid\n');
+  const output = join(home, 'report.json');
+  for (const args of [['export', id, '--format', 'json', '--output', output], ['report', id, '--dry-run']]) {
+    const result = run(home, elsewhere, args);
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /files\.yaml.*Invalid outside_workspace/);
+    assert.equal(existsSync(output), false);
+  }
 });
