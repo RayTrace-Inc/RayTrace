@@ -22,6 +22,8 @@ const FAILED_FINISH_REASONS = new Set([
 
 export function geminiStatus(events, hasCandidates) {
   if (events.some((ev) => ev?.error)) return 'failed';
+  // A prompt Gemini refuses outright comes back with a block reason and no candidates.
+  if (events.some((ev) => ev?.promptFeedback?.blockReason && !ev?.candidates?.length)) return 'failed';
   const finishReason = events.findLast((ev) => ev?.candidates?.[0]?.finishReason)?.candidates?.[0]?.finishReason
     ?? events.findLast((ev) => ev?.candidates?.some((c) => c?.finishReason))?.candidates?.findLast((c) => c?.finishReason)?.finishReason
     ?? null;

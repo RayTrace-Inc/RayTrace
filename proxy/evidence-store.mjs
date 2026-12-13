@@ -454,7 +454,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         // A response that proposes nothing more is the agent's answer. This
         // closes the turn for the agent; processes it started may still run.
         // A cancelled request ends the turn as cancelled: the agent was stopped.
-        const failed = Number(row.response?.status) >= 400;
+        // An HTTP 200 can still carry a failed answer: a refusal, a safety
+        // block, or a Responses `status: "failed"`. The adapters put that in the
+        // normalized payload's status.
+        const failed = Number(row.response?.status) >= 400 || response?.status === 'failed';
         const status = cancelled ? 'cancelled' : failed ? 'failed' : proposals.length ? 'active' : 'completed';
         if (!cancelled || !hasNewerExchange.get(turnId, startedMs)) updateTurn.run(status, completedMs, status === 'completed' ? responseSha : null, turnId);
       }
