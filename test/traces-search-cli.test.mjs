@@ -261,3 +261,15 @@ test('raytrace search --signatures --from/--to returns sample_turn and sample_ca
   assert.equal(sig.sample_turn, oldTurnId);
   assert.equal(sig.sample_call, 'call_fail');
 });
+
+test('explicit blank sandbox filters cannot expand to all recordings', (t) => {
+  const home = makeFixture(t);
+  for (const command of [['traces'], ['search'], ['search', '--signatures']]) {
+    for (const value of ['', '  ']) {
+      const child = runCli(home, [...command, '--sandbox=' + value, '--json']);
+      assert.equal(child.status, 2);
+      assert.equal(child.stdout, '');
+      assert.match(child.stderr, /--sandbox/);
+    }
+  }
+});

@@ -43,9 +43,9 @@ function parseDateBound(raw, name, upper) {
 
 /** Resolves a local sandbox name or id to its session id; unknown refs pass through for raw session matching. */
 export function resolveSandboxRef(ref, boxes = registry()) {
-  if (!ref) return null;
+  if (ref == null) return null;
   const clean = String(ref).trim();
-  if (!clean) return null;
+  if (!clean) throw new TracesUsageError('Invalid --sandbox: provide a sandbox name or id.');
   if (boxes[clean]) return clean;
   const matched = Object.keys(boxes).find((id) => boxes[id]?.name === clean);
   return matched ?? clean;
