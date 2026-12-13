@@ -60,8 +60,9 @@ function extractToolArgsAndIntent(trace) {
       }
     }
     if (ev.title?.startsWith('Tool call:')) {
-      const callId = raw.call_id ?? raw.id;
-      const args = raw.arguments !== undefined ? (parseJsonSafe(raw.arguments) ?? raw.arguments) : (raw.input ?? null);
+      const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
+      const rawArgs = raw.arguments ?? raw.function?.arguments;
+      const args = rawArgs !== undefined ? (parseJsonSafe(rawArgs) ?? rawArgs) : (raw.input ?? null);
       if (callId && ev.exchange_id) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
     }
   }
