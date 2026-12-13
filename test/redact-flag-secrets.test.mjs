@@ -104,7 +104,7 @@ test('a very long one-line payload is scanned once, not once per flag', () => {
   const started = process.hrtime.bigint();
   const out = redact(payload);
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  assert.ok(ms < 5000, `took ${ms.toFixed(0)}ms`);
+  assert.ok(ms < 1000, `took ${ms.toFixed(0)}ms`);
   // The real password is still masked, and the port-like `-p b` stays readable.
   assert.match(out, /-p \[REDACTED:secret\]/u);
   assert.ok(out.includes('mkdir -p b'), 'a later command keeps its own -p');
