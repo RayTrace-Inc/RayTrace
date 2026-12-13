@@ -369,3 +369,15 @@ test('failureSignatures honours an offset, so --signatures can page', async () =
   const lastPage = store.failureSignatures({ limit: 2, offset: 4 });
   assert.deepEqual(lastPage.map((s) => s.signature), ['alpha']);
 }));
+
+test('command groups use the first word across spaces and tabs', () => withStore((store) => {
+  const commands = ['npm test', 'npm\ttest', 'npm  \t test', '\t npm test', '', 'git'];
+  store.recordExchange(exchange('words', [PROMPT], commands.map((cmd, i) => ({
+    ...CALL, call_id: 'word_' + i, arguments: JSON.stringify({ cmd }),
+  }))));
+  const stats = store.search({ q: 'kind:call | stats count by command' });
+  assert.deepEqual(Object.fromEntries(stats.rows.map(r => [r.key, r.value])), { npm: 4, git: 1, '(none)': 1 });
+  const chart = store.search({ q: 'kind:call | timechart count by command' });
+  assert.deepEqual(Object.fromEntries(chart.series.map((name, i) => [name, chart.rows[0][chart.seriesKeys[i]]])),
+    { npm: 4, git: 1, '(none)': 1 });
+}));
