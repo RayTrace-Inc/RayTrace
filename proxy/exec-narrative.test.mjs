@@ -143,6 +143,7 @@ test('grep -v and -L correctly describe inverted and absent-match searches', () 
   // Mixed-case clustered flags: -rL and -vE must be detected correctly.
   assert.equal(describeCommand('grep -rL error src/'), 'found which files do not contain "error" in src/');
   assert.equal(describeCommand('grep -vE "^#" config.yml'), 'looked for lines not matching "^#" in config.yml');
+  assert.equal(describeCommand('grep -Rv error src/'), 'looked for lines not matching "error" in src/');
   // rg -L means --follow (symlinks), not --files-without-match; must not trigger noMatch.
   assert.equal(describeCommand('rg -L TODO src/'), 'searched for "TODO" in src/');
   // A plain search without -v or -L is unchanged.
