@@ -210,6 +210,11 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
   // the store can file them under that call's turn, until a new prompt.
   let lastSpan = null;
   let compactedFrom = null;
+  // The model that answered last. Claude Code's own error messages ("API Error:
+  // …") are written as assistant lines of the model `<synthetic>`, flagged
+  // `isApiErrorMessage`; they are not a model's answer, so they take the model
+  // whose call failed and the turn they end stays one turn.
+  let lastModel = null;
 
   for (let i = 0; i < main.length; i++) {
     if (grouped.has(i)) continue;
@@ -250,7 +255,9 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
     const last = group.at(-1).message;
     const hasError = group.some((entry) => Boolean(entry.isApiErrorMessage || entry.error));
     const output = group.flatMap((entry, index) => (entry.message.content ?? []).map((block, part) => outputItem(block, entry.message.id, `${index}.${part}`))).filter(Boolean);
-    const model = last.model ?? null;
+    const apiError = group.some((entry) => entry.isApiErrorMessage === true);
+    const model = apiError ? lastModel ?? last.model ?? null : last.model ?? null;
+    if (!apiError && model) lastModel = model;
     const startedMs = lastWrittenMs ?? toMs(line.timestamp);
     const completedMs = toMs(group.at(-1).timestamp) ?? startedMs;
     rows.push({
@@ -271,7 +278,9 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
       request: { headers: null, bytes: null, sha256: null,
         payload: { model, ...(instructions ? { instructions } : {}), input: structuredClone(conversation) } },
       response: { status: 200, headers: null, bytes: null, sha256: null,
-        payload: { id: last.id, model, status: anthropicStatus(last.stop_reason, hasError, output) ?? 'completed', stop_reason: last.stop_reason ?? null, output, usage: last.usage ?? null } },
+        payload: { id: last.id, model, status: anthropicStatus(last.stop_reason, hasError, output) ?? 'completed', stop_reason: last.stop_reason ?? null, output, usage: last.usage ?? null,
+        // What Claude Code reported, kept as the failure it is rather than a model answer.
+        ...(apiError ? { error: { code: String(group.find((entry) => entry.isApiErrorMessage)?.apiError ?? 'api_error'), message: output.map((item) => item.content?.map?.((part) => part.text ?? '').join('') ?? '').join('') } } : {}) } },
     });
     conversation.push(...output.filter((item) => item.type !== 'reasoning'));
     lastWrittenMs = completedMs;
