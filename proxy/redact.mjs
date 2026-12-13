@@ -121,6 +121,10 @@ export const DEFAULT_RULES = [
   { type: 'linear_api_key', pattern: /\blin_api_[A-Za-z0-9]{32,}\b/g },
   { type: 'supabase_token', pattern: /\bsbp_[a-f0-9]{40}\b/g },
   { type: 'sentry_token', pattern: /\bsntry[su]_[A-Za-z0-9+/=_.-]{30,}(?![A-Za-z0-9+/=_.-])/g },
+  { type: 'postman_api_key', pattern: /\bPMAK-[a-fA-F0-9]{24}-[a-fA-F0-9]{34}\b/g },
+  { type: 'databricks_token', pattern: /\bdapi[a-f0-9]{32}(?:-\d+)?\b/g },
+  { type: 'perplexity_key', pattern: /\bpplx-[A-Za-z0-9]{40,}\b/g },
+  { type: 'planetscale_token', pattern: /\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.-]{32,}\b/g },
   { type: 'shopify_token', pattern: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },

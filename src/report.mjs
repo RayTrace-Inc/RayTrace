@@ -52,6 +52,10 @@ const SECRETS = [
   /\blin_api_[A-Za-z0-9]{32,}\b/g, // Linear API key
   /\bsbp_[a-f0-9]{40}\b/g, // Supabase CLI/personal token
   /\bsntry[su]_[A-Za-z0-9+/=_.-]{30,}(?![A-Za-z0-9+/=_.-])/g, // Sentry auth token
+  /\bPMAK-[a-fA-F0-9]{24}-[a-fA-F0-9]{34}\b/g, // Postman API key
+  /\bdapi[a-f0-9]{32}(?:-\d+)?\b/g, // Databricks PAT
+  /\bpplx-[A-Za-z0-9]{40,}\b/g, // Perplexity API key
+  /\bpscale_(?:tkn|pw|oauth)_[A-Za-z0-9_.-]{32,}\b/g, // PlanetScale token
   /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g, // Shopify access token
   /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, // PyPI upload token
   /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, // HashiCorp Vault token
