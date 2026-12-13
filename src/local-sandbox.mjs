@@ -7,8 +7,8 @@
 // transcripts and Codex sends submitted prompts to this CLI's proxy through
 // the sandbox bridge (proxy/sandbox-bridge.mjs), so their sessions show locally.
 //
-// Lima picks the VM type for the host: macOS and Linux work; Windows is
-// experimental. Sign in to Claude Code or Codex inside the sandbox: no key is
+// Lima picks the VM type for the host: macOS and Linux work. On Windows,
+// Lima and the VM run inside a WSL2 distribution (src/wsl-lima.mjs). Sign in to Claude Code or Codex inside the sandbox: no key is
 // passed in from here.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -22,6 +22,7 @@ import { bridgePortOf, portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
+import { wslLimaArgs, wslLimaCommand } from './wsl-lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 import { connectScript, localRepo } from './github.mjs';
@@ -79,11 +80,23 @@ export const isLocal = (ref) => Boolean(ref && resolveLocalSandboxId(ref));
 
 let lima = null;
 /** The limactl to run: the user's own Lima, or the one RayTrace downloaded. */
-function limactlBinary() {
-  lima ??= findLima()?.binary;
-  if (!lima) throw new Error('Lima is not set up. `raytrace sandbox create --local` sets it up; `raytrace doctor` says what is missing.');
+function limaFound() {
+  if (!lima?.binary) lima = findLima();
+  if (!lima?.binary) throw new Error('Lima is not set up. `raytrace sandbox create --local` sets it up; `raytrace doctor` says what is missing.');
   return lima;
 }
+
+/**
+ * The program and arguments for one limactl call. On Windows that is
+ * `wsl.exe -d <distribution> --exec <limactl> …`, with Windows paths translated.
+ */
+export function limaInvocation(args, found = limaFound(), translate = wslLimaArgs) {
+  if (!found.distribution) return { command: found.binary, args, options: {} };
+  return { command: 'wsl.exe', args: translate(found.distribution, found.binary, args), options: { windowsHide: true } };
+}
+
+/** limactl as a user types it, for recovery advice. */
+const limactlDisplay = () => { const found = limaFound(); return found.distribution ? wslLimaCommand(found) : found.binary; };
 
 const tail = (file, lines = 25) => { try { return readFileSync(file, 'utf8').trimEnd().split('\n').slice(-lines).join('\n'); } catch { return ''; } };
 
@@ -100,8 +113,9 @@ function limactl(args, { input, inherit = false, log = false, check = true } = {
   }
   let result;
   try {
-    result = spawnSync(limactlBinary(), args, {
-      input, stdio: inherit ? 'inherit' : [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'],
+    const call = limaInvocation(args);
+    result = spawnSync(call.command, call.args, {
+      ...call.options, input, stdio: inherit ? 'inherit' : [input === undefined ? 'ignore' : 'pipe', fd ?? 'pipe', fd ?? 'pipe'],
       encoding: inherit || log ? undefined : 'utf8', maxBuffer: 64 * 1024 * 1024,
     });
   } finally { if (fd !== null) closeSync(fd); }
@@ -183,7 +197,8 @@ export function formatVmSetupError({ action = 'start', vmName = VM, status = nul
       : `Could not ${action} the RayTrace VM "${vmName}".`;
   const lines = [header];
   if (detail) lines.push(detail);
-  const reset = `${limactlCmd.includes(' ') ? JSON.stringify(limactlCmd) : limactlCmd} delete --force ${vmName}`;
+  // A path with spaces is quoted; `wsl -d … --exec …` is already a command line.
+  const reset = `${limactlCmd.includes(' ') && !limactlCmd.startsWith('wsl ') ? JSON.stringify(limactlCmd) : limactlCmd} delete --force ${vmName}`;
   lines.push(
     '',
     'Next steps:',
@@ -199,9 +214,10 @@ export function formatVmSetupError({ action = 'start', vmName = VM, status = nul
 function runLimaWithProgress(args, { stepLabel, timeoutMs = VM_SETUP_TIMEOUT_MS, intervalMs = PROGRESS_INTERVAL_MS, log = say } = {}) {
   mkdirSync(paths.logs, { recursive: true });
   appendFileSync(VM_LOG, `\n=== ${new Date().toISOString()} limactl ${args.join(' ')} ===\n`);
-  const binary = limactlBinary();
+  const call = limaInvocation(args);
+  const binary = limactlDisplay();
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(call.command, call.args, { ...call.options, stdio: ['ignore', 'pipe', 'pipe'] });
     const started = Date.now();
     let lastStage = null;
     let partial = '';
@@ -271,7 +287,7 @@ async function ensureVm() {
       vmName: VM,
       status,
       logFile: VM_LOG,
-      limactlCmd: limactlBinary(),
+      limactlCmd: limactlDisplay(),
     }));
   }
   if (!status) {
@@ -331,13 +347,14 @@ export async function preflight(flags, { confirm, interactive }) {
   }
   if (findLima()?.binary) return;
   if (!canDownload()) throw new Error('Local sandboxes need Lima: https://lima-vm.io/docs/installation/');
-  const question = `Local sandboxes run in a Linux VM made with Lima (open source, Apache-2.0), which is not installed. `
-    + `Download Lima ${LIMA_VERSION} (about 25-40 MB) into ${join(paths.home, 'lima')}? No admin rights needed.`;
+  const distribution = process.platform === 'win32' ? findLima()?.distribution : null;
+  const question = `Local sandboxes run in a Linux VM made with Lima (open source, Apache-2.0), which is not installed${distribution ? ` in ${distribution}` : ''}. `
+    + `Download Lima ${LIMA_VERSION} (about 25-40 MB) into ${distribution ? `~/.raytrace/lima inside ${distribution}` : join(paths.home, 'lima')}? No admin rights needed.`;
   if (!flags.yes) {
     if (!interactive()) throw new Error(`${question}\nRun again with --yes to download it, or install Lima yourself: https://lima-vm.io/docs/installation/`);
     if (!(await confirm(question, true))) throw new Error('Not downloaded. Install Lima yourself to use local sandboxes: https://lima-vm.io/docs/installation/');
   }
-  lima = (await downloadLima(say)).binary;
+  lima = await downloadLima(say);
 }
 
 export const missingLocalSandboxMessage = (ref) => `No local sandbox named "${ref}". List them with: raytrace sandbox list --local`;

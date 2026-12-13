@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeWsl, parseWslDistributions, parseWslProbe, windowsWslAdvice, wslPreflight } from '../src/windows-wsl.mjs';
 
@@ -28,14 +29,20 @@ test('WSL diagnostics distinguish version 1, version 2, and failed probes', () =
   }
 });
 
-test('native Windows local create refuses before a Lima download with actionable guidance', { skip: process.platform !== 'win32' }, () => {
+test('native Windows local create without a usable WSL2 refuses before a Lima download, with the fix', { skip: process.platform !== 'win32' }, () => {
+  // Only node and git on PATH: wsl.exe (System32) is left off, so the result
+  // does not depend on this machine's WSL.
   const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [cli, 'sandbox', 'create', '--local', '--yes'], {
-    encoding: 'utf8', timeout: 30000, env: { ...process.env, RAYTRACE_NO_UPDATE_CHECK: '1' },
-  });
+  const git = spawnSync('where', ['git'], { encoding: 'utf8' }).stdout.split(/\r?\n/)[0];
+  const env = { ...process.env, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
+  env.Path = [dirname(process.execPath), git ? dirname(git) : ''].filter(Boolean).join(delimiter);
+  const result = spawnSync(process.execPath, [cli, 'sandbox', 'create', '--local', '--yes'], { encoding: 'utf8', timeout: 30000, env });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Native Windows cannot run the local sandbox VM/);
-  assert.match(result.stderr, /WSL2|wsl --/);
+  assert.match(result.stderr, /not ready for local sandboxes/);
+  assert.match(result.stderr, /WSL2 Linux distribution/);
+  assert.match(result.stderr, /wsl --status|wsl --install/);
+  assert.doesNotMatch(result.stdout, /Downloading Lima/);
 });
 
 test('the default WSL2 distribution is picked, else the first WSL2 one', () => {

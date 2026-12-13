@@ -1,39 +1,55 @@
 ---
 title: "Windows"
-description: "What works on Windows today, and the WSL2 and cloud paths."
+description: "What works on Windows today: local sandboxes through WSL2, and the cloud path."
 ---
 
 Windows is **experimental**. This page is the honest version: what works
-today, what does not, and the two paths that get you a sandbox anyway.
+today, what local sandboxes need from native Windows, and the other two
+paths that get you a sandbox.
 
 ## What works on native Windows
 
 Everything that does not need a local VM: installing the CLI, `raytrace
 setup`, the proxy and the local dashboard, and **cloud sandboxes**
-([docs/cloud.md](cloud.md)). Local sandboxes are the only part that does
-not work natively, for the reason below.
+([docs/cloud.md](cloud.md)).
 
-## What does not: local sandboxes
+## Local sandboxes from native Windows (experimental)
 
 Local sandboxes (`raytrace sandbox create --local`) run in a Linux VM
-managed by [Lima](https://lima-vm.io). Two facts combine against native
-Windows:
+managed by [Lima](https://lima-vm.io), which has no native Windows build.
+From native Windows, RayTrace runs Lima and the VM inside your WSL2
+distribution (the default one if it is WSL2, else the first WSL2 one;
+Docker Desktop's internal distributions are ignored). The CLI, proxy and
+dashboard stay on Windows; every `limactl` call goes through
+`wsl.exe -d <distribution> --exec …`, and Lima is downloaded and checked
+against its pinned checksum inside the distribution, under
+`~/.raytrace/lima`.
 
-- RayTrace downloads Lima for you on macOS and Linux only. Its pinned
-  release list has no Windows entry, and `raytrace doctor` will keep
-  reporting Lima as missing no matter how often you run setup.
-- Lima itself has no native Windows build. On Windows it is used inside
-  WSL2, which is exactly the first path below.
+`raytrace doctor` checks what that needs inside the distribution, each
+missing piece with the command that fixes it:
 
-On native Windows, `raytrace doctor` and local sandbox creation report that
-the VM is unavailable and offer a WSL2 or cloud path. Doctor also checks for
-a usable WSL distribution: Docker Desktop's internal distribution alone is
-not a user Linux environment for running RayTrace.
+- QEMU: `sudo apt install qemu-system-x86 qemu-utils` (on ARM,
+  `qemu-system-arm`).
+- Access to `/dev/kvm`: `sudo usermod -aG kvm $USER`, then `wsl --shutdown`.
+  Without `/dev/kvm` the VM runs emulated and is very slow.
+- **Mirrored networking.** The sandbox reports to the RayTrace proxy
+  through the localhost of the machine running Lima. Under WSL's default
+  `nat` mode that is WSL's localhost, not Windows', so the Windows proxy
+  would never hear from it. Add this to `%UserProfile%\.wslconfig`
+  (RayTrace never edits it for you), then run `wsl --shutdown`:
 
-## Path 1: local sandboxes inside WSL2
+  ```ini
+  [wsl2]
+  networkingMode=mirrored
+  ```
 
-Run RayTrace inside a WSL2 Linux distribution and it behaves like Linux,
-because it is Linux:
+  Mirrored networking needs Windows 11 22H2 or newer. If you cannot use
+  it, run RayTrace inside the distribution instead (path 1).
+
+## Path 1: RayTrace itself inside WSL2
+
+If mirrored networking is not available, run RayTrace inside a WSL2 Linux
+distribution and it behaves like Linux, because it is Linux:
 
 1. Install WSL2 with Ubuntu, from an admin PowerShell:
 
