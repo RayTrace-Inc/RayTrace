@@ -258,7 +258,7 @@ function dateBound(value, upper) {
 
 /** WHERE clause + params for the parsed filters and time range.
  * `exclude` drops one field's filters (for facet counts). */
-function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {}) {
+function buildWhere(parsed, { fromMs = null, toMs = null, session = null, exclude = null } = {}) {
   const clauses = [];
   const params = [];
   for (const filter of parsed.filters) {
@@ -299,6 +299,7 @@ function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {})
       clauses[clauseIndex] = `COALESCE(${clauses[clauseIndex]}, 1)`;
     }
   }
+  if (session != null) { clauses.push('(session_id = ? OR session_external = ?)'); params.push(session, session); }
   if (fromMs != null) { clauses.push('ts_ms >= ?'); params.push(fromMs); }
   if (toMs != null) { clauses.push('ts_ms <= ?'); params.push(toMs); }
   return { where: clauses.length ? clauses.join(' AND ') : '1=1', params };
@@ -419,9 +420,9 @@ function boundedInteger(value, fallback, minimum, maximum) {
  * Events mode returns hits + facets + histogram + summary; a pipe
  * returns its aggregation instead.
  */
-export function runSearch(db, { q = '', fromMs = null, toMs = null, limit = 50, offset = 0 } = {}) {
+export function runSearch(db, { q = '', fromMs = null, toMs = null, session = null, limit = 50, offset = 0 } = {}) {
   const parsed = parseSearchQuery(q);
-  const range = { fromMs, toMs };
+  const range = { fromMs, toMs, session };
   if (parsed.pipe) return { query: q, errors: parsed.errors, ...runStats(db, parsed, range) };
 
   const scoped = materialize(db, parsed, range);

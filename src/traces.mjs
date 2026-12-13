@@ -226,11 +226,9 @@ export function searchCommand(query = '', {
       result._hasMore = hasMoreDirect || hasMoreProbe;
       result.signatures = result.signatures.slice(0, boundedLimit);
     } else {
-      const sessionClause = sessionFilter
-        ? `session:${/\s/.test(sessionFilter) ? `"${sessionFilter.replace(/"/g, '')}"` : sessionFilter}`
-        : '';
-      const effectiveQuery = sessionClause ? (qText ? `${sessionClause} ${qText}` : sessionClause) : qText;
-      result = redactValue(store.search({ q: effectiveQuery, fromMs, toMs, limit: boundedLimit, offset: boundedOffset }), redactOpts).value;
+      result = redactValue(store.search({
+        q: qText, session: sessionFilter, fromMs, toMs, limit: boundedLimit, offset: boundedOffset,
+      }), redactOpts).value;
     }
   } finally {
     store.close();

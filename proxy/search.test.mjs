@@ -1,8 +1,10 @@
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { parseSearchQuery, reportedOutcome, combineOutcomes, pathsFromText } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
@@ -368,6 +370,28 @@ test('failureSignatures honours an offset, so --signatures can page', async () =
   assert.deepEqual(secondPage.map((s) => s.signature), ['gamma', 'beta']);
   const lastPage = store.failureSignatures({ limit: 2, offset: 4 });
   assert.deepEqual(lastPage.map((s) => s.signature), ['alpha']);
+}));
+
+test('CLI --sandbox is exact while session: retains prefix search', async () => withStore((store, file) => {
+  captureFailing(store);
+  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+  const search = (...args) => {
+    const result = spawnSync(process.execPath, [cli, 'search', ...args, '--json'], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      env: { ...process.env, RAYTRACE_HOME: dirname(file), RAYTRACE_NO_UPDATE_CHECK: '1' },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+
+  const prefix = `${SESSION}*`;
+  assert.equal(search('kind:call', '--sandbox', SESSION).total, 2);
+  assert.equal(search(`kind:call session:${prefix}`).total, 2);
+  assert.equal(search(`kind:call -session:${prefix}`, '--sandbox', SESSION).total, 0);
+  assert.equal(search('kind:call', '--sandbox', prefix).total, 0);
+  assert.equal(search('kind:call | stats count', '--sandbox', prefix).rows[0].value, 0);
 }));
 
 test('RT-BUG-074: session:<prefix>* matches session_id and session_external prefixes safely', async () => withStore((store) => {
