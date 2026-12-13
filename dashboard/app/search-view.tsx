@@ -14,6 +14,7 @@ import {
   bucketCoordinates,
   clearCustomRange,
   createSearchState,
+  optionalSignatures,
   RANGES,
   type RangeId,
   selectTimeRange,
@@ -146,9 +147,9 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
     if (from) sigParams.set('from', String(from));
     if (to) sigParams.set('to', String(to));
     try {
-      const [searchRes, sigRes] = await Promise.all([
+      const [searchRes, sigData] = await Promise.all([
         api().fetch(`/raytace/search?${params}`, { cache: 'no-store', signal: controller.signal }),
-        api().fetch(`/raytace/search/signatures?${sigParams}`, { cache: 'no-store', signal: controller.signal }),
+        optionalSignatures<{ signatures: Signature[] }>(api().fetch(`/raytace/search/signatures?${sigParams}`, { cache: 'no-store', signal: controller.signal })),
       ]);
       if (mine !== run.current) return;
       if (!searchRes.ok) {
@@ -157,10 +158,9 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
         throw new Error(errBody.error ?? `Search returned ${searchRes.status}`);
       }
       const searchData = await searchRes.json() as SearchResult;
-      const sigData = sigRes.ok ? await sigRes.json() as { signatures: Signature[] } : null;
       if (mine !== run.current) return;
       setResult({ ...searchData, requestedWindow });
-      if (sigData) setSignatures(sigData.signatures ?? []);
+      setSignatures(sigData?.signatures ?? []);
       setError(null);
     } catch (caught) {
       if (caught instanceof Error && caught.name === 'AbortError') return;

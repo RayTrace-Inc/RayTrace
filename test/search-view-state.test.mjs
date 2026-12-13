@@ -1,5 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+test('optional signature failures do not hide search results', async () => {
+  const { optionalSignatures } = await import('../dashboard/app/search-state.ts');
+  const result = { total: 1 };
+  for (const request of [
+    () => Promise.reject(new Error('offline')),
+    () => Promise.resolve(new Response('unavailable', { status: 503 })),
+    () => Promise.resolve(new Response('invalid JSON', { status: 200 })),
+  ]) {
+    const [search, signatures] = await Promise.all([Promise.resolve(result), optionalSignatures(request())]);
+    assert.equal(search, result);
+    assert.equal(signatures, null);
+  }
+  assert.deepEqual(await optionalSignatures(Promise.resolve(Response.json({ signatures: ['ok'] }))), { signatures: ['ok'] });
+  const aborted = new DOMException('Aborted', 'AbortError');
+  await assert.rejects(optionalSignatures(Promise.reject(aborted)), { name: 'AbortError' });
+});
 import { readFileSync } from 'node:fs';
 
 test('RT-BUG-016: SearchView keeps selected range and resets offset when clearing custom zoom', async () => {

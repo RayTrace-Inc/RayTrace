@@ -16,6 +16,17 @@ export type SearchState = {
   offset: number;
 };
 
+/** Failure clusters are optional; an unavailable endpoint must not hide search results. */
+export async function optionalSignatures<T>(request: Promise<Response>): Promise<T | null> {
+  try {
+    const response = await request;
+    return response.ok ? await response.json() as T : null;
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw error;
+    return null;
+  }
+}
+
 /** Initial state for SearchView: defaults to the 7d window and offset 0. */
 export function createSearchState(initialQuery = ''): SearchState {
   return {
