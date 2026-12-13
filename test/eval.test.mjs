@@ -201,6 +201,10 @@ test('an overridden automatic label is counted once, not twice', async () => {
 });
 
 test('eval run refuses a --by it cannot group by', async () => {
+  for (const by of ['', '  ']) {
+    await assert.rejects(() => evalRunCommand({ by }, { traces: [], evalLabels: [] }),
+      /Invalid --by.*use provider or model/su);
+  }
   await assert.rejects(() => evalRunCommand({ by: 'sandwich' }, { traces: [], evalLabels: [] }),
     /use provider or model/u);
   // `agent` is gone on purpose: the recorder only knows the API provider.

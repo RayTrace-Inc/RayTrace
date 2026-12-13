@@ -330,8 +330,8 @@ export async function evalRunCommand({ since = null, provider = null, by = null,
   // `provider` is the API provider the recorder saw (`anthropic`, `openai`),
   // not the agent: Claude Code, OpenCode and Aider can share one provider, so
   // calling this column "agent" would label provider data as something else.
-  const cleanBy = by ? String(by).trim().toLowerCase() : null;
-  if (cleanBy && !['provider', 'model'].includes(cleanBy)) throw new Error(`Invalid --by "${by}": use provider or model.`);
+  const cleanBy = by == null ? null : String(by).trim().toLowerCase();
+  if (cleanBy !== null && !['provider', 'model'].includes(cleanBy)) throw new Error(`Invalid --by "${by}": use provider or model.`);
   const { traces, labels } = await loadLabeled({ since, provider }, deps);
   const { rows: effectiveRowsList, traceByExchange } = effectiveRows(traces, labels);
 
