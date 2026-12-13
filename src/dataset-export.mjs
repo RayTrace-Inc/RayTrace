@@ -63,7 +63,15 @@ function extractToolArgsAndIntent(trace) {
       const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id;
       const rawArgs = raw.arguments ?? raw.function?.arguments;
       const args = rawArgs !== undefined ? (parseJsonSafe(rawArgs) ?? rawArgs) : (raw.input ?? null);
-      if (callId && ev.exchange_id) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
+      if (callId && ev.exchange_id) {
+        const key = `${ev.exchange_id}\0${callId}`;
+        const entries = byCallId.get(key) ?? { count: 0, positions: new Map() };
+        entries.count++;
+        entries.single = args;
+        const position = ev.output_index ?? null;
+        entries.positions.set(position, entries.positions.has(position) ? null : args);
+        byCallId.set(key, entries);
+      }
     }
   }
   const intentByExchange = new Map([...intentPartsByExchange].map(([id, parts]) => [id, parts.join('\n')]));
@@ -118,10 +126,22 @@ export function buildDatasetRecords(trace, humanLabel = null) {
   const { perCall, traceLevel } = splitClaimFlags(trace);
   const human = humanLabel ? { correct: humanLabel.correct ?? null, first_bad_step: humanLabel.firstBadStep ?? null,
     reason: humanLabel.reason ?? null } : { correct: null, first_bad_step: null, reason: null };
+  const keyOf = v => v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
+  const counts = new Map();
+  for (const call of trace.callVerifications ?? []) {
+    const key = keyOf(call);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
   return (trace.callVerifications ?? []).map((v) => {
     const { executed, succeeded } = executionOutcome(v);
     const callFlags = perCall.get(v.call_id) ?? [], claimedWithoutHappening = callFlags.length > 0;
-    const argsKey = v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
+    // Reused IDs need an exact output position. Without positions on
+    // either side, only a one-to-one match can safely supply arguments.
+    const key = keyOf(v);
+    const entries = byCallId.get(key);
+    const legacy = entries?.count === 1 && counts.get(key) === 1
+      && (v.output_index == null || entries.positions.has(null));
+    const args = legacy ? entries.single : v.output_index == null ? null : entries?.positions.get(v.output_index);
     const violations = v.file_violations ?? [];
     const riskLevel = violations.some((x) => x.action === 'deny') ? 'high'
       : (violations.some((x) => x.action === 'warn') || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
@@ -131,7 +151,7 @@ export function buildDatasetRecords(trace, humanLabel = null) {
       timestamp: trace.startedAt ?? null, agent: trace.agent ?? null, provider: trace.provider ?? null, model: trace.model ?? null,
       call: {
         tool: v.name ?? null, kind: v.kind ?? null, category: v.category ?? null,
-        arguments: argsKey ? (byCallId.get(argsKey) ?? null) : null,
+        arguments: args ?? null,
         proposed: v.proposed ?? null, description: v.description ?? null,
         model_intent: intentByExchange.get(v.exchange_id) ?? null,
       },
