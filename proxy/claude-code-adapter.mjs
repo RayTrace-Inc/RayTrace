@@ -21,6 +21,7 @@
  * unknown line and attachment types are skipped, never guessed at.
  */
 import { createHash } from 'node:crypto';
+import { anthropicStatus } from './opencode-adapter.mjs';
 
 // Attachments that are account data or bookkeeping, not model context.
 const SKIPPED_ATTACHMENTS = new Set(['session_context', 'credential_org', 'remote_session_change', 'deferred_tools_record',
@@ -269,7 +270,7 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
       request: { headers: null, bytes: null, sha256: null,
         payload: { model, ...(instructions ? { instructions } : {}), input: structuredClone(conversation) } },
       response: { status: 200, headers: null, bytes: null, sha256: null,
-        payload: { id: last.id, model, status: 'completed', stop_reason: last.stop_reason ?? null, output, usage: last.usage ?? null } },
+        payload: { id: last.id, model, status: anthropicStatus(last.stop_reason, false, output) ?? 'completed', stop_reason: last.stop_reason ?? null, output, usage: last.usage ?? null } },
     });
     conversation.push(...output.filter((item) => item.type !== 'reasoning'));
     lastWrittenMs = completedMs;

@@ -25,7 +25,7 @@ const systemTextOf = (system) => {
   return null;
 };
 
-function anthropicStatus(stopReason, hasStreamError, output) {
+export function anthropicStatus(stopReason, hasStreamError, output) {
   if (hasStreamError || stopReason === 'refusal') return 'failed';
   if (stopReason === 'max_tokens' || stopReason === 'pause_turn') return 'incomplete';
   if (stopReason === 'end_turn' || stopReason === 'tool_use' || stopReason === 'stop_sequence') return 'completed';
