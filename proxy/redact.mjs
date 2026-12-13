@@ -566,7 +566,7 @@ const FLAG_SECRETS = [
   // mongosh and the MongoDB tools take the password glued, like mysql.
   { flag: '-p', programs: /^(?:mongosh|mongo|mongodump|mongorestore|mongostat|mongotop|mongoexport|mongoimport)$/, glued: true },
   // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
-  { flag: '-p', programs: /^sshpass$/ },
+  { flag: '-p', programs: /^sshpass$/, quoted: true },
   { flag: '-P', programs: /^sqlcmd$/ },
   { flag: '-a', programs: /^redis-cli$/ },
   { flag: '--pass', programs: /^redis-cli$/ },
