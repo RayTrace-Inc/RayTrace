@@ -9,15 +9,21 @@ import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 
-function runCliPiped(args, home, cliPath = CLI) {
+function runCliPiped(args, home, mode = 'read') {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliPath, ...args], {
+    // A real reader close can race process.exit. Also exercise delivery deterministically.
+    const inject = `process.stdout.write = () => {
+      process.nextTick(() => process.stdout.emit('error', Object.assign(new Error('broken pipe'), { code: 'EPIPE' })));
+    };`;
+    const flags = mode === 'inject' ? ['--import', 'data:text/javascript,' + encodeURIComponent(inject)] : [];
+    const child = spawn(process.execPath, [...flags, CLI, ...args], {
       env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_NO_UPDATE_CHECK: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const outChunks = [];
     const errChunks = [];
-    child.stdout.on('data', (chunk) => outChunks.push(chunk));
+    if (mode === 'close') child.stdout.once('data', () => child.stdout.destroy());
+    else child.stdout.on('data', (chunk) => outChunks.push(chunk));
     child.stderr.on('data', (chunk) => errChunks.push(chunk));
     let timedOut = false;
     const timeout = setTimeout(() => {
@@ -125,6 +131,13 @@ test('CLI flushes piped stdout larger than 64 KiB before exiting for traces and 
       ).get(largeSpan).turn_id;
     } finally {
       store.close();
+    }
+
+    // Simulate a reader such as head that closes while a large export drains.
+    for (const mode of ['close', 'inject']) {
+      const early = await runCliPiped(['export', largeTraceId, '--format', 'json'], home, mode);
+      assert.doesNotMatch(early.stderr, /EPIPE|Unhandled 'error' event/);
+      assert.equal(early.code, 0, early.stderr);
     }
 
     const tracesRes = await runCliPiped(['traces', '--limit', '200', '--json'], home);

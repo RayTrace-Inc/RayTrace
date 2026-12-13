@@ -4,6 +4,12 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { closestCommand } from '../src/command-suggestion.mjs';
 
+// A downstream reader such as head may finish while stdout is still draining.
+process.stdout.on('error', (error) => {
+  if (error.code === 'EPIPE') process.exit(0);
+  throw error;
+});
+
 const HELP = `RayTrace: see what your coding agent did.
 
 Usage: raytrace <command>
