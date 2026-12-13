@@ -30,6 +30,11 @@ const RUNNER_EXIT_CODE = /^(?:Process exited with code|Exit code:) (-?\d+)\s*$/m
 export function toolResultFacts(item) {
   const facts = { exitCode: null, wallMs: null };
   const output = item?.output ?? item?.content;
+  const opencode = opencodeShellResult(output);
+  if (opencode) {
+    facts.exitCode = opencode.exitCode;
+    return facts;
+  }
   const execution = executionResult(output);
   if (execution) {
     if (Number.isInteger(execution.exit_code)) {
@@ -96,6 +101,8 @@ export function reportedSuccess(item) {
 export function toolResultStatus(item) {
   const output = item.output ?? item.content;
   if (item.is_error === true || item.status === 'failed') return 'Failed';
+  const opencode = opencodeShellResult(output);
+  if (opencode) return opencode.failed ? 'Failed' : 'Successful';
   const execution = executionResult(output);
   const code = item.exit_code ?? execution?.exit_code ?? (output && typeof output === 'object' && !Array.isArray(output) ? output.exit_code : undefined);
   if (typeof code === 'number') return code === 0 ? 'Successful' : 'Failed';
@@ -174,4 +181,27 @@ export function nativeFileOperation(name, argsRaw) {
   const range = lower === 'read' && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
   return { op, path: path ?? '.',
     text: lower === 'grep' ? `"${pattern ?? ''}" in ${path ?? '.'}` : lower === 'glob' ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
+}
+
+// OpenCode's shell tool (packages/core/src/shell/result.ts) returns the
+// command's output as one text part and, when the command failed, a second
+// part of its own: `Exit code: N`, `Exit code: 143 (SIGTERM)`, `Exit code:
+// unknown`, or a timeout notice ending in that line. A command that printed
+// nothing and exited 0 is the single text `(no output, exit code 0)`. Only a
+// separate last part is read, so the command's own output can't fake it.
+const OPENCODE_EXIT_PART = /(?:^|\n)Exit code: (-?\d+(?: \([A-Z0-9]+\))?|unknown)$/;
+const OPENCODE_TIMEOUT_PART = /^Command timed out(?: after [\d.]+ seconds)?\. /;
+
+/** `{ exitCode, failed }` from an OpenCode shell result, or null. */
+function opencodeShellResult(output) {
+  if (output === '(no output, exit code 0)') return { exitCode: 0, failed: false };
+  if (!Array.isArray(output) || output.length < 2) return null;
+  if (!output.every((part) => part?.type === 'text' && typeof part.text === 'string')) return null;
+  const last = output.at(-1).text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  const match = OPENCODE_EXIT_PART.exec(last);
+  if (!match) return null;
+  // The notice is the whole part: `Exit code: N` alone, or after a timeout line.
+  if (last.includes('\n') && !OPENCODE_TIMEOUT_PART.test(last)) return null;
+  const code = match[1] === 'unknown' ? null : Number.parseInt(match[1], 10);
+  return { exitCode: code, failed: code !== 0 };
 }
