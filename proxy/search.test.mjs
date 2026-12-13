@@ -168,6 +168,13 @@ test('captured failure is indexed and searchable by outcome, text and file', () 
   assert.ok(failed.histogram.length >= 1);
 }));
 
+test('root-relative file arguments in captured commands are searchable', () => withStore((store) => {
+  const call = { type: 'function_call', call_id: 'root-file', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cat ./package.json' }) };
+  store.recordExchange(exchange('root-path-exchange', [PROMPT], [call]));
+  assert.equal(store.search({ q: 'file:package.json kind:call' }).total, 1);
+  assert.deepEqual([...pathsFromText('cat ./package.json; echo v1.2')], ['./package.json']);
+}));
+
 test('agent reported ok but sandbox saw failure is findable as a mismatch', () => withStore((store) => {
   captureFailing(store, HEADER(0, '1 passing'));
   const [candidate] = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });

@@ -100,7 +100,7 @@ export function extractFilePaths(value, out = new Set(), depth = 0) {
 /** Path-like tokens in free text (a Bash command naming src/parser.js),
  * so file: works for shell tools too, not only file-tool arguments. */
 export function pathsFromText(text, out = new Set()) {
-  for (const match of String(text ?? '').matchAll(/(?<![\w/.-])((?:\.?\.?\/)?(?:[\w@+~-]+\/)+[\w@+~-]+(?:\.[\w@+~-]+)+)\b/gi)) {
+  for (const match of String(text ?? '').matchAll(/(?<![\w/.-])((?:(?:\.?\.?\/)?(?:[\w@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+)\b/gi)) {
     if (out.size > 40) break;
     out.add(match[1]);
   }
