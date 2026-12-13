@@ -283,3 +283,27 @@ test('repeated connections to the same destination have distinct stable span IDs
   assert.ok(connections.every((entry) => entry.parentSpanId === tool.spanId));
   assert.deepEqual(exportSpans(), spans);
 });
+
+test('a listening socket is runtime evidence, not an outbound client span', async (t) => {
+  const { readTraces } = await import('../proxy/trace-view.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'otlp-listen-'));
+  const store = openEvidenceStore(join(dir, 'evidence.db'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const session = 'rtp-' + 'a'.repeat(32);
+  const at = '2026-01-01T00:00:00Z';
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex', trace_id: 'turn', session_id: session,
+    session_started_at: at, timestamp: at, completed_at: at, provider: 'openai', route: '/v1/responses', method: 'POST',
+    request: { payload: { model: 'fixture', input: [{ role: 'user', content: 'start a server' }] } },
+    response: { status: 200, payload: { output: [{ type: 'function_call', call_id: 'server', name: 'bash', arguments: '{}' }] } },
+  });
+  store.recordActivityFacts({ containerId: 'c'.repeat(64), projectId: session, facts: [
+    { id: 1, fact_id: 'local', kind: 'network', call_id: 'server', effect: 'listen', ip: '127.0.0.1', port: 8080 },
+    { id: 2, fact_id: 'remote', kind: 'network', call_id: 'server', effect: 'connect', ip: '192.0.2.1', port: 443 },
+  ] });
+  const [trace] = await readTraces(store, { includeActivity: true, includeHistory: true });
+  const spans = JSON.parse(formatTraceOtlp(trace)).resourceSpans[0].scopeSpans[0].spans;
+  const tool = spans.find(s => s.name === 'execute_tool bash');
+  assert.equal(tool.events.filter(e => e.name === 'runtime.network').length, 2);
+  assert.deepEqual(spans.filter(s => s.name.startsWith('connect ')).map(s => s.name), ['connect 192.0.2.1:443']);
+});
