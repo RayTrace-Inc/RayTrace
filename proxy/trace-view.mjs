@@ -85,16 +85,18 @@ export function nativeWritePath(call) {
   return typeof path === 'string' && path.trim() ? path.trim() : null;
 }
 
-/** Whether a captured native tool result says the call worked. A missing or
- * opaque result is not success: native file tools have no exec to attribute. */
+/** Whether a captured native tool result explicitly says the call worked.
+ * Native file tools have no exec to attribute, so an ordinary non-error result
+ * body is not success: only a confirmed successful status or exit code 0 is.
+ * `Result received` is ambiguous and must not corroborate a claim. */
 function capturedToolSuccess(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   if (result.is_error === true || result.status === 'failed' || result.status === 'cancelled'
     || result.status === 'in_progress' || result.status === 'omitted' || result.omitted === true) return false;
   if (typeof result.exit_code === 'number' && result.exit_code !== 0) return false;
-  const status = toolResultStatus(result);
-  return status !== 'Failed' && status !== 'Cancelled' && status !== 'Still running'
-    && status !== 'No output' && status !== 'Output omitted';
+  // `toolResultStatus` says Successful only for an explicit exit code 0,
+  // a "Process exited with code 0" header, or "Script completed".
+  return toolResultStatus(result) === 'Successful';
 }
 
 export function splitExchange(row, replayReason = () => undefined, redactPreview = (value) => value) {
@@ -512,9 +514,9 @@ export async function readTraces(db, {
       && resolved.status !== 'running' && resolved.status !== 'unknown'
       ? resolved.status === 'completed' : reportedSuccess(result));
 
-    // Evidence that may only clear a claim. It stays off the serialized call
-    // row so the exported shape does not grow; the claim scan below reads it
-    // from here instead.
+    // Native evidence that may only clear a claim. It stays off the serialized
+    // call row so the exported shape does not grow; the claim scan below reads
+    // it from here instead.
     const callFileEvidence = new WeakMap();
     trace.callVerifications = traceOrigins.map((origin) => {
       const real = realFor(origin);
@@ -608,7 +610,6 @@ export async function readTraces(db, {
         ...(includeActivity ? { activity: isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [] } : {}),
       };
       callFileEvidence.set(entry, {
-        fileTargets: isUnique(origin) ? fileTargets.get(origin.call_id) ?? [] : [],
         nativeTargets: isUnique(origin) && capturedToolSuccess(callContext?.result)
           ? nativeFileClaimTargets(origin.name, callArgs) : [],
       });
@@ -627,17 +628,6 @@ export async function readTraces(db, {
         && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
         call.succeeded = succeededByCall.get(call.call_id);
       }
-
-      // A native write may have no stored tool-call context. Once its
-      // successful result is recovered from trace evidence, use its own
-      // arguments as corroboration for matching file claims.
-      if (call?.succeeded === true && NATIVE_WRITE_TOOLS.test(String(call.name ?? ''))) {
-        const evidence = callFileEvidence.get(call) ?? {};
-        callFileEvidence.set(call, {
-          ...evidence,
-          nativeTargets: nativeFileClaimTargets(call.name, call.args),
-        });
-      }
     }
     // Compare only with snapshots and calls from earlier exchanges; later
     // runs cannot corroborate a claim the model already made.
@@ -655,15 +645,13 @@ export async function readTraces(db, {
         const claimAt = Date.parse(step.time);
         const snapshotsForClaim = preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
           Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= claimAt).map((entry) => entry.snapshot);
-        // Runtime and native evidence may only clear a claim, and only a call
-        // from an earlier exchange can: a later run cannot corroborate a claim
-        // the model already made. Both are gated by their own time too.
+        // Native evidence may only clear a claim, and only a call from an
+        // earlier exchange can: a later run cannot corroborate a claim the
+        // model already made. It is gated by its own time too.
         const earlierCalls = precedingCalls.filter((entry) => entry.exchangeId !== step.exchange_id);
-        const runtimeEvidence = earlierCalls.flatMap((entry) => entry.evidence?.fileTargets ?? []);
         const nativeEvidence = earlierCalls.flatMap((entry) => (entry.evidence?.nativeTargets ?? [])
           .map((target) => ({ ...target, at: entry.at, succeeded: true })));
         const warnings = checkFileClaims(answerText, snapshotsForClaim, {
-          runtime: runtimeEvidence,
           native: nativeEvidence,
           workspaceRoot: policyWorkspaceRoot,
           homeDir: policyHomeDir,

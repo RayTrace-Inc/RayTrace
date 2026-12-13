@@ -195,9 +195,7 @@ test('fileTargetsForCalls reads recorded file operations for accepted attributio
     .run(process.sandbox_id, process.id);
   store.db.prepare(`INSERT INTO runtime_syscall_calls
     (id, sandbox_id, process_id, tid, syscall_name, syscall_number, entry_event_id, arguments_json, outcome, correlation_status, normalizer_version)
-    VALUES ('sc-1', ?, ?, 108, 'openat', 257, 'ev-sc-1',
-      '{"dirfd":-100,"fd_path":"/workspace","pathname":".env","flags":577,"mode":438}',
-      'unknown', 'entry_only', 'test')`)
+    VALUES ('sc-1', ?, ?, 108, 'openat', 257, 'ev-sc-1', '{}', 'unknown', 'entry_only', 'test')`)
     .run(process.sandbox_id, process.id);
   store.db.prepare(`INSERT INTO file_operation_targets
     (id, syscall_call_id, sandbox_id, target_role, observed_path, resolution_status)
@@ -214,50 +212,8 @@ test('fileTargetsForCalls reads recorded file operations for accepted attributio
     base_path: null,
     resolution_status: 'runtime_resolved',
     syscall_name: 'openat',
-    arguments_json: '{"dirfd":-100,"fd_path":"/workspace","pathname":".env","flags":577,"mode":438}',
     outcome: 'unknown',
-    exit_received_at_ms: null,
   }]);
-  assert.deepEqual(store.fileTargetsForCalls(['call_1'], { sessionId: 'rtp-other' }), new Map());
-}));
-
-test('fileTargetsForCalls reads the syscall exit time and deduplicates accepted attributions', () => withStore((store) => {
-  captureDemo(store);
-  const candidate = observeDemo(store);
-  const process = one(store, 'SELECT id, sandbox_id FROM runtime_processes WHERE pid = 108');
-  store.db.prepare(`INSERT INTO runtime_events
-    (id, sandbox_id, process_id, stream_id, stream_sequence, event_kind, observed_at_ns, received_at_ms, tid, payload_json, decoder_version)
-    VALUES ('ev-sc-exit', ?, ?, 'test-stream', 9, 'syscall_exit', '2000', 4321, 108,
-      '{"syscall_number":85,"syscall_name":"creat","return_value":"0","errno":0}', 'test')`)
-    .run(process.sandbox_id, process.id);
-  store.db.prepare(`INSERT INTO runtime_syscall_calls
-    (id, sandbox_id, process_id, tid, syscall_name, syscall_number, exit_event_id, arguments_json, return_value, errno,
-     outcome, correlation_status, normalizer_version)
-    VALUES ('sc-exit', ?, ?, 108, 'creat', 85, 'ev-sc-exit', '{}', '0', 0, 'succeeded', 'exit_only', 'test')`)
-    .run(process.sandbox_id, process.id);
-  store.db.prepare(`INSERT INTO file_operation_targets
-    (id, syscall_call_id, sandbox_id, target_role, observed_path, resolution_status)
-    VALUES ('target-exit', 'sc-exit', ?, 'target', '/workspace/src/app.js', 'runtime_resolved')`)
-    .run(process.sandbox_id);
-  // A second accepted attribution for the same call must not duplicate the target.
-  const accepted = one(store, "SELECT * FROM runtime_attributions WHERE tool_call_id = ? AND status = 'accepted' AND method != 'inherited'", candidate.call_id);
-  store.db.prepare(`INSERT INTO runtime_attributions
-    (id, tool_call_id, event_id, method, score, reported_check, confidence, status, basis_json, attributor_version, created_at_ms)
-    VALUES ('dup-attribution', ?, ?, 'window', 1, NULL, 'exact', 'accepted', '{}', 'test', 1)`)
-    .run(candidate.call_id, accepted.event_id);
-
-  assert.deepEqual(store.fileTargetsForCalls(['call_1'], { sessionId: SESSION }), new Map([['call_1', [{
-    id: 'target-exit',
-    target_role: 'target',
-    supplied_path: null,
-    observed_path: '/workspace/src/app.js',
-    base_path: null,
-    resolution_status: 'runtime_resolved',
-    syscall_name: 'creat',
-    arguments_json: '{}',
-    outcome: 'succeeded',
-    exit_received_at_ms: 4321,
-  }]]]));
   assert.deepEqual(store.fileTargetsForCalls(['call_1'], { sessionId: 'rtp-other' }), new Map());
 }));
 

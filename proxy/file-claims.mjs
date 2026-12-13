@@ -74,13 +74,12 @@ export function fileEditClaims(text) {
 }
 
 /**
- * Whether an edit claim is corroborated by a snapshot, runtime file operation or
- * native file tool. Evidence may only clear a claim, never create one, so a
- * trace with no snapshots produces no warnings.
+ * Whether an edit claim is corroborated by a snapshot or a native file tool.
+ * Evidence may only clear a claim, never create one, so a trace with no
+ * snapshots produces no warnings.
  *
- * One API for every caller: snapshots are the only evidence that can contradict,
- * because a native `Edit` has no process and therefore no runtime target. All
- * three kinds match by whole path segments, so `src/app.js` observes `app.js`
+ * One API for every caller: snapshots are the only evidence that can contradict.
+ * Both kinds match by whole path segments, so `src/app.js` observes `app.js`
  * without letting `b.js` match `lib/ab.js`.
  */
 export function checkFileClaims(text, snapshots = [], evidence = null) {
@@ -89,8 +88,6 @@ export function checkFileClaims(text, snapshots = [], evidence = null) {
 
   const ctx = evidenceContext(evidence);
   const observedSnapshots = snapshotPaths(known);
-  const runtime = (Array.isArray(evidence?.runtime) ? evidence.runtime : [])
-    .map((target) => runtimeEvidencePath(target, ctx)).filter(Boolean);
   const native = (Array.isArray(evidence?.native) ? evidence.native : [])
     .map((entry) => nativeEvidencePath(entry, ctx)).filter(Boolean);
   const warned = [];
@@ -104,9 +101,7 @@ export function checkFileClaims(text, snapshots = [], evidence = null) {
     const normalized = normalizeWithin(claim.path, ctx);
     if (!normalized) { warned.push(claim.path); continue; }
 
-    const corroborated = runtime.some((entry) => entry.operation === claim.operation && isObserved(claimPath, [entry.posix]))
-      || native.some((entry) => entry.operation === claim.operation && isObserved(claimPath, [entry.posix]));
-
+    const corroborated = native.some((entry) => entry.operation === claim.operation && isObserved(claimPath, [entry.posix]));
     if (!corroborated) warned.push(claim.path);
   }
 
@@ -136,14 +131,6 @@ function snapshotPaths(snapshots) {
 const isObserved = (claimed, observed) => observed.some((file) => file === claimed
   || file.endsWith(`/${claimed}`) || claimed.endsWith(`/${file}`));
 
-const WRITE_SYSCALLS = new Set(['creat', 'truncate', 'ftruncate']);
-const DELETE_SYSCALLS = new Set(['unlink', 'unlinkat', 'rmdir']);
-const OPEN_SYSCALLS = new Set(['open', 'openat', 'openat2']);
-const RENAME_SYSCALLS = new Set(['rename', 'renameat', 'renameat2']);
-const O_ACCMODE = 0x3;
-const O_CREAT = 0x40;
-const O_TRUNC = 0x200;
-const WRITE_RENAME_ROLES = new Set(['destination', 'replaced_destination']);
 const NATIVE_WRITE_TOOL = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|create_file|write_file|edit_file|write|edit|patch|multiedit|str_replace_editor)$/i;
 const NATIVE_DELETE_TOOL = /^(?:Delete|Remove|delete_file|remove_file)$/i;
 
@@ -188,101 +175,6 @@ function normalizeWithin(value, ctx) {
   const posix = toPosix(canonical);
   if (!insideLexical(root, posix)) return null;
   return { canonical, posix };
-}
-
-function isAbsoluteText(value) {
-  const text = String(value ?? '');
-  return text.startsWith('/') || /^[A-Za-z]:[\\/]/.test(text) || text.startsWith('\\\\');
-}
-
-function suppliedOnlyWithin(target, ctx) {
-  if (!target.supplied_path || !target.base_path || !isAbsoluteText(target.base_path)) return null;
-
-  const base = normalizeWithin(target.base_path, ctx);
-  if (!base) return null;
-
-  let canonical;
-  try {
-    canonical = canonicalizePath(canonicalInput(target.supplied_path), {
-      cwd: base.canonical,
-      workspaceRoot: ctx.workspaceRoot,
-      homeDir: ctx.homeDir,
-      virtualRoots: ctx.virtualRoots,
-    });
-  } catch {
-    return null;
-  }
-
-  if (!canonical) return null;
-  const root = toPosix(ctx.workspaceRoot).replace(/\/+$/, '');
-  const posix = toPosix(canonical);
-  if (!insideLexical(root, posix)) return null;
-  return { canonical, posix };
-}
-
-function syscallArguments(target) {
-  const value = target?.arguments_json;
-  if (!value) return {};
-  if (typeof value === 'object' && !Array.isArray(value)) return value;
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Whether an open call's recorded flags show a write, not merely a read.
- * `creat`, truncate and rename carry their intent in the syscall name/role;
- * `open`/`openat` only do in the flags the collector records. */
-function openedForWriting(target) {
-  const flags = Number(syscallArguments(target)?.flags);
-  if (!Number.isInteger(flags)) return false;
-  return (flags & O_ACCMODE) !== 0 || (flags & (O_CREAT | O_TRUNC)) !== 0;
-}
-
-function runtimeOperation(target) {
-  if (!target) return null;
-  const syscall = String(target.syscall_name ?? '').toLowerCase();
-  const role = target.target_role;
-
-  // A rename names both ends: the source is gone from its old name (a delete
-  // claim), the destination is the new file (a write claim). gVisor reports
-  // the call by number; the watcher supplies these roles and paths.
-  if (RENAME_SYSCALLS.has(syscall)) {
-    if (role === 'source') return 'delete';
-    if (WRITE_RENAME_ROLES.has(role)) return 'write';
-    return null;
-  }
-
-  if (role !== 'target') return null;
-  if (WRITE_SYSCALLS.has(syscall)) return 'write';
-  if (DELETE_SYSCALLS.has(syscall)) return 'delete';
-  if (OPEN_SYSCALLS.has(syscall) && openedForWriting(target)) return 'write';
-  return null;
-}
-
-function runtimeEvidencePath(target, ctx) {
-  if (!target || target.outcome !== 'succeeded') return null;
-  const operation = runtimeOperation(target);
-  if (!operation) return null;
-
-  const at = target.exit_received_at_ms;
-  // No exit time means no chronology; never infer one from row order.
-  if (!Number.isFinite(at) || ctx.claimAt === null || at > ctx.claimAt) return null;
-
-  let normalized = null;
-  const status = target.resolution_status;
-
-  if (status === 'runtime_resolved' || status === 'lexical') {
-    normalized = normalizeWithin(target.observed_path, ctx);
-  } else if (status === 'supplied_only') {
-    // Prefer the kernel-observed path; only fall back to what was supplied.
-    normalized = target.observed_path ? normalizeWithin(target.observed_path, ctx) : suppliedOnlyWithin(target, ctx);
-  }
-
-  if (!normalized) return null;
-  return { posix: normalized.posix, operation };
 }
 
 function nativeEvidencePath(entry, ctx) {
