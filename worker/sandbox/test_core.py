@@ -792,6 +792,32 @@ class BridgeFrontTests(unittest.TestCase):
             self.files['BRIDGE_FRONT'].write_text(text)
             self.assertIsNone(network.front_port())
 
+    def test_local_lima_topology_is_decoupled_from_dns_choice(self):
+        with tempfile.TemporaryDirectory() as td:
+            vm_resolv = Path(td) / 'resolv.conf'
+            with mock.patch.object(network, 'VM_RESOLV', vm_resolv):
+                self.assertFalse(network.is_local_lima())
+                vm_resolv.write_text('nameserver 192.168.5.3\n')
+                self.assertTrue(network.is_local_lima())
+
+    def test_mechanics_bridge_falls_back_when_missing_or_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge_file = Path(td) / 'bridge'
+            real_path = mechanics.Path
+            with mock.patch.object(mechanics, 'Path', lambda p: bridge_file if p == '/etc/raytace/bridge' else real_path(p)):
+                self.assertEqual(mechanics.bridge(), 'http://192.168.5.2:8799')
+                bridge_file.write_text('   \n')
+                self.assertEqual(mechanics.bridge(), 'http://192.168.5.2:8799')
+                bridge_file.write_text('http://172.30.60.1:8790\n')
+                self.assertEqual(mechanics.bridge(), 'http://172.30.60.1:8790')
+
+    def test_shell_exports_fresh_raytrace_broker(self):
+        with mock.patch.object(mechanics, 'bridge', return_value='http://192.168.5.2:8799'), \
+             mock.patch.object(mechanics.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run_mock:
+            mechanics.shell('sid-1')
+        cmd = run_mock.call_args[0][0]
+        self.assertIn('export RAYTRACE_BROKER="http://192.168.5.2:8799"', cmd[-1])
+
 
 class ForwarderUpstreamTests(unittest.TestCase):
     def setUp(self):

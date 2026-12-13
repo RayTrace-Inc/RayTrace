@@ -34,6 +34,11 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
+def is_local_lima():
+    """Return True when running inside a local Lima VM (independent of DNS choice)."""
+    return VM_RESOLV.exists()
+
+
 def resolver():
     """The resolver the host's forwarder sends sandboxes' lookups on to."""
     # RAYTACE_DNS is set once at setup (sudo drops it on later runs from
@@ -147,7 +152,7 @@ if __name__ == '__main__':
         address, port = bridge.rsplit(':', 1)
         rule('DOCKER-USER', '-i', 'br-raytace', '-d', address, '-p', 'tcp', '--dport', port, '-j', 'ACCEPT')
         direct = bridge
-    elif dns == LIMA_HOST:
+    elif is_local_lima():
         rule('DOCKER-USER', '-i', 'br-raytace', '-d', LIMA_HOST,
              '-p', 'tcp', '--dport', '8799', '-j', 'ACCEPT')
         direct = f'{LIMA_HOST}:8799'
