@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { downloadWslLima, findWslLima, toWslPath, wslLimaArgs, wslLimaCommand } from '../src/wsl-lima.mjs';
 import { formatVmSetupError, limaInvocation } from '../src/local-sandbox.mjs';
+import { limactlCall, limactlCallFor } from '../proxy/local-sandboxes.mjs';
 
 /** A fake spawnSync for wsl.exe that records each call and answers from `reply(argv)`. */
 function fakeWsl(reply) {
@@ -39,6 +40,19 @@ test('limactl runs directly on macOS and Linux, and through wsl.exe on Windows',
   assert.deepEqual(limaInvocation(['list'], { binary: '/usr/local/bin/limactl' }), { command: '/usr/local/bin/limactl', args: ['list'], options: {} });
   const call = limaInvocation(['list'], { binary: '/home/u/limactl', distribution: 'Ubuntu' }, (distribution, binary, args) => ['-d', distribution, '--exec', binary, ...args]);
   assert.deepEqual(call, { command: 'wsl.exe', args: ['-d', 'Ubuntu', '--exec', '/home/u/limactl', 'list'], options: { windowsHide: true } });
+});
+
+test('the proxy runs limactl through wsl.exe on Windows too: the dashboard and evidence forwarding poll the VM', () => {
+  const wrap = (distribution, binary, args) => ['-d', distribution, '--exec', binary, ...args];
+  assert.deepEqual(limactlCallFor({ binary: '/home/u/.raytrace/lima/2.2.1/bin/limactl', distribution: 'Ubuntu' }, ['list'], wrap),
+    ['wsl.exe', ['-d', 'Ubuntu', '--exec', '/home/u/.raytrace/lima/2.2.1/bin/limactl', 'list'], { windowsHide: true }]);
+  assert.deepEqual(limactlCallFor({ binary: '/opt/homebrew/bin/limactl' }, ['list']), ['/opt/homebrew/bin/limactl', ['list'], {}]);
+  assert.deepEqual(limactlCallFor(null, ['list']), ['limactl', ['list'], {}]);
+  // A fake limactl the tests point at is still run as it is.
+  const before = process.env.RAYTRACE_LIMACTL;
+  process.env.RAYTRACE_LIMACTL = '/tmp/fake-limactl';
+  try { assert.deepEqual(limactlCall(['list']), ['/tmp/fake-limactl', ['list'], {}]); }
+  finally { if (before === undefined) delete process.env.RAYTRACE_LIMACTL; else process.env.RAYTRACE_LIMACTL = before; }
 });
 
 const probe = (lines) => fakeWsl(() => ({ stdout: Buffer.from(lines.join('\n')) }));

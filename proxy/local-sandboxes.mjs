@@ -7,7 +7,8 @@
  * fact engine's records there (projects.py activity).
  *
  * limactl is the one the CLI resolved (src/lima.mjs): the user's own, or the
- * one RayTrace downloaded.
+ * one RayTrace downloaded. On Windows it lives in the WSL2 distribution and
+ * runs through wsl.exe (src/wsl-lima.mjs).
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findLima } from '../src/lima.mjs';
+import { wslLimaArgs } from '../src/wsl-lima.mjs';
 
 export const VM = process.env.RAYTRACE_VM || 'raytrace';
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
@@ -24,11 +26,27 @@ const HOOK = fileURLToPath(new URL('../worker/sandbox/claude-hook.mjs', import.m
 // the dashboard both poll it, so one answer serves for a few seconds.
 const LIST_TTL_MS = 4000;
 
-export const limactl = () => process.env.RAYTRACE_LIMACTL || findLima()?.binary || 'limactl';
+/**
+ * [command, args, spawn options] for one limactl call with the Lima findLima()
+ * reported: run directly, or on Windows through wsl.exe in its distribution.
+ */
+export function limactlCallFor(lima, args, translate = wslLimaArgs) {
+  if (lima?.binary && lima.distribution) return ['wsl.exe', translate(lima.distribution, lima.binary, args), { windowsHide: true }];
+  return [lima?.binary || 'limactl', args, {}];
+}
+
+let found = null;
+/** limactlCallFor() with this machine's Lima: looked up until found, then kept (the forwarder and dashboard poll through here). */
+export function limactlCall(args) {
+  if (process.env.RAYTRACE_LIMACTL) return [process.env.RAYTRACE_LIMACTL, args, {}];
+  if (!found?.binary) found = findLima();
+  return limactlCallFor(found, args);
+}
 
 function run(args, { input } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(limactl(), args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const [command, argv, options] = limactlCall(args);
+    const child = spawn(command, argv, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     const out = []; const err = [];
     child.stdout.on('data', (chunk) => out.push(chunk));
     child.stderr.on('data', (chunk) => err.push(chunk));

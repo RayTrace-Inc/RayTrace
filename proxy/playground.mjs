@@ -24,7 +24,7 @@
  * unless kept on purpose. Fork records are lab_experiments rows (kind fork).
  */
 import { spawn } from 'node:child_process';
-import { limactl, VM } from './local-sandboxes.mjs';
+import { limactlCall, VM } from './local-sandboxes.mjs';
 import { randomBytes } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,10 +43,10 @@ const CHECK_SECONDS = 10 * 60;
 export const MAX_REPEAT = 10;
 const MAX_EVENTS = 400;
 
-/** The command that runs one projects.py action in the local sandbox VM. */
+/** [command, args, spawn options] that run one projects.py action in the local sandbox VM. */
 export function workerCommand(action, id, extraArgs = []) {
   const args = [action, ...(id ? [id] : []), ...extraArgs];
-  return [limactl(), ['shell', '--workdir', '/', VM, 'sudo', 'python3', '/opt/raytace/projects.py', ...args]];
+  return limactlCall(['shell', '--workdir', '/', VM, 'sudo', 'python3', '/opt/raytace/projects.py', ...args]);
 }
 
 /** Runs one projects.py action in the VM with a JSON stdin; resolves with its
@@ -54,7 +54,8 @@ export function workerCommand(action, id, extraArgs = []) {
 export function vmAction(action, id, input, { onLine = null, signal = null, extraArgs = [] } = {}) {
   if (signal?.aborted) return Promise.reject(Object.assign(new Error(`${action} aborted`), { name: 'AbortError' }));
   return new Promise((resolve, reject) => {
-    const child = spawn(...workerCommand(action, id, extraArgs), { stdio: ['pipe', 'pipe', 'pipe'] });
+    const [command, argv, options] = workerCommand(action, id, extraArgs);
+    const child = spawn(command, argv, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let pending = '';
     const onAbort = () => { child.kill('SIGTERM'); };
     signal?.addEventListener('abort', onAbort, { once: true });
