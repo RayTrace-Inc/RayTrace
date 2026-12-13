@@ -3,6 +3,7 @@ command line's extension points. Docker is never called: subprocess is mocked.
 
 Run: python3 -B -m unittest discover -s worker/sandbox -p 'test_*.py'"""
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -1012,6 +1013,43 @@ class BridgeFreshnessTests(unittest.TestCase):
             self.assertIn('http://172.30.60.1:8790/raytace/external/github/', updated)
             self.assertIn('x-raytace-sandbox-token: ' + 'c' * 48, updated)
             self.assertEqual(gitconfig.stat().st_mode & 0o777, 0o600)
+
+    def test_refresh_gitconfig_warns_and_continues_on_failure_or_timeout(self):
+        stderr = io.StringIO()
+        with mock.patch('sys.stderr', stderr), \
+                mock.patch('subprocess.run', return_value=mock.Mock(returncode=128, stderr=b'fatal: bad config line 1\n')) as run_mock:
+            mechanics._refresh_gitconfig(SID, 'http://172.30.60.1:8790', 'd' * 48)
+        self.assertEqual(run_mock.call_args.kwargs['timeout'], 5)
+        self.assertIn('could not update .gitconfig', stderr.getvalue())
+        self.assertIn('fatal: bad config line 1', stderr.getvalue())
+
+        stderr = io.StringIO()
+        with mock.patch('sys.stderr', stderr), \
+                mock.patch('subprocess.run', side_effect=subprocess.TimeoutExpired('docker', 5)):
+            mechanics._refresh_gitconfig(SID, 'http://172.30.60.1:8790', 'd' * 48)
+        self.assertIn('timed out updating .gitconfig', stderr.getvalue())
+
+    def test_start_reapplies_guardrails_when_gitconfig_refresh_fails(self):
+        events = []
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'guardrails').mkdir()
+            (root / 'guardrails' / (SID + '.json')).write_text('{}')
+            with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                    mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {}}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'predates_collector', return_value=False), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                    mock.patch.object(mechanics, '_read_sandbox_token', return_value='e' * 48), \
+                    mock.patch.object(mechanics, 'write_as_root'), \
+                    mock.patch.object(mechanics, '_stop_agents', side_effect=lambda *_: events.append('stop_agents')), \
+                    mock.patch.object(mechanics, 'guardrails', side_effect=lambda *_: events.append('guardrails')), \
+                    mock.patch('subprocess.run', return_value=mock.Mock(returncode=128, stderr=b'fatal: bad config\n')), \
+                    mock.patch('sys.stderr', io.StringIO()):
+                mechanics.start(SID)
+        self.assertEqual(events, ['stop_agents', 'guardrails'])
 
     def test_exec_in_sandbox_passes_fresh_raytrace_broker(self):
         with mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {'io.raytace.sandbox': '1'}}}), \

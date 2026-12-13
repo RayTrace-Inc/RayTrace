@@ -1369,7 +1369,18 @@ _REFRESH_GITCONFIG_SCRIPT = (
 
 def _refresh_gitconfig(sid, bridge_url, token):
     payload = json.dumps({'relay': bridge_url.rstrip('/'), 'token': token}).encode()
-    run('docker', 'exec', '-i', '-u', '1000', sid, '/usr/bin/python3', '-I', '-c', _REFRESH_GITCONFIG_SCRIPT, input=payload)
+    try:
+        res = subprocess.run(
+            ['docker', 'exec', '-i', '-u', '1000', sid, '/usr/bin/python3', '-I', '-c', _REFRESH_GITCONFIG_SCRIPT],
+            input=payload, capture_output=True, check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        print(f'RayTrace: timed out updating .gitconfig in {sid}', file=sys.stderr)
+        return
+    if res and res.returncode != 0:
+        raw_err = res.stderr if isinstance(res.stderr, (bytes, bytearray)) else b''
+        detail = raw_err.decode('utf-8', 'replace').strip().splitlines()
+        reason = detail[-1] if detail else f'exit {res.returncode}'
+        print(f'RayTrace: could not update .gitconfig in {sid}: {reason}', file=sys.stderr)
 
 
 def _refresh_bridge_configs(container, token='', bridge_url=None):
