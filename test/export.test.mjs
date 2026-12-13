@@ -158,6 +158,21 @@ test('exports token counts saved by the proxy metrics collector', async () => {
   assert.match(markdown, /15 input · 30 output/);
 });
 
+test('JSON export retains the provider response model separately from the requested model', async () => {
+  const writer = openEvidenceStore(dbFile);
+  const record = createTestRecord('response-model-exchange', 'response-model-session');
+  record.request.payload.model = 'requested-alias';
+  record.response.payload.model = 'actual-model';
+  writer.recordExchange(record);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get(record.span_id).turn_id;
+  writer.close();
+  const { trace } = JSON.parse(await exportCommand(turnId, { format: 'json' }));
+  assert.equal(trace.requests[0].model, 'requested-alias');
+  assert.equal(trace.requests[0].response_model, 'actual-model');
+  const without = JSON.parse(formatTraceJson({ requests: [{ id: 'unknown', model: 'alias' }] }));
+  assert.equal(Object.hasOwn(without.trace.requests[0], 'response_model'), false);
+});
+
 test('exportCommand writes output file with mode 0o600 and refuses to overwrite', async () => {
   const writer = openEvidenceStore(dbFile);
   const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
