@@ -1106,10 +1106,16 @@ const GIT_SHA = /^[0-9a-f]{7,40}$/i;
 // `GIT_COMMIT`, `REQUEST_ID`) keeps such a value readable, as before.
 const HEX_SECRET = /^[0-9a-f]{32,}$/i;
 const HEX_SECRET_NAME = /(?:api|access|secret|private|auth)[_.-]?key$|(?:auth|access|api|bearer|refresh|bot|server)[_.-]?token$|secret$|passw(?:or)?d$/i;
-const NOT_A_CREDENTIAL_NAME = /sha|hash|commit|digest|checksum|fingerprint|etag|cache|nonce|salt|(?:^|[_.-])(?:id|rev|ref)(?:[_.-]|$)/i;
+const NOT_A_CREDENTIAL_NAME = /hash|commit|digest|checksum|fingerprint|etag|cache|nonce|salt|(?:^|[_.-])(?:id|rev|ref)(?:[_.-]|$)/i;
+// `sha` only as a word of its own (`token_sha`, `sha256_key`, `commitSha`), so
+// `SHARED_SECRET`, `SHAREPOINT_CLIENT_SECRET` or `marshal_secret` are not
+// mistaken for a hash name.
+const SHA_NAME_SEGMENT = /(?:^|[_.-])sha(?:1|224|256|384|512)?(?:[_.-]|$)/i;
+const SHA_NAME_CAMEL = /[a-z0-9](?:Sha(?:1|224|256|384|512)?(?![a-z])|SHA(?:1|224|256|384|512)?(?![A-Za-z]))/;
 function hexSecretUnderName(name, value) {
   return (UUID.test(value) || HEX_SECRET.test(value))
-    && HEX_SECRET_NAME.test(name) && !NOT_A_CREDENTIAL_NAME.test(name);
+    && HEX_SECRET_NAME.test(name) && !NOT_A_CREDENTIAL_NAME.test(name)
+    && !SHA_NAME_SEGMENT.test(name) && !SHA_NAME_CAMEL.test(name);
 }
 const REFERENCE = /^(?:\$|%|<|\{\{|process\.env|os\.environ|env\.|ENV\[)/;
 const PATHLIKE = /^(?:\.{0,2}\/|~\/|[A-Za-z]:\\|https?:\/\/)/;
