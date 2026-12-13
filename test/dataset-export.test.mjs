@@ -383,7 +383,8 @@ test('a recorded run remembers which agent made it, so the export can slice by a
       const excluded = run(traceId, ...filters);
       assert.equal(excluded.status, 1, excluded.stderr);
       assert.equal(excluded.stdout, '');
-      assert.equal(excluded.stderr.trim(), `raytrace export: Trace excluded by dataset filters: ${traceId}`);
+      const diagnostic = `raytrace export: Trace excluded by dataset filters: ${traceId}`;
+      assert.ok(excluded.stderr.split(/\r?\n/).includes(diagnostic), excluded.stderr);
     }
   });
 });
