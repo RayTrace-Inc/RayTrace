@@ -67,6 +67,7 @@ export function toolResultFacts(item) {
     facts.exitCode = opencode.exitCode;
     return facts;
   }
+  if (opencodeToolError(output)) return facts;
   const execution = executionResult(output);
   if (execution) {
     if (Number.isInteger(execution.exit_code)) {
@@ -142,6 +143,7 @@ export function reportedSuccess(item) {
 export function toolResultStatus(item) {
   const output = item.output ?? item.content;
   if (item.is_error === true || item.status === 'failed') return 'Failed';
+  if (opencodeToolError(output)) return 'Failed';
   const opencode = opencodeShellResult(output);
   if (opencode) return opencode.failed ? 'Failed' : 'Successful';
   const execution = executionResult(output);
@@ -258,4 +260,23 @@ function opencodeShellResult(output) {
   if (last.includes('\n') && !OPENCODE_TIMEOUT_PART.test(last)) return null;
   const code = match[1] === 'unknown' ? null : Number.parseInt(match[1], 10);
   return { exitCode: code, failed: code !== 0 };
+}
+
+/** True when `output` is OpenCode's structured tool-error JSON envelope
+ * (`{"error":{"type":"...","message":"..."},"content":[]}`), used when non-shell
+ * tools fail or are cancelled without setting `is_error`. */
+function opencodeToolError(output) {
+  let parsed = output && typeof output === 'object' && !Array.isArray(output) ? output : null;
+  if (!parsed && typeof output === 'string') {
+    const trimmed = output.trim();
+    if (!trimmed.startsWith('{')) return false;
+    try { parsed = JSON.parse(trimmed); } catch { return false; }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const keys = Object.keys(parsed);
+  if (!keys.every((key) => key === 'error' || key === 'content') || !Array.isArray(parsed.content)) return false;
+  const err = parsed.error;
+  return Boolean(err && typeof err === 'object' && !Array.isArray(err)
+    && typeof err.type === 'string' && err.type.length > 0
+    && typeof err.message === 'string' && err.message.length > 0);
 }

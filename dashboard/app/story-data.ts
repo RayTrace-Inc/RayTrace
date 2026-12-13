@@ -7,6 +7,7 @@
 // actually happened, and what that set up next. No model is asked and
 // nothing is rerun; the "why" is a reading of the sequence, labelled as such.
 import type { CallCategory, CallVerification, Trace, TraceEvent } from './types';
+import { isStructuredToolError } from './trace-utils.ts';
 
 const CATEGORY_LABEL: Record<CallCategory, string> = {
   read: 'Read', search: 'Search', write: 'Write', edit: 'Edit', delete: 'Delete / move', run: 'Run', test: 'Test',
@@ -39,7 +40,7 @@ function reportedResult(events: TraceEvent[], callId: string): Reported {
     // (trace-utils' blockText).
     const blocks = Array.isArray(content) && content.length > 0 && content.every((part) => part?.type === 'text' && typeof part.text === 'string');
     output = typeof content === 'string' ? content : blocks ? content.map((part) => part.text).join('\n') : JSON.stringify(content ?? '');
-    isError = raw.is_error === true || raw.status === 'failed';
+    isError = raw.is_error === true || raw.status === 'failed' || isStructuredToolError(content);
     const codeVal = typeof raw.exit_code === 'number' ? raw.exit_code : (content && typeof content === 'object' && typeof content.exit_code === 'number' ? content.exit_code : null);
     if (typeof codeVal === 'number') explicitCode = codeVal;
   } catch { /* unreadable */ }
