@@ -153,6 +153,8 @@ export const DEFAULT_RULES = [
   { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { type: 'sendgrid_key', pattern: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
+  { type: 'hubspot_token', pattern: /\bpat-(?:na1|eu1|ap1)-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
+  { type: 'airtable_token', pattern: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}\b/g },
   { type: 'digitalocean_token', pattern: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
   { type: 'doppler_token', pattern: /\bdp\.(?:st|ct|sa|pt|scim)\.(?:[a-z0-9_-]+\.)?[A-Za-z0-9_-]{24,}\b/g },
   { type: 'grafana_token', pattern: /\bglsa_[A-Za-z0-9]{32}_[a-f0-9]{8}\b/g },

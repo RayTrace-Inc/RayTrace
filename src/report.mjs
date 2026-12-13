@@ -53,6 +53,8 @@ const SECRETS = [
   /\bhf_[A-Za-z0-9]{30,}\b/g, // Hugging Face token
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWT
   /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g, // SendGrid API key
+  /\bpat-(?:na1|eu1|ap1)-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g, // HubSpot private app token
+  /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}\b/g, // Airtable personal access token
   /\bdo[opr]_v1_[a-f0-9]{64}\b/g, // DigitalOcean token
   /\bdp\.(?:st|ct|sa|pt|scim)\.(?:[a-z0-9_-]+\.)?[A-Za-z0-9_-]{24,}\b/g, // Doppler token
   /\bglsa_[A-Za-z0-9]{32}_[a-f0-9]{8}\b/g, // Grafana service account token
