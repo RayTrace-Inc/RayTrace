@@ -92,7 +92,7 @@ const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|--user|--proxy-user)(?:\s*=\s*|\s*)(?:[
 // `sudo -E curl`). The canonical redactor accepts the same shapes, so the two
 // agree on where a `-u user:password` is a password. Both parts are bounded, so
 // a long line of quotes or brackets cannot backtrack.
-const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget)(?:\.exe)?(?=["']?(?:\s|$))/;
+const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
 // Canonical also masks these shapes; report sees the same command text.
 const AUTH_HEADER = /((?:\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?:Basic|Token|Bot)\s+)(?!\[REDACTED|\$)[A-Za-z0-9._~+/=-]{8,}/gi;
 // A Cookie header's value is a `; `-separated list of pairs: mask the whole

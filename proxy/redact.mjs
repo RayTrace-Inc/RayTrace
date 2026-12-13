@@ -462,7 +462,7 @@ function redactBasicAuth(text, bump) {
   // the password readable. The path is bounded and takes no delimiter, so a long
   // run of quotes or brackets cannot backtrack (see the timing test); the
   // lookahead keeps a program whose name merely ends in curl out of it.
-  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget)(?:\.exe)?(?=["']?(?:\s|$))/;
+  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
   let out = '';
   let outCursor = 0;
 
@@ -904,6 +904,10 @@ const POSITIONAL_SECRETS = [
   { programs: /^rabbitmqctl$/, takesValue: /^(?:-n|--node|-t|--timeout|--vhost|-p)$/, find: (w) => (/^(?:add_user|change_password)$/.test(w[0] ?? '') ? [2] : []) },
   // `vault login TOKEN` (positional root/service/batch token; `-` reads stdin, `key=val` is handled by NAMED_SECRET).
   { programs: /^vault$/, takesValue: /^(?:-address|-ca-cert|-ca-path|-client-cert|-client-key|-tls-server-name|-format|-method|-path|-ns|-namespace|-output-curl-string)$/, find: (w) => (w[0] === 'login' && w[1] && !w[1].includes('=') && w[1] !== '-' && !w[1].startsWith('$') ? [1] : []) },
+  // `cargo login TOKEN`.
+  { programs: /^cargo$/, takesValue: /^(?:--registry|--config|-C|-Z)$/, find: (w) => (w[0] === 'login' && w[1] && !w[1].startsWith('$') ? [1] : []) },
+  // `poetry config http-basic.<repo> USERNAME PASSWORD`.
+  { programs: /^poetry$/, takesValue: /^(?:-C|--directory)$/, find: (w) => (w[0] === 'config' && /^http-basic\.[^.\s]+/.test(w[1] ?? '') && w[3] && !w[3].startsWith('$') ? [3] : []) },
   // Windows `net user NAME PASSWORD [/add]` and `net use [X:] \\\\server\\share PASSWORD
   // [/user:NAME]`. Its options start with `/`, so they are dropped here; `*` prompts.
   { programs: /^net(?:\.exe)?$/i, find: (all) => {
