@@ -45,6 +45,44 @@ const MARKER = /\[REDACTED:[a-z0-9_]+\]/i;
  * matches context around it (a header name, an assignment); otherwise the
  * whole match is the secret.
  */
+/**
+ * Fixed-prefix provider tokens (#728). One list for both redactors: the trace
+ * masks each as `[REDACTED:<type>]` and `raytrace report` reuses the patterns.
+ * Short generic prefixes (`key-`, `fc-`, `ico-`, `SK`, `xai-`, `pat.`) must start
+ * a word of their own: `\b` also matches after a hyphen, which would take the
+ * hash in a cache name like `cache-key-<md5>`.
+ */
+export const PROVIDER_TOKENS = [
+  ['docker_hub_token', /\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,}(?![A-Za-z0-9_-])/g],
+  // GitLab tokens other than `glpat-`: runner, deploy, CI job, trigger, feed, mail, SCIM, OAuth app secret.
+  ['gitlab_token', /\bgl(?:rt|rtr|dt|cbt|ptt|ft|imt|soat|oas)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['posthog_key', /\bphx_[A-Za-z0-9_]{43}\b/g],
+  ['sonarqube_token', /\bsq[pua]_[a-f0-9]{40}\b/g],
+  ['buildkite_token', /\bbkua_[a-f0-9]{40}\b/g],
+  ['rubygems_key', /\brubygems_[a-f0-9]{48}\b/g],
+  ['flyio_token', /\bfo1_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g],
+  ['flyio_token', /\bfm(?:1[ar]|2)_[A-Za-z0-9+/]{100,}={0,3}/g],
+  ['langsmith_key', /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}\b/g],
+  ['notion_token', /\bntn_[A-Za-z0-9]{40,}\b/g],
+  ['grafana_cloud_token', /\bglc_[A-Za-z0-9+/]{32,400}={0,2}(?![A-Za-z0-9+/=])/g],
+  ['dynatrace_token', /\bdt0c01\.[A-Z0-9]{24}\.[A-Z0-9]{64}\b/g],
+  ['readme_key', /\brdme_[a-z0-9]{70}\b/g],
+  ['prefect_key', /\bpnu_[A-Za-z0-9]{36}\b/g],
+  ['infracost_key', /(?<![A-Za-z0-9_-])ico-[A-Za-z0-9]{32}\b/g],
+  ['scalingo_token', /\btk-us-[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])/g],
+  ['frameio_token', /\bfio-u-[A-Za-z0-9_=-]{64}(?![A-Za-z0-9_=-])/g],
+  ['flutterwave_key', /\bFLWSECK(?:_TEST)?-[a-f0-9]{32}-X\b/g],
+  ['cloudflare_origin_ca_key', /\bv1\.0-[a-f0-9]{24}-[a-f0-9]{146}\b/g],
+  ['twilio_api_key', /(?<![A-Za-z0-9_-])SK[0-9a-fA-F]{32}\b/g],
+  ['typeform_token', /\btfp_[A-Za-z0-9_.=-]{59}(?![A-Za-z0-9_.=-])/g],
+  ['harness_token', /(?<![A-Za-z0-9_-])(?:pat|sat)\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}\b/g],
+  ['circleci_token', /\bCCIPAT_[A-Za-z0-9]{22}_[a-f0-9]{40}\b/g],
+  ['e2b_api_key', /\be2b_[A-Za-z0-9]{40}\b/g],
+  ['firecrawl_key', /(?<![A-Za-z0-9_-])fc-[a-f0-9]{32}\b/g],
+  ['xai_api_key', /(?<![A-Za-z0-9_-])xai-[A-Za-z0-9]{80}\b/g],
+  ['mailgun_key', /(?<![A-Za-z0-9_-])key-[a-f0-9]{32}\b/g],
+];
+
 export const DEFAULT_RULES = [
   {
     type: 'private_key',
@@ -154,6 +192,7 @@ export const DEFAULT_RULES = [
   { type: 'age_secret_key', pattern: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/g },
   { type: 'square_token', pattern: /\bsq0(?:atp|csp)-[A-Za-z0-9_-]{22,}\b/g },
   { type: 'mapbox_token', pattern: /\bsk\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g },
+  ...PROVIDER_TOKENS.map(([type, pattern]) => ({ type, pattern })),
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   {
     type: 'aws_secret_access_key',
