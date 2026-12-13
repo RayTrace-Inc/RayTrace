@@ -56,7 +56,7 @@ const SECRETS = [
   /(?<=\bAccountKey=)[A-Za-z0-9+/]{86}==/g, // Azure storage account key; the name stays
   /(?<=[?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/_-]{20,}={0,2}/gi, // pre-signed URL signature
 ];
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|token|secret|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED)[^\s"'&]{8,}/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*["']?)(?!\[REDACTED)[^\s"'&]{8,}/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -69,7 +69,7 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // too: `docker login -p <pw>` and `aws configure set aws_secret_access_key <key>`
 // put the value straight on the command line. A flag whose name merely starts
 // with one of these (`--password-stdin`, `--token-limit`) has no value to mask.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd))\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
 const STANDALONE_P = /(?<=^|[\s(])(-p\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;

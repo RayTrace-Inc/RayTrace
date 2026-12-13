@@ -161,7 +161,7 @@ const SINGLE_SECRET_END = /(?:api|access|secret|private|auth)key$|clientsecret$|
 const COMPOUND_KEY_PREFIX = /(?:api|access|secret|private|auth|encryption|signing|master|hmac|jwt)$/i;
 // `SMTP_PASS`, `DB_PW`: short password names, only as the name's last segment,
 // so `BYPASS`, `PASS_RATE` and `pass_through` stay ordinary settings.
-const LAST_SEGMENT_SECRET = /^(?:pass|pw)$/i;
+const LAST_SEGMENT_SECRET = /^(?:pass|pw|bearer)$/i;
 
 const isAlnum = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 const isSep = (c) => c === 95 || c === 46 || c === 45; // _ . -
@@ -293,10 +293,18 @@ function redactAssignments(text, bump) {
     }
 
     const value = text.slice(valStart, valEnd);
-    const passwordish = /pass|pwd|(?:^|[_.-])pw$/i.test(text.slice(prefixStart, identEnd));
     let nameStart = prefixStart;
     while (nameStart > scanFloor && (isAlnum(text.charCodeAt(nameStart - 1)) || isSep(text.charCodeAt(nameStart - 1)))) nameStart -= 1;
-    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (passwordish
+    // The whole identifier, so `--token` and `API_TOKEN` both read as a name
+    // that can only mean a credential. Those get the loose test for the same
+    // reason as in redactSpacedFlags: `--token S3cr3tP4ssw0rd` is 14 characters
+    // at 3.38 bits and the default test would have let it through.
+    const nameOnly = text.slice(nameStart, identEnd).replace(/^[-_]+|[_.-]/g, '');
+    // A nested blob -- `token= client_secret:="..."` -- is not one value, so it
+    // keeps the strict test and stays readable.
+    const flat = !/[=:"']/.test(value);
+    const credentialish = /pass|pwd/i.test(nameOnly) || CREDENTIAL_ONLY_FLAG.test(nameOnly);
+    const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (credentialish && flat
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
       : looksLikeSecretValue(value));
     if (secret) {
@@ -313,7 +321,12 @@ function redactAssignments(text, bump) {
 // A flag whose name ends in a secret word: `--token`, `--api-key`,
 // `--client-secret`, `--db-password`. `--max-tokens`, `--token-limit` and
 // `--password-file` end in something else and are left alone.
-const SPACED_SECRET_FLAG = /(?:api|access|secret|private|auth)key$|secret$|token$|passwd$|password$|pwd$/i;
+const SPACED_SECRET_FLAG = /(?:api|access|secret|private|auth)key$|secret$|token$|passwd$|password$|pwd$|^bearer$|^credential$|^credentials$/i;
+// A flag name that cannot mean anything but a credential: `--token`,
+// `--api-key`, `--client-secret`. A value under one of these is a secret by
+// position, so it is judged by length alone -- a password a person chose has
+// low entropy and is exactly what must not reach an export.
+const CREDENTIAL_ONLY_FLAG = /^(?:token|secret|apikey|privatekey|secretkey|accesstoken|authtoken|refreshtoken|bearertoken|clientsecret|credential|credentials|password|passwd|pwd|bearer)$/i;
 
 /**
  * The value of a secret-named flag written with a space: `vault login --token
@@ -361,9 +374,15 @@ function redactSpacedFlags(text, bump) {
     while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
     if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
-    const secret = hexSecretUnderName(text.slice(nameStart, nameEnd), value) || (/pass|pwd/i.test(name)
-      ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
-      : looksLikeSecretValue(value));
+    // A flag whose name says pass/pwd gets the loose test; so does one that can
+    // only mean a credential (`--token`, `--api-key`, `--secret`). The default
+    // -- 16 characters, 3.5 bits per character -- is for a name that merely
+    // contains the word, and it let `--token S3cr3tP4ssw0rd` (14 characters,
+    // 3.38) and `--secret hunter2hunter2` through in the clear.
+    const nameOnly = text.slice(nameStart, nameEnd).replace(/[_.-]/g, '');
+    const credentialName = /pass|pwd/i.test(name) || CREDENTIAL_ONLY_FLAG.test(nameOnly);
+    const secret = hexSecretUnderName(text.slice(nameStart, nameEnd), value)
+      || looksLikeSecretValue(value, credentialName ? { minLength: 8, minEntropy: 2.5 } : undefined);
     if (!secret) continue;
     bump('secret');
     out += text.slice(outCursor, valStart) + marker('secret');
