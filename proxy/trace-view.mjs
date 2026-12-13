@@ -665,7 +665,7 @@ export async function readTraces(db, {
     });
   }
   for(const trace of result) {
-    if(turnId && ['open','running'].includes(trace.status))trace.captureComplete=false;
+    if(turnId && ['active','open','running'].includes(trace.status))trace.captureComplete=false;
     trace.captureHealth=await db.captureHealth?.(trace.sandboxId ?? trace.id,
     {since:Date.parse(trace.startedAt),until:Date.parse(trace.endedAt)});
     trace.claimFlags = detectBuildInstallClaims(trace);

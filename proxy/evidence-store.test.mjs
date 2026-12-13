@@ -720,3 +720,19 @@ test('transcript identity follows the exchange even in a shared sandbox', () => 
     assert.equal(reopened.search({ q: 'provider:anthropic agent:"Claude Code"' }).total, 0);
   } finally { reopened.close(); }
 }));
+
+test('comparison detail is incomplete until a pending tool turn finishes', () => withStore(async (store) => {
+  const { readTraces } = await import('./trace-view.mjs');
+  store.recordExchange(exchange('pending', [PROMPT], [CALL]));
+  const turnId = one(store, "SELECT turn_id FROM agent_exchanges WHERE id = 'pending'").turn_id;
+  const detail = async () => (await readTraces(store, { turnId }))[0];
+  const pending = await detail();
+  assert.equal(pending.status, 'active');
+  assert.equal(pending.captureComplete, false);
+
+  store.recordExchange(exchange('answer', [PROMPT, CALL, RESULT(HEADER(0, 1))],
+    [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }]));
+  const finished = await detail();
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.captureComplete, true);
+}));
