@@ -15,6 +15,21 @@ test('dataset labels activity-confirmed calls as executed without inventing a re
   assert.equal(record.labels.succeeded, null);
 });
 
+test('dataset export rejects a blank trace ID instead of silently exporting every trace', async () => {
+  const traces = ['turn-one', 'turn-two'].map((id) => ({
+    id,
+    startedAt: '2026-12-13T00:00:00Z',
+    events: [],
+    callVerifications: [{ call_id: `${id}-call`, exchange_id: `${id}-exchange`, name: 'Bash', kind: 'command', status: 'completed', exit_code: 0 }],
+  }));
+  const written = [];
+  await assert.rejects(
+    exportDatasetCommand({ traceId: '   ' }, { traces, env: {}, stdout: { write: (text) => written.push(text) } }),
+    /Invalid trace ID: value must not be empty/,
+  );
+  assert.deepEqual(written, [], 'a rejected request must not write any dataset records');
+});
+
 test('dataset export preserves execution from recorded network activity without a process join', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'raytrace-ds-activity-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
