@@ -218,7 +218,7 @@ export function parseSearchQuery(input = '') {
               errors.push(`Invalid ${field} value: ${fieldMatch[2]} (expected ${allowed.join(', ')})`);
             }
           }
-          filters.push({ field, value: fieldMatch[2], negated: token.negated });
+          filters.push({ field, value: allowed ? fieldMatch[2].trim() : fieldMatch[2], negated: token.negated });
           continue;
         }
         errors.push(`Unknown field: ${fieldMatch[1]}`);
