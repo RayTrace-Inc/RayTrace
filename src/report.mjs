@@ -95,15 +95,15 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // too: `docker login -p <pw>` and `aws configure set aws_secret_access_key <key>`
 // put the value straight on the command line. A flag whose name merely starts
 // with one of these (`--password-stdin`, `--token-limit`) has no value to mask.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+\\?["']?)(?!\[REDACTED|\$|-|[./~])(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
-const STANDALONE_P = /(?<=^|[\s(])(-p\s+["']?)(?!\[REDACTED|\$|-|[./~])[^\s"'&]{8,}/gi;
+const STANDALONE_P = /(?<=^|[\s(])(-p\s+\\?["']?)(?!\[REDACTED|\$|-|[./~])(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bmysql(?:dump|admin)?\b|\bmariadb\b|\bsshpass\b/i;
 // `-pSECRET` glued to the flag: mysql, mariadb and sshpass only.
-const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED|\s)([^\s"'&]{8,})/gi;
+const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED|\s)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
-const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+["']?)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,
@@ -111,7 +111,7 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@
 // accepts and people type. `curl -u user` alone asks for the password and a
 // `$VAR` is a reference, so both stay readable. Only curl and wget take a
 // password there: `docker run -u 1000:1000` names a user and a group.
-const BASIC_AUTH = /((?:^|[\s\"'`])(?:-u|-U|--user|--proxy-user)(?:\s*=\s*|\s*)(?:[\\]?[\"'])?[^\s:\"'`:\\]{1,128}:)(?![\\]?[\"']?\$)(?![\\]?[\"']?\[REDACTED)[^\s\"'`]{1,256}/g;
+const BASIC_AUTH = /((?:^|[\s"'`])(?:-u|-U|--user|--proxy-user)(?:\s*=\s*|\s*)(?:\\?["'])?[^\s:"'`:\\]{1,128}:)(?!\\?["']?\$)(?!\\?["']?\[REDACTED)(?:[^\s"'`\\]|\\(?!["'`])){1,256}/g;
 // curl and wget may be reached through an absolute path (`/usr/bin/curl`), a
 // `.exe` suffix or quotes, and through a short list of words that only wrap a
 // command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -125,21 +125,21 @@ const AUTH_HEADER = /((?:\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?:Be
 // value. Set-Cookie keeps its first pair masked and its attributes readable.
 const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi;
 const SET_COOKIE_SECRET = /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi;
-const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
-const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
-const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
-const OPENSSL_PASS_FLAG = /(\bopenssl\s+\S+\s+-pass\s+)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
+const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const OPENSSL_PASS_FLAG = /(\bopenssl\s+\S+\s+-pass\s+)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 // `openssl enc -k PASSWORD` and `-K HEX` take the key itself, after the
 // subcommand and any other flags. Those flags take values of their own
 // (`-in f -out f.enc`), so a flag word and an optional value are both stepped
 // over. `-kfile` is a file and a `$KEY` a reference, and the key may be quoted
 // (`-k "correct horse"` reads to its closing quote).
-const OPENSSL_KEY = /(\bopenssl\s+enc\b(?:[ \t]+-[A-Za-z][A-Za-z0-9:._-]{0,40}(?:[ \t]+(?!-)[^\s"'&]{1,200})?)*[ \t]+-[kK][ \t]+)(?:"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|((?!\[REDACTED|\$)[^\s"'&]{6,}))/gi;
+const OPENSSL_KEY = /(\bopenssl\s+enc\b(?:[ \t]+-[A-Za-z][A-Za-z0-9:._-]{0,40}(?:[ \t]+(?!-)[^\s"'&]{1,200})?)*[ \t]+-[kK][ \t]+)(?:\\"((?:[^"\\\r\n]|\\(?!["'])){6,})\\"|"(?:([^"\r\n]{6,}))"|'([^'\r\n]{6,})'|((?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){6,}))/gi;
 // Samba carries the password inside the operand: `-U user%password`, and
 // `--user=user%password`. The user stays, the part after `%` is the secret.
 // Scoped to Samba's programs and case-sensitive: `-u`/`--user` mean something
 // else everywhere else (`date -u +%Y-%m-%dT%H:%M:%SZ`), so those stay.
-const SMB_PASSWORD = /((?:^|[\s(])(?:smbclient|rpcclient|smbcacls|smbget|smbtree|smbstatus)\b[^\n;&|]*?(?<![\w-])(?:-U|--user)(?:=|\s+)[^\s%:]*%)(?!\[REDACTED|\$)[^\s"'&]{6,}/g;
+const SMB_PASSWORD = /((?:^|[\s(])(?:smbclient|rpcclient|smbcacls|smbget|smbtree|smbstatus)\b[^\n;&|]*?(?<![\w-])(?:-U|--user)(?:=|\s+)[^\s%:]*%)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){6,}/g;
 // Flags that write a secret without naming one: a registry's `_authToken`
 // (`npm config set //registry.npmjs.org/:_authToken <token>`) and the value
 // `gh secret`/`gh variable set` and `redis-cli --pass` take. The stored trace
@@ -148,8 +148,8 @@ const SMB_PASSWORD = /((?:^|[\s(])(?:smbclient|rpcclient|smbcacls|smbget|smbtree
 // command boundary and stop at the next one, so a `-a` or a later command's
 // flag is not masked with them. `--body-file`, `--notes-file` and a `$VAR`
 // take no secret and stay readable.
-const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:config\s+)?set\b[^\n;&|]*?(?:_authToken|\._auth)\s+["']?)(?!\[REDACTED|\$)[^\s"'&;|`]{8,}/gim;
-const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh\s+secret\s+set|gh\s+variable\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*["']?)(?!\[REDACTED|\$)[^\s"'&;|`]{8,}/gim;
+const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:config\s+)?set\b[^\n;&|]*?(?:_authToken|\._auth)\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
+const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh\s+secret\s+set|gh\s+variable\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
 const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
 const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(?=@)/gi;
 // `gpg --passphrase VALUE`, `ssh-keygen -N VALUE` (the passphrase of the key it
@@ -160,12 +160,12 @@ const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(
 // passphrase for ssh-keygen only (`ssh -N` keeps the session, `curl -N` turns
 // off buffering, `git -N` is a diff flag) and `--passphrase` is gpg's. A
 // `--passphrase-file`, an empty `-N ""` and a `$VAR` take no secret.
-const PASSPHRASE_FLAG = /((?<=^|[\s(])(?:(?:gpg|gpg2)\b[^\n;&|]*?--passphrase|ssh-keygen\b[^\n;&|]*?-N)(?:=|\s+))(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$|-)[^\s"'&]{8,}))/g;
+const PASSPHRASE_FLAG = /((?<=^|[\s(])(?:(?:gpg|gpg2)\b[^\n;&|]*?--passphrase|ssh-keygen\b[^\n;&|]*?-N)(?:=|\s+))(?:\\"((?:[^"\\\r\n]|\\(?!["'])){8,})\\"|"(?:([^"\r\n]{8,}))"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}))/g;
 const PASSPHRASE_CONTEXT = /(?:^|[\s(])(?:gpg2?|ssh-keygen)\b/;
 // `-b` is the flag read to its end: `[A-Za-z]*b[A-Za-z]*` also matched `-B`,
 // which is bcrypt and takes no password, so `htpasswd -c -B file deployuser`
 // masked the user name. `-bc`/`-nb` still match, `-B` and `-C` do not.
-const HTPASSWD_PASSWORD = /((?<=^|[\s(])htpasswd\b(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*b[A-Za-z]*\s+(?:[^\s"'&]+\s+)?[^\s"'&]+\s+["']?)(?!\[REDACTED|\$)[^\s"'&]{8,}/g;
+const HTPASSWD_PASSWORD = /((?<=^|[\s(])htpasswd\b(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*b[A-Za-z]*\s+(?:[^\s"'&]+\s+)?[^\s"'&]+\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){8,}/g;
 // `http -a user:password` and `ab -A user:password`: the user stays readable.
 // Anchored on the program that owns the flag and stopping at the next `;`,
 // `&&` or `|`, because `-a` is another flag everywhere else -- `docker cp -a`
@@ -176,7 +176,7 @@ const HTPASSWD_PASSWORD = /((?<=^|[\s(])htpasswd\b(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]
 // The program name is followed by whitespace: `https` also matches a URL, so
 // `curl https://api.internal -A scraper:2.1` looked like httpie's `-a` and
 // masked the agent's version, which is evidence. `http -a` still matches.
-const TOOL_BASIC_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-a|--auth|-A)[ \t]+(?:[^\s:"'@]{1,128}:))(?![\\]?["']?\[REDACTED)[^\s"'`]{1,256}/g;
+const TOOL_BASIC_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-a|--auth|-A)[ \t]+(?:\\?["'])?(?:(?:[^\s:"'@\\]|\\(?!["'])){1,128}:))(?![\\]?["']?\[REDACTED)(?:[^\s"'`\\]|\\(?!["'`])){1,256}/g;
 // Only where the flag means a credential: `http -a`/`--auth`, `ab -A`,
 // `smbclient -U`, `redis-cli -a`.
 const TOOL_AUTH_CONTEXT = /(?:^|[\s(])(?:https?|ab|smbclient|rpcclient|smbcacls|smbget|redis-cli)\b/;
@@ -190,7 +190,7 @@ const TOOL_AUTH_CONTEXT = /(?:^|[\s(])(?:https?|ab|smbclient|rpcclient|smbcacls|
 // characters are common *inside* a header value or a URL, so a quoted string is
 // stepped over as one unit and a `\` continuation before the flag is a single
 // step; without that the command looked finished and the cookie stayed.
-const CURL_COOKIE = /(\bcurl(?:\.exe)?\b(?:\\[\s\S]|"[^"\r\n]*"|'[^'\r\n]*'|[^\\\r\n;&|"'])*?(?<![\w-])(?:-b|--cookie)(?:=|\s+))(?:"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|([^\s"'&]*=[^\s"'&]{1,200}))/g;
+const CURL_COOKIE = /(\bcurl(?:\.exe)?\b(?:\\[\s\S]|"[^"\r\n]*"|'[^'\r\n]*'|[^\\\r\n;&|"'])*?(?<![\w-])(?:-b|--cookie)(?:=|\s+))(?:\\"((?:[^"\\\r\n]|\\(?!["'])){6,})\\"|"(?:([^"\r\n]{6,}))"|'([^'\r\n]{6,})'|([^\s"'&\\]*=[^\s"'&\\]{1,200}))/g;
 // Cloud secret stores write with a flag whose name says "value":
 // `az keyvault secret set --value`, `aws ssm put-parameter --value`,
 // `aws secretsmanager create-secret --secret-string`. The subcommand is what
@@ -200,7 +200,7 @@ const CLOUD_SECRET_WRITE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|sec
 // A quoted value reads to its closing quote, so `--value "correct horse
 // battery"` is masked whole and not just to the first space; an unquoted one
 // stops at the next space, a flag, a redirect or the next command.
-const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)(?:"([^"\r\n]{6,})"|'([^'\r\n]{6,})'|((?!\[REDACTED|--|\$|@)[^\s"'&;|<>]{6,}))/gi;
+const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)(?:\\"((?:[^"\\\r\n]|\\(?!["'])){6,})\\"|"(?:([^"\r\n]{6,}))"|'([^'\r\n]{6,})'|((?!\[REDACTED|--|\$|@)(?:[^\s"'&;|<>\\]|\\(?!["'])){6,}))/gi;
 // `dotnet user-secrets set KEY VALUE`: the key names a setting, not a secret,
 // so the value after it is missed by the name-based rule.
 // The key is exactly one word and the value is the next, so a `--project`
