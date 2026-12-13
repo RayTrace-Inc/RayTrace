@@ -19,7 +19,7 @@ import { ReactFlow, Background, Controls, MiniMap, Handle, Position, type Node, 
 import '@xyflow/react/dist/style.css';
 import { type CallVerification, type SummaryBackend, type Trace, type TraceBlock, type SummaryState } from './types';
 import { requestSummaryText } from './graph-summary';
-import { completionFailed } from './trace-utils';
+import { completionOutcome, type CompletionOutcome } from './trace-utils';
 import { money, duration } from './request-metrics';
 import { useTheme } from './theme';
 
@@ -33,7 +33,7 @@ type NodeData = {
   summaryText: string;
   summaryBackend?: SummaryBackend;
   summaryModel?: string;
-  failed: boolean | null;
+  outcome: CompletionOutcome | null | undefined;
   cost: number | null;
   costEstimated: boolean;
   durationMs: number | null;
@@ -43,7 +43,7 @@ type NodeData = {
 };
 
 function RequestNode({ data }: NodeProps<Node<NodeData>>) {
-  const statusClass = data.failed === null ? '' : data.failed ? 'graph-node-fail' : 'graph-node-ok';
+  const statusClass = data.outcome === undefined ? '' : data.outcome ? 'graph-node-fail' : 'graph-node-ok';
   return (
     <button type="button" className={`graph-node ${statusClass}`} onClick={data.onClick}>
       <Handle type="target" position={Position.Left} style={{ opacity: 0 }} />
@@ -59,7 +59,7 @@ function RequestNode({ data }: NodeProps<Node<NodeData>>) {
               {BACKEND_LABEL[data.summaryBackend]}
             </span>
           )}
-          {data.failed !== null && <span className={`graph-node-status ${data.failed ? 'fail' : 'ok'}`}>{data.failed ? 'Failed' : 'OK'}</span>}
+          {data.outcome !== undefined && <span className={`graph-node-status ${data.outcome ? 'fail' : 'ok'}`}>{data.outcome ? data.outcome[0].toUpperCase() + data.outcome.slice(1) : 'OK'}</span>}
         </span>
       </div>
       <p className="graph-node-summary">{data.summaryText}</p>
@@ -89,7 +89,7 @@ export function TraceGraph({ trace, blocks, summaries, onSelectStep }: { trace: 
       const metric = requestMetricById.get(block.exchangeId);
       const summary = summaries[block.exchangeId];
       const calls = callsByExchangeId.get(block.exchangeId) || [];
-      const failed = block.completion ? completionFailed(block.completion) : null;
+      const outcome = block.completion ? completionOutcome(block.completion) : undefined;
       return {
         id: block.exchangeId,
         type: 'request',
@@ -99,7 +99,7 @@ export function TraceGraph({ trace, blocks, summaries, onSelectStep }: { trace: 
           summaryText: requestSummaryText(calls, summary),
           summaryBackend: summary?.status === 'ready' ? summary.backend : undefined,
           summaryModel: summary?.status === 'ready' ? summary.model : undefined,
-          failed,
+          outcome,
           cost: metric?.cost ?? null,
           costEstimated: metric?.costEstimated ?? false,
           durationMs: metric?.durationMs ?? null,

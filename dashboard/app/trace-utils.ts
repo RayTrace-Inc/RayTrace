@@ -6,11 +6,20 @@ import type { RequestMetric } from './request-metrics';
 
 export function isCompletion(event: TraceEvent) { return event.title.startsWith('Exchange complete'); }
 
-export function completionFailed(event: TraceEvent) {
-  if (!isCompletion(event)) return false;
+export type CompletionOutcome = 'failed' | 'incomplete' | 'cancelled';
+
+/** How a finished exchange ended when it did not simply complete: the response
+ * status the trace recorded (an answer cut off at max_tokens is `incomplete`,
+ * a stopped request `cancelled`), else `failed` for a non-2xx HTTP status. */
+export function completionOutcome(event: TraceEvent): CompletionOutcome | null {
+  if (!isCompletion(event)) return null;
   const status = Number(event.title.split('·')[1]?.trim());
-  try { const data = JSON.parse(event.raw); if (['failed', 'incomplete', 'cancelled'].includes(data.response_status)) return true; } catch { /* older capture */ }
-  return !Number.isFinite(status) || status < 200 || status >= 300;
+  try { const data = JSON.parse(event.raw); if (['failed', 'incomplete', 'cancelled'].includes(data.response_status)) return data.response_status; } catch { /* older capture */ }
+  return !Number.isFinite(status) || status < 200 || status >= 300 ? 'failed' : null;
+}
+
+export function completionFailed(event: TraceEvent) {
+  return completionOutcome(event) !== null;
 }
 
 export function isAction(event: TraceEvent) { return event.title !== 'Context assembled' && (!isCompletion(event) || completionFailed(event)); }

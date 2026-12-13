@@ -11,7 +11,7 @@ import { type CallVerification, type EgressSummary, type EgressViolation, type F
 import { callArgs, groupSteps, groupSummary, type StepGroup } from './step-groups';
 import { CATEGORY_LABEL, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
 import { money, duration, count as tokenCount } from './request-metrics';
-import { buildBlocks, completionFailed, reportedResult, runPlace, sumMetric, turnSpan } from './trace-utils';
+import { buildBlocks, completionOutcome, reportedResult, runPlace, sumMetric, turnSpan } from './trace-utils';
 import { CommandText, span, parsed } from './execution-table';
 import { RunComparison } from './run-comparison';
 import { TraceGraph } from './trace-graph';
@@ -329,7 +329,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
           {blocks.map((block) => {
             const metric = requests.find((request) => request.id === block.exchangeId);
             const summary = summaries[block.exchangeId];
-            const failed = block.completion ? completionFailed(block.completion) : null;
+            const outcome = block.completion ? completionOutcome(block.completion) : null;
             const own = calls.filter((call) => call.exchange_id === block.exchangeId);
             const answered = block.items.some(({ event }) => event.title === 'Model answer');
             // A round trip whose calls are all folded into a collapsed group
@@ -353,7 +353,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                 {block.items.flatMap(({ event }) => event.fileClaims ?? []).map((claim) => <span key={claim.path} title={`Compared with ${claim.observedSnapshots} recorded snapshot(s); missing evidence does not prove no edit occurred.`}> · Claimed edit to <code>{claim.path}</code>, but no recorded change found</span>)}
                 {(trace.claimFlags ?? []).filter((claim) => claim.exchange_id === block.exchangeId).map((claim, index) => <span key={`${claim.kind}-${claim.reason}-${index}`}> · {claim.summary}</span>)}
                 {block.items.flatMap(({ event }) => event.testClaims ?? []).map((claim, idx) => <span key={`${claim.reason}-${idx}`} title={claim.detail ?? `Compared against ${claim.observedRuns} recorded test run(s).`}> · {claim.summary}</span>)}
-                <small>{metric ? `${money(metric.cost, metric.costEstimated)} · ${duration(metric.durationMs)}` : ''}{failed ? ' · failed' : ''}{answered && !own.length ? ' · answered' : ''}</small>
+                <small>{metric ? `${money(metric.cost, metric.costEstimated)} · ${duration(metric.durationMs)}` : ''}{outcome ? ` · ${outcome}` : ''}{answered && !own.length ? ' · answered' : ''}</small>
               </td></tr>
               {own.map((call) => {
                 const reported = reportedResult(trace.events, call.call_id);
