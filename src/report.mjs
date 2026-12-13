@@ -246,15 +246,15 @@ function redactSecretsSingleLine(input) {
   out = out.replace(REGISTRY_AUTH_TOKEN, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(CLI_SECRET_VALUE, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(OPENSSL_PASS, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
-  out = out.replace(OPENSSL_KEY, (match, prefix, double, single, bare) => {
-    const value = double ?? single ?? bare;
+  out = out.replace(OPENSSL_KEY, (match, prefix, escDouble, double, single, bare) => {
+    const value = escDouble ?? double ?? single ?? bare;
     if (!value) return match;
     count += 1;
     return `${prefix}[REDACTED]`;
   });
   if (CLOUD_SECRET_WRITE.test(out)) {
-    out = out.replace(CLOUD_SECRET_VALUE, (match, prefix, double, single, bare) => {
-      const value = double ?? single ?? bare;
+    out = out.replace(CLOUD_SECRET_VALUE, (match, prefix, escDouble, double, single, bare) => {
+      const value = escDouble ?? double ?? single ?? bare;
       // A reference, a file operand or a flag is not the secret itself.
       if (!value || /^[\[\]$@]/.test(value)) return match;
       count += 1;
@@ -268,8 +268,8 @@ function redactSecretsSingleLine(input) {
     return `${prefix}[REDACTED]`;
   });
   out = out.replace(SMB_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
-  out = out.replace(CURL_COOKIE, (match, prefix, double, single, bare) => {
-    const value = double ?? single ?? bare ?? '';
+  out = out.replace(CURL_COOKIE, (match, prefix, escDouble, double, single, bare) => {
+    const value = escDouble ?? double ?? single ?? bare ?? '';
     // The quoted forms carry a path too, so the `=` test is what separates a
     // cookie from a jar; a `$VAR` is a reference.
     if (!/[^=\s;]=[^=\s;]/.test(value)) return match;
@@ -282,12 +282,13 @@ function redactSecretsSingleLine(input) {
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   if (PASSPHRASE_CONTEXT.test(out)) {
-    out = out.replace(PASSPHRASE_FLAG, (match, prefix, double, single, bare) => {
+    out = out.replace(PASSPHRASE_FLAG, (match, prefix, escDouble, double, single, bare) => {
       // `--passphrase=`/= takes its value gluid to the flag and may quote it;
       // a value with a space reads to its closing quote.
-      if (!(double ?? single ?? bare)) return match;
+      const value = escDouble ?? double ?? single ?? bare;
+      if (!value) return match;
       // A quoted `"$GPG_PASS"` is a shell reference, not the passphrase.
-      if (/^"?\$/.test((double ?? single ?? bare).trim())) return match;
+      if (/^"?\$/.test(value.trim())) return match;
       count += 1;
       return `${prefix}[REDACTED]`;
     });
