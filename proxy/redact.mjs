@@ -834,6 +834,7 @@ const FLAG_SECRETS = [
   { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/, quoted: true },
   { flag: '-p', programs: /^conan$/, needs: /^(?:user|remote)$/ },
   { flag: '-t', programs: /^doctl$/ },
+  { flag: '--oauth2-bearer', programs: /^curl$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   // Glued (`-pSECRET`) and often quoted: `-p'a b c'`. Without `quoted` the
   // value stopped at the first space.
