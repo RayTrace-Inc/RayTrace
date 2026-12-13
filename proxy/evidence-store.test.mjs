@@ -747,3 +747,36 @@ test('comparison detail is incomplete until a pending tool turn finishes', () =>
   assert.equal(finished.status, 'completed');
   assert.equal(finished.captureComplete, true);
 }));
+
+test('the same prompt asked in two Claude Code sessions opens two turns, each with its own tool loop', () => withStore((store) => {
+  const system = { role: 'system', content: 'agent rules' };
+  const first = (id, text = 'run the tests') => store.recordExchange(exchange(id, [{ role: 'user', content: text }, system],
+    [{ type: 'function_call', call_id: `call-${id}`, name: 'Bash', arguments: '{}' }]));
+  const next = (id, call, text = 'run the tests') => store.recordExchange(exchange(id, [{ role: 'user', content: text }, system,
+    { role: 'assistant', content: [{ type: 'tool_use', id: call, name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: call, content: 'ok' }] }], []));
+  const turn = (id) => one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', id).turn_id;
+  first('a1'); next('a2', 'call-a1');
+  first('b1'); next('b2', 'call-b1');
+  assert.equal(turn('a1'), turn('a2'));
+  assert.equal(turn('b1'), turn('b2'));
+  assert.notEqual(turn('a1'), turn('b1'), 'a second run of the same prompt is its own turn');
+
+  // Different prompts interleaved keep their own loops.
+  first('c1', 'lint it'); first('d1', 'build it'); next('c2', 'call-c1', 'lint it'); next('d2', 'call-d1', 'build it');
+  assert.equal(turn('c1'), turn('c2'));
+  assert.equal(turn('d1'), turn('d2'));
+  assert.notEqual(turn('c1'), turn('d1'));
+  assert.equal(new Set([turn('a1'), turn('b1'), turn('c1'), turn('d1')]).size, 4);
+}));
+
+test('a background request between two sessions opens no turn and joins none', () => withStore((store) => {
+  const system = { role: 'system', content: 'agent rules' };
+  store.recordExchange(exchange('s1', [{ role: 'user', content: 'run the tests' }, system], []));
+  store.recordExchange(exchange('job', [{ role: 'user', content: 'Generate a concise, single-line task title of at most 36 characters\n\nUser prompt:\nrun the tests' }], []));
+  store.recordExchange(exchange('s2', [{ role: 'user', content: 'run the tests' }, system], []));
+  const turn = (id) => one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', id).turn_id;
+  assert.equal(turn('job'), null);
+  assert.notEqual(turn('s1'), turn('s2'));
+}));
+

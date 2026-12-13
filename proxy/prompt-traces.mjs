@@ -55,6 +55,13 @@ function stableItem(item) {
 
 const stablePrefix = (items) => JSON.stringify(items.map(stableItem));
 
+/** What follows the prompt in a request that continues its turn: the agent's
+ * own work, an assistant message, a call, a call's output or reasoning.
+ * Context an agent appends after the prompt (Claude Code lists its system text
+ * as a message there) is not work, so a session's first request is not taken
+ * for the continuation of an earlier session that began with the same words. */
+const isAgentWork = (item) => item?.role === 'assistant' || (typeof item?.type === 'string' && item.type !== 'message');
+
 export function promptInfo(payload) {
   const input = payload?.input ?? payload?.messages;
   if (typeof input === 'string') return !input.trim() || isBackgroundPrompt(input.trim()) ? null : { title: input.trim(), prefix: input, continuation: false };
@@ -67,7 +74,7 @@ export function promptInfo(payload) {
     if (isBackgroundPrompt(text)) return null;
     const title = text.replace(/<in-app-browser-context\b[^>]*>[\s\S]*?<\/in-app-browser-context>\s*/g, '').replace(/^## My request:\s*/, '').trim();
     if (!title) continue;
-    return { title, prefix: stablePrefix(input.slice(0, i + 1)), continuation: i < input.length - 1 };
+    return { title, prefix: stablePrefix(input.slice(0, i + 1)), continuation: input.slice(i + 1).some(isAgentWork) };
   }
   return null;
 }

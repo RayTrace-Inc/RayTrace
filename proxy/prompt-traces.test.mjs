@@ -98,3 +98,23 @@ test('Responses and Codex request shapes keep their keys', () => {
   assert.equal(promptInfo(loop).continuation, true);
   assert.equal(promptInfo({ input: 'plain string prompt' }).prefix, 'plain string prompt');
 });
+
+
+test('only the agent\'s own work after the prompt makes a request a continuation', () => {
+  const prompt = { role: 'user', content: [{ type: 'text', text: 'run the tests' }] };
+  const system = { role: 'system', content: 'agent rules' };
+  const continues = (...suffix) => promptInfo({ messages: [prompt, ...suffix] }).continuation;
+  assert.equal(continues(), false);
+  assert.equal(continues(system), false, 'system text the agent appends after the prompt');
+  assert.equal(continues(system, system), false);
+  assert.equal(continues({ role: 'developer', content: 'rules' }), false);
+  assert.equal(continues({ type: 'message', role: 'user', content: [{ type: 'input_text', text: '<environment_context>cwd</environment_context>' }] }), false);
+  assert.equal(continues(system, { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] }), true);
+  assert.equal(continues({ role: 'assistant', content: 'thinking out loud' }), true);
+  // Chat Completions and Responses shapes.
+  assert.equal(continues({ role: 'assistant', tool_calls: [{ id: 'c', type: 'function' }] }, { role: 'tool', tool_call_id: 'c', content: 'ok' }), true);
+  assert.equal(continues({ type: 'function_call', call_id: 'c', name: 'shell', arguments: '{}' }, { type: 'function_call_output', call_id: 'c', output: 'ok' }), true);
+  assert.equal(continues({ type: 'reasoning', summary: [] }), true);
+  assert.equal(continues({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }] }), true);
+});
