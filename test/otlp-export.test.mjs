@@ -170,13 +170,16 @@ test('writes OTLP to a file and to stdout through the CLI, with no endpoint set'
       session_started_at: '2026-01-01T00:00:00Z', provider: 'openai', route: '/v1/responses', method: 'POST',
       timestamp: '2026-01-01T00:00:00Z', completed_at: '2026-01-01T00:00:01Z',
       request: { payload: { model: 'gpt-fixture', input: [{ role: 'user', content: 'list files' }] } },
-      response: { status: 200, payload: { status: 'completed', output: [{ type: 'function_call', call_id: 'call_cli', name: 'bash', arguments: '{}' }] } } });
+      response: { status: 200, payload: { model: 'served-model', status: 'completed', output: [{ type: 'function_call', call_id: 'call_cli', name: 'bash', arguments: '{}' }] } } });
     const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('ex_otlp_cli').turn_id;
     writer.close();
     const stdoutRun = run(['export', turnId, '--format', 'otlp']);
     assert.equal(stdoutRun.status, 0, stdoutRun.stderr);
     const spans = JSON.parse(stdoutRun.stdout).resourceSpans[0].scopeSpans[0].spans;
     assert.equal(spans[0].kind, 2);
+    const model = spans.find(span => span.name.startsWith('chat '));
+    assert.equal(model.attributes.find(a => a.key === 'gen_ai.request.model')?.value.stringValue, 'gpt-fixture');
+    assert.equal(model.attributes.find(a => a.key === 'gen_ai.response.model')?.value.stringValue, 'served-model');
     assert.ok(spans.some((span) => span.name === 'execute_tool bash'));
     const out = join(dir, 'session.otlp.json');
     const fileRun = run(['export', turnId, '--format', 'otlp', '--output', out]);
@@ -225,6 +228,7 @@ test('the live export posts the real payload to a receiver and reports a bad one
     assert.equal(received[0].type, 'application/json');
     // It posted the export itself, not a summary of it.
     assert.deepEqual(JSON.parse(received[0].body), JSON.parse(content));
+    assert.doesNotMatch(received[0].body, /gen_ai\.response\.model/);
     assert.match(hints.join('\n'), /Sent to OTLP endpoint/);
     // Nothing in the payload or the message leaks the token that names the sandbox.
     assert.doesNotMatch(received[0].body, /Bearer|api-token/);
