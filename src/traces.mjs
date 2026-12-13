@@ -60,7 +60,14 @@ export function localPolicyResolver({ boxes = registry(), cwd = process.cwd() } 
   const load = (projectRoot) => { try { return loadFilePolicy({ projectRoot }); } catch { return null; } };
   return async (sandboxId) => {
     const root = sandboxId ? boxes[sandboxId]?.root : null;
-    return root ? { policy: load(root), workspaceRoot: '/workspace', homeDir: '/home/node' } : load(cwd);
+    // Both answers carry the roots. A bare policy let trace-view fall through to
+    // its own defaults, and for a trace whose id still looks like a sandbox's --
+    // a removed registry entry, a fork, a copied database -- those defaults are
+    // `/workspace` and `/home/node`, so a project on this machine was judged
+    // against a folder it does not have.
+    return root
+      ? { policy: load(root), workspaceRoot: '/workspace', homeDir: '/home/node' }
+      : { policy: load(cwd), workspaceRoot: cwd, homeDir: process.env.HOME };
   };
 }
 
