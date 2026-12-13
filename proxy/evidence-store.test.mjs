@@ -686,3 +686,37 @@ test('setEvalLabel rejects blank evidence identifiers, preserves call_id on upda
   assert.equal(updated.createdAt, '2026-01-02T00:00:00.000Z');
   assert.equal(updated.updatedAt, '2026-01-02T00:00:00.000Z');
 }));
+
+test('transcript identity follows the exchange even in a shared sandbox', () => withStore(async (store, dir) => {
+  const { exportDatasetCommand } = await import('../src/dataset-export.mjs');
+  const dbPath = join(dir, 'evidence.db');
+  for (const first of ['codex', 'claude-code']) {
+    const session = first === 'codex' ? SESSION : 'rtp-' + 'a'.repeat(32);
+    for (const provider of [first, first === 'codex' ? 'claude-code' : 'codex']) {
+      const row = exchange(first + provider, [PROMPT], provider === 'codex' ? [] : [CALL], { session });
+      row.provider = provider;
+      row.route = provider === 'codex' ? 'codex-hook' : '/claude-code/v1/messages';
+      row.request.headers = provider === 'codex' ? { 'user-agent': 'Codex CLI' } : null;
+      store.recordExchange(row);
+    }
+  }
+  const sdk = exchange('sdk', [PROMPT], [CALL], { session: 'sdk' });
+  sdk.provider = 'anthropic';
+  sdk.route = '/v1/messages';
+  sdk.request.headers = { 'user-agent': 'Anthropic/JS 0.68.0' };
+  store.recordExchange(sdk);
+  const lines = [];
+  await exportDatasetCommand({ agent: 'Claude Code' }, { dbPath, env: {}, stdout: { write: chunk => lines.push(chunk) } });
+  const records = lines.join('').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.deepEqual(records.map(r => r.provider), ['claude-code', 'claude-code']);
+  assert.equal(store.search({ q: 'kind:call agent:"Claude Code"' }).total, 2);
+  assert.equal(store.search({ q: 'kind:turn agent:Codex' }).total, 2);
+
+  // Simulate the previous index on disk, including a missing agent.
+  store.db.exec("UPDATE search_events SET agent = NULL WHERE provider = 'claude-code'");
+  const reopened = openEvidenceStore(dbPath);
+  try {
+    assert.equal(reopened.search({ q: 'kind:call agent:"Claude Code"' }).total, 2);
+    assert.equal(reopened.search({ q: 'provider:anthropic agent:"Claude Code"' }).total, 0);
+  } finally { reopened.close(); }
+}));
