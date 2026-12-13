@@ -15,6 +15,14 @@ function executionResult(output) {
     && (Number.isInteger(result.exit_code) || Number.isInteger(result.session_id)) ? result : null;
 }
 
+// Codex's runners put their own header before the command's output, ending at
+// an `Output:` line. Unified exec starts it with `Wall time:` (after an optional
+// `Chunk ID:`) and says `Process exited with code N`; the shell and apply_patch
+// tools (codex-rs `format_exec_output_for_model`) start it with `Exit code: N`
+// on the line before `Wall time:`.
+const RUNNER_HEADER_START = /^(?:(?:Chunk ID: [\w-]+|Exit code: -?\d+)\r?\n)?Wall time:/i;
+const RUNNER_EXIT_CODE = /^(?:Process exited with code|Exit code:) (-?\d+)\s*$/m;
+
 /** What the runner itself reported about a finished command: exit code and
  * wall time, from its header only (never from command output). Either field
  * is null when the runner did not state it -- including a command still
@@ -33,9 +41,9 @@ export function toolResultFacts(item) {
     return facts;
   }
   const text = outputText(output);
-  if (/^(?:Chunk ID: [\w-]+\r?\n)?Wall time:/i.test(text)) {
+  if (RUNNER_HEADER_START.test(text)) {
     const header = text.split(/^Output:\s*$/m)[0].slice(0, 1000);
-    const exit = header.match(/^Process exited with code (-?\d+)\s*$/m);
+    const exit = header.match(RUNNER_EXIT_CODE);
     if (!exit) return facts;
     facts.exitCode = Number(exit[1]);
     const wall = header.match(/^Wall time: ([\d.]+) seconds?\s*$/m);
@@ -95,8 +103,8 @@ export function toolResultStatus(item) {
   const text = outputText(output);
   // Read runner metadata only, never infer failure from file contents or logs.
   const header = text.split(/^Output:\s*$/m)[0].slice(0, 1000);
-  if (/^(?:Chunk ID: [\w-]+\r?\n)?Wall time:/i.test(text)) {
-    const exit = header.match(/^Process exited with code (-?\d+)\s*$/m);
+  if (RUNNER_HEADER_START.test(text)) {
+    const exit = header.match(RUNNER_EXIT_CODE);
     if (exit) return Number(exit[1]) === 0 ? 'Successful' : 'Failed';
     if (/^Process running with session ID /m.test(header)) return 'Still running';
   }

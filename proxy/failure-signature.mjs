@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 
 const ERRORISH = /error|failed|failure|exception|traceback|not found|no such|denied|enoent|eacces|eperm|econn|timeout|timed out|exit(?:ed)? (?:with )?code|panic|fatal|cannot|unable|invalid|syntaxerror|typeerror|referenceerror/i;
 
-const RUNNER_HEADER = /^(wall time:|process exited with code|process running with session|chunk id:|output:$|exit code -?\d+$)/i;
+const RUNNER_HEADER = /^(wall time:|process exited with code|process running with session|chunk id:|output:$|exit code:? -?\d+$|total output lines: \d+$)/i;
 
 function pickLine(text) {
   const all = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
