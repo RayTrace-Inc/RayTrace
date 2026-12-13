@@ -792,6 +792,36 @@ class BridgeFrontTests(unittest.TestCase):
             self.files['BRIDGE_FRONT'].write_text(text)
             self.assertIsNone(network.front_port())
 
+    def test_local_lima_topology_is_decoupled_from_dns_choice(self):
+        with tempfile.TemporaryDirectory() as td:
+            vm_resolv = Path(td) / 'resolv.conf'
+            with mock.patch.object(network, 'VM_RESOLV', vm_resolv):
+                self.assertFalse(network.is_local_lima())
+                # A systemd-resolved host that is not Lima must keep the gateway address.
+                vm_resolv.write_text('nameserver 10.0.0.2\n')
+                self.assertFalse(network.is_local_lima())
+                # Local Lima VM with 192.168.5.3 upstream DNS still uses Lima topology.
+                vm_resolv.write_text('nameserver 192.168.5.3\n')
+                self.assertTrue(network.is_local_lima())
+
+    def test_mechanics_bridge_falls_back_when_missing_or_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            bridge_file = Path(td) / 'bridge'
+            real_path = mechanics.Path
+            with mock.patch.object(mechanics, 'Path', lambda p: bridge_file if p == '/etc/raytace/bridge' else real_path(p)):
+                self.assertEqual(mechanics.bridge(), 'http://192.168.5.2:8799')
+                bridge_file.write_text('   \n')
+                self.assertEqual(mechanics.bridge(), 'http://192.168.5.2:8799')
+                bridge_file.write_text('http://172.30.60.1:8790\n')
+                self.assertEqual(mechanics.bridge(), 'http://172.30.60.1:8790')
+
+    def test_shell_exports_fresh_raytrace_broker(self):
+        with mock.patch.object(mechanics, 'bridge', return_value='http://192.168.5.2:8799'), \
+             mock.patch.object(mechanics.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run_mock:
+            mechanics.shell('sid-1')
+        cmd = run_mock.call_args[0][0]
+        self.assertIn('export RAYTRACE_BROKER="http://192.168.5.2:8799"', cmd[-1])
+
 
 class ForwarderUpstreamTests(unittest.TestCase):
     def setUp(self):
@@ -891,17 +921,48 @@ class AiderAgentTests(unittest.TestCase):
                 mock.patch('subprocess.run', side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
             self.assertEqual(mechanics.shell(SID, agent='aider'), 0)
         command = calls[0][-1]
-        # Token is read once and used for both the URL and OPENAI_API_KEY.
+        # The sandbox token authenticates the bridge URL, not the provider.
         self.assertIn('AIDER_TOK="$(cat /home/node/.raytace/sandbox-token)"', command)
         self.assertIn('/raytace/aider/${AIDER_TOK}/v1', command)
-        self.assertIn('export OPENAI_API_KEY="$AIDER_TOK"', command)
+        self.assertNotIn('export OPENAI_API_KEY="$AIDER_TOK"', command)
         # Provider keys are stripped so Aider cannot call providers directly.
         self.assertIn('-u ANTHROPIC_API_KEY', command)
         self.assertIn('-u OPENROUTER_API_KEY', command)
-        # An alias is passed so the proxy resolves the model (configurable via RAYTACE_OPENROUTER_MODELS).
-        self.assertIn('--model coder', command)
-        # Error path when bridge is unavailable.
+        self.assertIn('AIDER_MODEL="openai/${RAYTRACE_AIDER_MODEL#openai/}"', command)
+        self.assertIn('--model "$AIDER_MODEL"', command)
         self.assertIn('bridge token unavailable', command)
+        self.assertIn('set OPENAI_API_KEY', command)
+        self.assertIn('set RAYTRACE_AIDER_MODEL', command)
+
+    def test_aider_shell_requires_key_and_model_and_preserves_user_key(self):
+        calls = []
+        with mock.patch.object(mechanics, 'bridge', return_value='http://127.0.0.1:8799'), \
+                mock.patch('subprocess.run', side_effect=lambda cmd, **kw: (calls.append(cmd), mock.Mock(returncode=0))[1]):
+            mechanics.shell(SID, agent='aider')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            token = root / 'sandbox-token'
+            token.write_text('fixture-bridge-token')
+            aider = root / 'aider'
+            aider.write_text('#!/bin/sh\n[ "$OPENAI_API_KEY" = fixture-provider-key ] || exit 9\nprintf "fixture-aider %s\\n" "$*"\n')
+            aider.chmod(0o755)
+            command = calls[0][-1].replace('/home/node/.raytace/sandbox-token', str(token))
+            command = command.removesuffix('exec /bin/bash')
+            env = {**os.environ, 'PATH': f'{folder}:{os.environ["PATH"]}'}
+            env.pop('OPENAI_API_KEY', None)
+            env.pop('RAYTRACE_AIDER_MODEL', None)
+            missing_key = subprocess.run(['bash', '-c', command], env=env, text=True, capture_output=True)
+            self.assertIn('set OPENAI_API_KEY', missing_key.stderr)
+            self.assertNotIn('fixture-aider', missing_key.stdout)
+            env['OPENAI_API_KEY'] = 'fixture-provider-key'
+            missing_model = subprocess.run(['bash', '-c', command], env=env, text=True, capture_output=True)
+            self.assertIn('set RAYTRACE_AIDER_MODEL', missing_model.stderr)
+            self.assertNotIn('fixture-aider', missing_model.stdout)
+            for model in ('fixture-model', 'openai/fixture-model'):
+                env['RAYTRACE_AIDER_MODEL'] = model
+                launched = subprocess.run(['bash', '-c', command], env=env, text=True, capture_output=True)
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                self.assertIn('--model openai/fixture-model', launched.stdout)
 
 
 class StopAgentsTests(unittest.TestCase):

@@ -356,6 +356,17 @@ test('five user turns stay five turns while tool continuations share their turn'
   assert.deepEqual(all(store, 'SELECT sequence_number FROM agent_turns ORDER BY sequence_number').map((t) => t.sequence_number), [0, 1, 2, 3, 4]);
 }));
 
+test('a resumed Claude Code loop stays one turn when the prompt is resent as a plain string', () => withStore((store) => {
+  const earlier = [{ role: 'user', content: 'earlier question' }, { role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }] }];
+  store.recordExchange(exchange('first', [...earlier, { role: 'user', content: [{ type: 'text', text: 'run the tests', cache_control: { type: 'ephemeral' } }] }],
+    [{ type: 'function_call', call_id: 'c1', name: 'Bash', arguments: '{}' }]));
+  store.recordExchange(exchange('answer', [...earlier, { role: 'user', content: 'run the tests' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'failed', cache_control: { type: 'ephemeral' } }] }], []));
+  const turn = (id) => one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', id).turn_id;
+  assert.equal(turn('first'), turn('answer'), 'the answer stays with the call it reports on');
+}));
+
 test('catch-up jobs open no turn, so they never become the visible session', () => withStore((store) => {
   const recap = 'Write a brief catch-up for a user returning to this Codex task. In at most 40 words explain the objective. Recent conversation: User: Read package.json';
   store.recordExchange(exchange('actual', [{ role: 'user', content: 'Read package.json' }], [], { session: 'rtp-' + 'a'.repeat(32) }));
@@ -736,3 +747,36 @@ test('comparison detail is incomplete until a pending tool turn finishes', () =>
   assert.equal(finished.status, 'completed');
   assert.equal(finished.captureComplete, true);
 }));
+
+test('the same prompt asked in two Claude Code sessions opens two turns, each with its own tool loop', () => withStore((store) => {
+  const system = { role: 'system', content: 'agent rules' };
+  const first = (id, text = 'run the tests') => store.recordExchange(exchange(id, [{ role: 'user', content: text }, system],
+    [{ type: 'function_call', call_id: `call-${id}`, name: 'Bash', arguments: '{}' }]));
+  const next = (id, call, text = 'run the tests') => store.recordExchange(exchange(id, [{ role: 'user', content: text }, system,
+    { role: 'assistant', content: [{ type: 'tool_use', id: call, name: 'Bash', input: {} }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: call, content: 'ok' }] }], []));
+  const turn = (id) => one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', id).turn_id;
+  first('a1'); next('a2', 'call-a1');
+  first('b1'); next('b2', 'call-b1');
+  assert.equal(turn('a1'), turn('a2'));
+  assert.equal(turn('b1'), turn('b2'));
+  assert.notEqual(turn('a1'), turn('b1'), 'a second run of the same prompt is its own turn');
+
+  // Different prompts interleaved keep their own loops.
+  first('c1', 'lint it'); first('d1', 'build it'); next('c2', 'call-c1', 'lint it'); next('d2', 'call-d1', 'build it');
+  assert.equal(turn('c1'), turn('c2'));
+  assert.equal(turn('d1'), turn('d2'));
+  assert.notEqual(turn('c1'), turn('d1'));
+  assert.equal(new Set([turn('a1'), turn('b1'), turn('c1'), turn('d1')]).size, 4);
+}));
+
+test('a background request between two sessions opens no turn and joins none', () => withStore((store) => {
+  const system = { role: 'system', content: 'agent rules' };
+  store.recordExchange(exchange('s1', [{ role: 'user', content: 'run the tests' }, system], []));
+  store.recordExchange(exchange('job', [{ role: 'user', content: 'Generate a concise, single-line task title of at most 36 characters\n\nUser prompt:\nrun the tests' }], []));
+  store.recordExchange(exchange('s2', [{ role: 'user', content: 'run the tests' }, system], []));
+  const turn = (id) => one(store, 'SELECT turn_id FROM agent_exchanges WHERE id = ?', id).turn_id;
+  assert.equal(turn('job'), null);
+  assert.notEqual(turn('s1'), turn('s2'));
+}));
+

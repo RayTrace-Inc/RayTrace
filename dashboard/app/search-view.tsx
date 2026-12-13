@@ -11,6 +11,7 @@ import { api } from './api';
 import {
   applySubmittedQuery,
   bucketLabel,
+  bucketCoordinates,
   clearCustomRange,
   createSearchState,
   RANGES,
@@ -77,7 +78,7 @@ function StackedBars({ rows, series, bucketMs = 86_400_000, height = 110, onBuck
   const width = 720;
   const pad = 18;
   const max = Math.max(...rows.map((row) => series.reduce((sum, s) => sum + (row[s.key] ?? 0), 0)), 1);
-  const slot = (width - pad) / Math.max(rows.length, 1);
+  const { slot, centers } = bucketCoordinates(rows.map(row => row.t), bucketMs, width - pad);
   const barW = Math.max(Math.min(slot - 2, 42), 1);
   const plotH = height - 22;
   return <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} aria-label="Events over time"><title>Events over time</title>
@@ -90,10 +91,10 @@ function StackedBars({ rows, series, bucketMs = 86_400_000, height = 110, onBuck
         {series.map((s) => {
           const h = ((row[s.key] ?? 0) / max) * plotH;
           y -= h;
-          return h > 0 ? <rect key={s.key} x={pad + index * slot + (slot - barW) / 2} y={y} width={barW} height={h} fill={s.color} /> : null;
+          return h > 0 ? <rect key={s.key} x={pad + centers[index] - barW / 2} y={y} width={barW} height={h} fill={s.color} /> : null;
         })}
         {(index === 0 || index === rows.length - 1 || index === Math.floor(rows.length / 2)) &&
-          <text x={pad + index * slot + slot / 2} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{label}</text>}
+          <text x={pad + centers[index]} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{label}</text>}
       </g>;
     })}
   </svg>;
@@ -109,7 +110,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   const [searchState, setSearchState] = useState(() => createSearchState(initialQuery));
   const { input, query, range, custom, offset } = searchState;
   const lastExternalQuery = useRef(initialQuery);
-  const [result, setResult] = useState<SearchResult | null>(null);
+  const [result, setResult] = useState<(SearchResult & { requestedWindow: ReturnType<typeof bounds> }) | null>(null);
   const [signatures, setSignatures] = useState<Signature[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -136,7 +137,8 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
     activeRequest.current = controller;
     const mine = ++run.current;
     if (!silent) setLoading(true);
-    const { from, to } = bounds();
+    const requestedWindow = bounds();
+    const { from, to } = requestedWindow;
     const params = new URLSearchParams({ q: query, limit: '50', offset: String(offset) });
     if (from) params.set('from', String(from));
     if (to) params.set('to', String(to));
@@ -157,7 +159,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       const searchData = await searchRes.json() as SearchResult;
       const sigData = sigRes.ok ? await sigRes.json() as { signatures: Signature[] } : null;
       if (mine !== run.current) return;
-      setResult(searchData);
+      setResult({ ...searchData, requestedWindow });
       if (sigData) setSignatures(sigData.signatures ?? []);
       setError(null);
     } catch (caught) {
@@ -218,7 +220,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
       {histogram.length > 0 && <div className="rt-search-chart">
         <StackedBars rows={histogram} bucketMs={bucketMs} height={110}
           series={[{ key: 'other', color: '#c2caba', label: 'ok / unknown' }, { key: 'failed', color: '#b03a48', label: 'failed' }]}
-          onBucket={(t) => setSearchState((prev) => zoomToBucket(prev, t, bucketMs))} />
+          onBucket={(t) => setSearchState((prev) => zoomToBucket(prev, t, bucketMs, result.requestedWindow))} />
         <small>Grey ok/unknown, red failed. Click a bar to zoom to that window.</small>
       </div>}
 

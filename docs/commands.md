@@ -98,6 +98,8 @@ Cloud-only options include `--size`, `--env-profile`, `--inherit-git` and manage
 
 For local creation from a project, `--agent <name>` selects an agent. Run `raytrace sandbox shell [id] [--local] [--agent <name>]` to launch one in an existing sandbox. Names are `claude`, `codex`, `gemini`, `opencode`, `hermes`, and `aider`. Agent shortcuts can run without approval prompts. Use a plain shell if you want to launch the agent yourself.
 
+For Aider in a local sandbox, set `OPENAI_API_KEY` for the configured proxy route and `RAYTRACE_AIDER_MODEL` to a model ID supported by that route. Aider uses the OpenAI-compatible provider and the sandbox bridge; choose a model whose cost you accept.
+
 ### `--inherit` scopes (when using `--from <parent-id>`)
 
 `--inherit <scopes>` is an **exact comma-separated set** that **replaces** the defaults (it does not add to them):
