@@ -51,6 +51,21 @@ test('RT-BUG-016: SearchView keeps selected range and resets offset when clearin
   assert.match(searchViewSource, /AbortController/);
 });
 
+test('whole-day buckets retain their UTC date west of Greenwich', async () => {
+  const { bucketLabel } = await import('../dashboard/app/search-state.ts');
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = 'America/Los_Angeles';
+    const start = Date.UTC(2026, 11, 8);
+    const date = new Date(start).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    for (const days of [1, 7]) assert.equal(bucketLabel(start, days * 86_400_000), date + ' UTC');
+    assert.notEqual(bucketLabel(start, 3_600_000), bucketLabel(start + 3_600_000, 3_600_000));
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
 test('SearchView withFilter strips field aliases and bare failed tokens while keeping pipes', async () => {
   const { withFilter, bucketLabel } = await import('../dashboard/app/search-state.ts');
 
@@ -132,19 +147,4 @@ test('SearchView facet output retains the backend phrase and replaces only real 
   assert.deepEqual(after.filters, [{ field: 'outcome', value: 'ok', negated: false }]);
   assert.deepEqual(after.pipe, before.pipe);
   assert.deepEqual(after.errors, []);
-});
-
-test('whole-day buckets retain their UTC date west of Greenwich', async () => {
-  const { bucketLabel } = await import('../dashboard/app/search-state.ts');
-  const previous = process.env.TZ;
-  try {
-    process.env.TZ = 'America/Los_Angeles';
-    const start = Date.UTC(2026, 11, 8);
-    const date = new Date(start).toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' });
-    for (const days of [1, 7]) assert.equal(bucketLabel(start, days * 86_400_000), date + ' UTC');
-    assert.notEqual(bucketLabel(start, 3_600_000), bucketLabel(start + 3_600_000, 3_600_000));
-  } finally {
-    if (previous === undefined) delete process.env.TZ;
-    else process.env.TZ = previous;
-  }
 });

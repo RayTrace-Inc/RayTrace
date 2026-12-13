@@ -87,6 +87,7 @@ export function bucketLabel(t: number, bucketMs = 86_400_000): string {
   if (bucketMs % 86_400_000 === 0) {
     return start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' }) + ' UTC';
   }
+  if (bucketMs > 86_400_000) return start.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
   return start.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 }
 
