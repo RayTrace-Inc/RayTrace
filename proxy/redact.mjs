@@ -470,6 +470,7 @@ function redactSpacedFlags(text, bump) {
  * runs without `@` or `:` cannot backtrack.
  */
 function redactBasicAuth(text, bump) {
+  if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
   const CODE_AT = 64;
