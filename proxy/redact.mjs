@@ -116,6 +116,7 @@ export const DEFAULT_RULES = [
   { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { type: 'sendgrid_key', pattern: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
   { type: 'digitalocean_token', pattern: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
+  { type: 'doppler_token', pattern: /\bdp\.(?:st|ct|sa|pt|scim)\.(?:[a-z0-9_-]+\.)?[A-Za-z0-9_-]{24,}\b/g },
   { type: 'shopify_token', pattern: /\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
@@ -561,6 +562,8 @@ function redactBasicAuth(text, bump) {
 const FLAG_SECRETS = [
   // docker & friends: `-p` is a password only for `login`.
   { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/ },
+  { flag: '-p', programs: /^conan$/, needs: /^user$/ },
+  { flag: '-t', programs: /^doctl$/, needs: /^auth$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
   // mongosh and the MongoDB tools take the password glued, like mysql.
