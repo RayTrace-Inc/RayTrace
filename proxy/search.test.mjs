@@ -411,3 +411,19 @@ test('command groups use the first word across spaces and tabs', () => withStore
   assert.deepEqual(Object.fromEntries(chart.series.map((name, i) => [name, chart.rows[0][chart.seriesKeys[i]]])),
     { npm: 4, git: 1, '(none)': 1 });
 }));
+
+test('quoted date filters ignore surrounding whitespace before validation and day rounding', async () => {
+  await withStore(store => {
+    const row = exchange('padded-date-filter', [PROMPT], [CALL]);
+    store.recordExchange(row);
+    const day = row.timestamp.slice(0, 10);
+    const plain = store.search({ q: `before:${day}` });
+    assert.ok(plain.total > 0);
+    const padded = store.search({ q: `before:"  ${day} "` });
+    assert.equal(padded.total, plain.total);
+    assert.deepEqual(padded.errors, []);
+    const invalid = store.search({ q: 'after:" 2026-02-30 "' });
+    assert.equal(invalid.total, 0);
+    assert.match(invalid.errors.join(' '), /Invalid after date/);
+  });
+});
