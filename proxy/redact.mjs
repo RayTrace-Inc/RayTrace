@@ -138,6 +138,9 @@ export const DEFAULT_RULES = [
   { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{16,}\b/g },
   { type: 'slack_token', pattern: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g },
   { type: 'slack_webhook', pattern: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
+  { type: 'age_secret_key', pattern: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/g },
+  { type: 'square_token', pattern: /\bsq0(?:atp|csp)-[A-Za-z0-9_-]{22,}\b/g },
+  { type: 'mapbox_token', pattern: /\bsk\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g },
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   {
     type: 'aws_secret_access_key',

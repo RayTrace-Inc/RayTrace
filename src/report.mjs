@@ -41,6 +41,9 @@ const SECRETS = [
   /\bwhsec_[A-Za-z0-9]{16,}/g, // Stripe webhook signing secret
   /\bAIza[0-9A-Za-z_-]{35}/g, // Google API key
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g, // Slack webhook URL
+  /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/g, // age identity secret key
+  /\bsq0(?:atp|csp)-[A-Za-z0-9_-]{22,}\b/g, // Square access / OAuth token
+  /\bsk\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g, // Mapbox secret token
   /\bglpat-[A-Za-z0-9_-]{20,}/g, // GitLab personal access token
   /\bnpm_[A-Za-z0-9]{36}\b/g, // npm access token
   /\bhf_[A-Za-z0-9]{30,}\b/g, // Hugging Face token
