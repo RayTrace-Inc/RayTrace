@@ -39,3 +39,18 @@ test('a Claude Code answer cut off at max_tokens shows as an incomplete round tr
     assert.equal(completionFailed(done[0]), true);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a Claude Code API error message (isApiErrorMessage) is recorded as failed, not completed', () => {
+  const rows = exchangesFromTranscript([
+    { type: 'user', sessionId: SID, timestamp: at(0), message: { role: 'user', content: 'Run tests' } },
+    {
+      type: 'assistant',
+      sessionId: SID,
+      timestamp: at(1),
+      requestId: 'req_err',
+      isApiErrorMessage: true,
+      message: { id: 'msg_err', role: 'assistant', model: 'claude-sonnet-4-5', content: [{ type: 'text', text: 'API Error: 429 rate limit' }], stop_reason: null },
+    },
+  ], { final: true });
+  assert.equal(rows[0].response.payload.status, 'failed');
+});
