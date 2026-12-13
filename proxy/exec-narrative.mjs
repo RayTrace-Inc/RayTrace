@@ -446,7 +446,7 @@ export function attributeMarked(commands) {
  * both. Getting that wrong eats a real script name, which is the bug this
  * helper exists to avoid. */
 const VALUED_OPTIONS = new Set([
-  '--prefix', '--dir', '--workspace', '--filter', '--filter-prod',
+  '--prefix', '--dir', '--cwd', '--workspace', '--filter', '--filter-prod',
   '--reporter', '--registry', '--cache', '--userconfig', '--tag', '--omit',
   '--include', '--save-prefix', '--loglevel', '--depth', '--location', '--scope',
 ]);
@@ -460,6 +460,46 @@ function takesValue(arg, prog) {
   if (VALUED_OPTIONS.has(arg)) return true;
   return VALUED_SHORT_OPTIONS[prog]?.has(arg) === true;
 }
+/** Bun's own commands, named for what they do. Bun takes these before the
+ * package scripts, so `bun build ./index.ts` is the bundler and `bun test` the
+ * test runner whatever package.json says. Only the ones whose effect the
+ * sentence can state without reading further are here: `bun pm ls` and
+ * `bun pm cache` are the same word with different effects, and `bun -v` prints
+ * a version, so those fall through to null and show the command as written. */
+const BUN_BUILTIN = new Map([
+  ['build', 'bundled the project'],
+  ['remove', 'removed a dependency'],
+  ['rm', 'removed a dependency'],
+  ['uninstall', 'removed a dependency'],
+  ['update', 'updated the dependencies'],
+  ['upgrade', 'updated the dependencies'],
+  ['link', 'linked the package'],
+  ['unlink', 'unlinked the package'],
+  ['init', 'set up a new project'],
+  ['create', 'created a new project'],
+]);
+
+/** `bun run <name>` always means the script, even for a name a built-in has:
+ * that is the form Bun's docs give for the collision. The install and test
+ * verbs are still worth naming, because they read better than the generic
+ * form and are what people run most. */
+const BUN_RUN_PLAIN = new Map([
+  ['install', 'installed dependencies'],
+  ['i', 'installed dependencies'],
+  ['ci', 'installed dependencies'],
+  ['test', 'ran the test script'],
+  ['build', 'ran the build script'],
+]);
+
+/** `bun -e "…"` runs inline code, the way `node -e` does. The argument
+ * arrives as the shell passed it, so the quotes around it come off first. */
+function describeInlineBun(source) {
+  const script = source.replace(/^(["'])([\s\S]*)\1$/, '$2').trim();
+  const log = script.match(/^\s*console\.log\(\s*["']([^"']*)["']\s*\)\s*;?\s*$/);
+  if (log) return `printed "${clip(log[1], 40)}"`;
+  return 'ran an inline JavaScript script';
+}
+
 function bareWords(args, prog) {
   const words = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -684,6 +724,50 @@ function describeClause(clause) {
       }
       return sub ? (GIT_PLAIN[sub] ?? `ran git ${sub}`) : null;
     }
+    // bun is the one package manager whose own commands come *before* the
+    // package scripts: `bun build` is the bundler, `bun test` the test runner,
+    // and `bun remove` / `bun update` the dependency verbs, even when a script
+    // of that name exists (Bun's docs: use `bun run <script>` on a collision).
+    // Sharing npm's branch stated the opposite -- `bun build ./index.ts` became
+    // "ran the build script" when nothing was run from package.json, and
+    // `bun test` "ran the test script" when Bun's own runner ran. A wrong
+    // sentence is worse than a blank one, so these are named for what they are
+    // and a bare `bun <script>` is only a script when no built-in has the name.
+    case 'bun': {
+      const evalAt = args.findIndex((arg) => arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print');
+      if (evalAt >= 0) return describeInlineBun(args[evalAt + 1] ?? '');
+      const words = bareWords(args, prog);
+      const first = words[0];
+      if (!first) return null;
+      const run = first === 'run' || first === 'run-script';
+      if (run) {
+        const script = words[1];
+        if (!script) return null;
+        if (BUN_RUN_PLAIN.has(script)) return BUN_RUN_PLAIN.get(script);
+        return `ran the ${script} script`;
+      }
+      if (first === 'x' || first === 'exec' || first === 'bunx') {
+        return words[1] ? `ran ${words[1]} (via bun exec)` : null;
+      }
+      if (first === 'install' || first === 'i' || first === 'ci') return 'installed dependencies';
+      if (first === 'add') return words[1] ? `added the ${words.slice(1).join(', ')} ${words.length > 2 ? 'dependencies' : 'dependency'}` : 'installed dependencies';
+      // `bun pm` is a group, and its verbs differ: `pm ls` and `pm bin` only
+      // report, `pm cache rm` deletes and `pm pack` writes a tarball. Naming
+      // the group alone would say nothing, so only the reads are named and the
+      // rest show the command as written.
+      if (first === 'pm') {
+        const action = words[1];
+        if (action === 'ls' || action === 'list') return 'listed the installed packages';
+        if (action === 'bin') return 'printed the bin folder';
+        return null;
+      }
+      if (BUN_BUILTIN.has(first)) return BUN_BUILTIN.get(first);
+      if (first === 'test' || first === 't') return 'ran the tests';
+      // A path is a file Bun executes; anything else is a package script, which
+      // bun reaches without `run` only when no built-in has that name.
+      if (/\.(?:js|mjs|cjs|ts|mts|cts|jsx|tsx)$/.test(first)) return `ran ${shortPath(first)}`;
+      return `ran the ${first} script`;
+    }
     case 'npm': case 'yarn': case 'pnpm': {
       // `npm --prefix app run build` names the script after its options, so an
       // option that takes a value takes the value with it; reading the first
@@ -693,9 +777,9 @@ function describeClause(clause) {
       if (!script) return null;
       if (script === 'install' || script === 'i' || script === 'ci' || script === 'add') return 'installed dependencies';
       if (script === 'test') return 'ran the test script';
-      if (prog === 'npm' && (script === 'exec' || script === 'x')) {
+      if ((prog === 'npm' || prog === 'bun') && (script === 'exec' || script === 'x')) {
         const at = words.indexOf(script);
-        return words[at + 1] ? `ran ${words[at + 1]} (via npm exec)` : null;
+        return words[at + 1] ? `ran ${words[at + 1]} (via ${prog} exec)` : null;
       }
       return `ran the ${script} script`;
     }
