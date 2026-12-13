@@ -289,8 +289,12 @@ export function searchCommand(query = '', {
   }
 
   const { summary, hits, total } = result;
-  if (!hits.length) { console.log('No matching events.'); return result; }
+  if (!total) { console.log('No matching events.'); return result; }
   console.log(`Matches: ${total}  (failed: ${summary.failed}, mismatched: ${summary.mismatched}, http errors: ${summary.http_errors})\n`);
+  if (!hits.length) {
+    console.log('No events on this page. Use a smaller --offset.');
+    return result;
+  }
   for (const hit of hits) {
     const outcomeMismatch = hit.outcome_reported !== 'unknown' && hit.outcome_observed !== 'unknown' && hit.outcome_reported !== hit.outcome_observed;
     // The exit code can agree while the agent was told a different run time

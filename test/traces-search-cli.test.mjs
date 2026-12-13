@@ -203,6 +203,20 @@ test('raytrace search returns failure for fatal query errors in text and JSON', 
   assert.equal(json.status, 1);
 });
 
+test('search distinguishes an empty page from an empty result set', (t) => {
+  const home = makeFixture(t);
+  for (const offset of ['3', '4']) {
+    const args = ['search', 'kind:turn', '--offset', offset];
+    const text = runCli(home, args);
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /Matches: 3/);
+    assert.match(text.stdout, /No events on this page/);
+    const json = JSON.parse(runCli(home, [...args, '--json']).stdout);
+    assert.equal(json.total, 3);
+    assert.deepEqual(json.hits, []);
+  }
+});
+
 test('raytrace search keeps nonfatal warnings and empty results successful', (t) => {
   const home = makeFixture(t);
   const emptyQuery = 'tool:missing-preview-tool';
