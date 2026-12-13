@@ -23,4 +23,8 @@ test('failure normalization collapses Windows paths, temp dirs, (line,col), and 
   assert.equal(t1.signature, t2.signature);
 
   assert.equal(normalizeErrorLine('src/app.ts(12,34): error TS2304 (pid: 4821)'), 'src/app.ts(<n>,<n>): error ts2304 (pid=<n>)');
+
+  const e1 = failureSignature({ errorText: 'AssertionError: expected (1,2) got (3,4)', exitCode: 1, toolName: 'Bash' });
+  const e2 = failureSignature({ errorText: 'AssertionError: expected (9,9) got (7,7)', exitCode: 1, toolName: 'Bash' });
+  assert.notEqual(e1.signature, e2.signature);
 });
