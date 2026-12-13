@@ -237,3 +237,20 @@ test('command call with an activity fact carrying call_id reports join_pending i
   assert.equal(call.source, 'activity_fact');
   assert.equal(call.match_basis, 'id');
 }));
+
+
+test('ingestExecutions attributes unmarked executions for unified_exec, shell_command, and run_shell_command', () => withStore(async (store) => {
+  const t0 = Date.now() - 2_000;
+  recordCall(store, { spanId: 'span-uexec', callId: 'call_uexec', name: 'unified_exec', args: { cmd: 'npm test -- --grep auth' }, startedMs: t0 });
+  recordCall(store, { spanId: 'span-scmd', callId: 'call_scmd', name: 'shell_command', args: { command: 'git status --short --branch --untracked-files=all' }, startedMs: t0 + 10 });
+  recordCall(store, { spanId: 'span-gcmd', callId: 'call_gcmd', name: 'run_shell_command', args: { command: 'pytest -v tests/api/test_authentication.py' }, startedMs: t0 + 20 });
+
+  const events = [
+    toExecutionEvent({ event_id: 101, kind: 'exec_succeeded', pid: 401, ppid: 1, argv: ['/bin/bash', '-lc', 'npm test -- --grep auth'], container_id: CONTAINER, process_start_ns: NS(t0 + 100), timestamp_ns: NS(t0 + 100), cwd: '/workspace' }),
+    toExecutionEvent({ event_id: 102, kind: 'exec_succeeded', pid: 402, ppid: 1, argv: ['/bin/bash', '-lc', 'git status --short --branch --untracked-files=all'], container_id: CONTAINER, process_start_ns: NS(t0 + 110), timestamp_ns: NS(t0 + 110), cwd: '/workspace' }),
+    toExecutionEvent({ event_id: 103, kind: 'exec_succeeded', pid: 403, ppid: 1, argv: ['/bin/bash', '-lc', 'pytest -v tests/api/test_authentication.py'], container_id: CONTAINER, process_start_ns: NS(t0 + 120), timestamp_ns: NS(t0 + 120), cwd: '/workspace' }),
+  ];
+
+  const matches = await ingestExecutions(store, events, { sessionId: SESSION });
+  assert.equal(matches.size, 3);
+}));
