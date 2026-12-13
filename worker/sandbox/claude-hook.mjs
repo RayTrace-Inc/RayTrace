@@ -42,7 +42,10 @@ import { dirname, join, posix } from 'node:path';
 
 // The RayTrace CLI's sandbox bridge on the host, as projects.py set it on this
 // sandbox (Lima's address for the host when unset).
-const BROKER = `${process.env.RAYTRACE_BROKER || 'http://192.168.5.2:8799'}/raytace/ingest/claude-code`;
+let brokerFile = '';
+try { brokerFile = readFileSync('/etc/raytace/broker', 'utf8').trim(); } catch {}
+const BROKER_BASE = (brokerFile || process.env.RAYTRACE_BROKER || 'http://192.168.5.2:8799').replace(/\/+$/, '');
+const BROKER = `${BROKER_BASE}/raytace/ingest/claude-code`;
 const CHUNK = 512 * 1024; // even worst-case JSON escaping stays under 4 MiB
 // A subagent's calls are in its own transcript (<session>/subagents/agent-<id>.jsonl),
 // sent on their own path: a RayTrace without it answers 404 and never mixes them in.

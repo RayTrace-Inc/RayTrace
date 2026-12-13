@@ -8,7 +8,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const BROKER = `${process.env.RAYTRACE_BROKER || 'http://192.168.5.2:8799'}/raytace/ingest/codex`;
+let brokerFile = '';
+try { brokerFile = readFileSync('/etc/raytace/broker', 'utf8').trim(); } catch {}
+const BROKER_BASE = (brokerFile || process.env.RAYTRACE_BROKER || 'http://192.168.5.2:8799').replace(/\/+$/, '');
+const BROKER = `${BROKER_BASE}/raytace/ingest/codex`;
 const MAX_EVENT = 2_000_000;
 const home = process.env.HOME || '/home/node';
 const chunks = [];

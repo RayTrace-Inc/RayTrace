@@ -352,11 +352,9 @@ def install_claude_hooks(container, hook):
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/opt/raytace-codex/hook.mjs', codex_hook),
                           ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
-                          ('/etc/codex/hooks.json', CODEX_HOOKS),
-                          ('/etc/opencode/opencode.json', opencode_config(bridge(), tok)),
-                          ('/etc/hermes/config.yaml', hermes_config(bridge(), tok))):
+                          ('/etc/codex/hooks.json', CODEX_HOOKS)):
         write_as_root(container, path, content)
-    _stop_agents(container)
+    _refresh_bridge_configs(container, tok)
 
 def write_as_root(container, path, content):
     """A root-owned file inside a running sandbox, which its agent can read and not change."""
@@ -731,7 +729,7 @@ def exec_in_sandbox(sid, request, env_file=None):
     if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or not 1 <= max_output_bytes <= 1048576:
         raise ValueError('max_output_bytes must be an integer between 1 and 1048576')
     env_args = ['--env-file', str(env_file)] if env_file else []
-    cmd = ['docker', 'exec', *env_args, '-u', '1000', '-w', cwd, sid,
+    cmd = ['docker', 'exec', '--env', f'RAYTRACE_BROKER={bridge()}', *env_args, '-u', '1000', '-w', cwd, sid,
            'timeout', '-k', '5', str(timeout_seconds), *argv]
     if mode == 'stream':
         return subprocess.call(cmd, stdin=subprocess.DEVNULL)
@@ -1343,18 +1341,41 @@ def activity(container, since_ms=0, until_ms=0):
                 more.append(name)
     return {**found, 'more': more}
 
+BROKER_FILE = '/etc/raytace/broker'
+
+
+def gitconfig(bridge_url, token):
+    relay = bridge_url.rstrip('/')
+    return (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
+            f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
+
+
+def _refresh_bridge_configs(container, token='', bridge_url=None, write_gitconfig=True):
+    url = (bridge_url or bridge()).rstrip('/')
+    write_as_root(container, BROKER_FILE, url.encode())
+    write_as_root(container, '/etc/opencode/opencode.json', opencode_config(url, token))
+    write_as_root(container, '/etc/hermes/config.yaml', hermes_config(url, token))
+    if write_gitconfig and token and TOKEN.fullmatch(token):
+        write_home_files(container, [('', '.gitconfig', gitconfig(url, token))])
+    _stop_agents(container)
+
+
 def write_home_files(sid, files):
     """Files into the sandbox user's home, each (folder, name, bytes), the
     folders 0700 and the files 0600, owned by the agent user."""
     with io.BytesIO() as buffer:
         with tarfile.open(fileobj=buffer, mode='w') as archive:
             for folder, name, content in files:
-                if not re.fullmatch(r'\.?[A-Za-z0-9_-]{1,40}', folder) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,60}', name):
+                if (folder and not re.fullmatch(r'\.?[A-Za-z0-9_-]{1,40}', folder)) or name in ('.', '..') or not re.fullmatch(r'[A-Za-z0-9_.-]{1,60}', name):
                     raise ValueError('Invalid home file')
-                directory = tarfile.TarInfo(folder); directory.type = tarfile.DIRTYPE
-                directory.uid = directory.gid = 1000; directory.mode = 0o700
-                archive.addfile(directory)
-                entry = tarfile.TarInfo(folder+'/'+name); entry.uid = entry.gid = 1000
+                if folder:
+                    directory = tarfile.TarInfo(folder); directory.type = tarfile.DIRTYPE
+                    directory.uid = directory.gid = 1000; directory.mode = 0o700
+                    archive.addfile(directory)
+                    entry_name = folder + '/' + name
+                else:
+                    entry_name = name
+                entry = tarfile.TarInfo(entry_name); entry.uid = entry.gid = 1000
                 entry.mode = 0o600; entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
         run('docker', 'cp', '-a', '-', sid+':/home/node', input=buffer.getvalue())
@@ -1363,18 +1384,9 @@ def set_token(sid, token):
     """The token the sandbox's hook and external-service relay use, plus git relay config."""
     if not TOKEN.fullmatch(token):
         raise ValueError('Invalid sandbox token')
-    write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
-    write_as_root(sid, '/etc/opencode/opencode.json', opencode_config(bridge(), token))
-    write_as_root(sid, '/etc/hermes/config.yaml', hermes_config(bridge(), token))
-    relay = bridge().rstrip('/')
-    gitconfig = (f'[url "{relay}/raytace/external/github/"]\n\tinsteadOf = https://github.com/\n'
-                 f'[http "{relay}/"]\n\textraHeader = x-raytace-sandbox-token: {token}\n').encode()
-    with io.BytesIO() as buf:
-        with tarfile.open(fileobj=buf, mode='w') as tar:
-            info = tarfile.TarInfo('.gitconfig'); info.uid = info.gid = 1000; info.mode = 0o600; info.size = len(gitconfig)
-            tar.addfile(info, io.BytesIO(gitconfig))
-        run('docker', 'cp', '-a', '-', sid + ':/home/node', input=buf.getvalue())
-    _stop_agents(sid)
+    url = bridge().rstrip('/')
+    write_home_files(sid, [('.raytace', 'sandbox-token', token.encode()), ('', '.gitconfig', gitconfig(url, token))])
+    _refresh_bridge_configs(sid, token, url, write_gitconfig=False)
 
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""
@@ -1406,6 +1418,8 @@ def start(sid):
     hook = HOOKS / (sid+'.mjs')
     if hook.exists():
         install_claude_hooks(sid, hook.read_bytes())
+    else:
+        _refresh_bridge_configs(sid, _read_sandbox_token(sid))
     # The hook's list of restricted files goes the same way.
     if restricts:
         guardrails(sid, inspect(sid))

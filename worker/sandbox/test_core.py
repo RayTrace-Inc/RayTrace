@@ -936,5 +936,67 @@ class StopAgentsTests(unittest.TestCase):
         self.assertTrue(any('-u' in cmd and '1000' in cmd and any('opencode' in str(part) for part in cmd) for cmd in calls))
 
 
+class BridgeFreshnessTests(unittest.TestCase):
+    def test_set_token_writes_gitconfig_and_broker_file(self):
+        written_home = []
+        written_root = {}
+        with mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790/'), \
+                mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
+                mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                mock.patch.object(mechanics, '_stop_agents'):
+            mechanics.set_token(SID, 'a' * 48)
+        self.assertIn(('', '.gitconfig', mechanics.gitconfig('http://172.30.60.1:8790', 'a' * 48)), written_home)
+        self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
+
+    def test_start_refreshes_broker_and_gitconfig_without_claude_hook(self):
+        written_home = []
+        written_root = {}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                    mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {}}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'predates_collector', return_value=False), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                    mock.patch.object(mechanics, '_read_sandbox_token', return_value='b' * 48), \
+                    mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
+                    mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                    mock.patch.object(mechanics, '_stop_agents'):
+                mechanics.start(SID)
+        self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
+        self.assertIn(('', '.gitconfig', mechanics.gitconfig('http://172.30.60.1:8790', 'b' * 48)), written_home)
+
+    def test_start_skips_gitconfig_when_token_is_empty(self):
+        written_home = []
+        written_root = {}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(mechanics, 'HOOKS', root / 'hooks'), \
+                    mock.patch.object(mechanics, 'GUARDRAILS', root / 'guardrails'), \
+                    mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {}}}), \
+                    mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, 'predates_collector', return_value=False), \
+                    mock.patch.object(mechanics, 'remember'), \
+                    mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                    mock.patch.object(mechanics, '_read_sandbox_token', return_value=''), \
+                    mock.patch.object(mechanics, 'write_home_files', side_effect=lambda sid, files: written_home.extend(files)), \
+                    mock.patch.object(mechanics, 'write_as_root', side_effect=lambda sid, path, data: written_root.__setitem__(path, data)), \
+                    mock.patch.object(mechanics, '_stop_agents'):
+                mechanics.start(SID)
+        self.assertEqual(written_root[mechanics.BROKER_FILE], b'http://172.30.60.1:8790')
+        self.assertEqual(written_home, [])
+
+    def test_exec_in_sandbox_passes_fresh_raytrace_broker(self):
+        with mock.patch.object(mechanics, 'inspect', return_value={'State': {'Running': True}, 'Config': {'Labels': {'io.raytace.sandbox': '1'}}}), \
+                mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8790'), \
+                mock.patch('subprocess.call', return_value=0) as call_mock:
+            mechanics.exec_in_sandbox(SID, {'argv': ['echo', 'hi']})
+        cmd = call_mock.call_args[0][0]
+        self.assertIn('--env', cmd)
+        self.assertIn('RAYTRACE_BROKER=http://172.30.60.1:8790', cmd)
+
+
 if __name__ == '__main__':
     unittest.main()
