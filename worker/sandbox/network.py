@@ -169,7 +169,7 @@ def write_bridge(direct):
 if __name__ == '__main__':
     dns = resolver()
     _write_atomic(UPSTREAM, dns + '\n')
-    _write_atomic(RESOLV, f'nameserver {GATEWAY}\n', mode=0o644)
+    RESOLV.write_text(f'nameserver {GATEWAY}\n')
     if subprocess.run(['docker', 'network', 'inspect', 'raytace-egress'], stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
         run('docker', 'network', 'create', '--driver=bridge', '--subnet=172.30.60.0/24',
