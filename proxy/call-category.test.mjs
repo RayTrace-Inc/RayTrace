@@ -383,4 +383,9 @@ test('wrapper flags on sudo, env, timeout, and package managers do not hide the 
   assert.equal(categoryOf('yarn --cwd app test'), 'test');
   assert.equal(categoryOf('bash -eo pipefail -c "npm test"'), 'test');
   assert.equal(categoryOf('bash script.sh -c'), 'run');
+  assert.equal(categoryOf('pnpm -w test'), 'test');
+  assert.equal(categoryOf('pnpm -w install'), 'build');
+  assert.equal(categoryOf('npm --workspaces test'), 'test');
+  assert.equal(categoryOf('npm run --workspaces test'), 'test');
+  assert.equal(categoryOf('npm -w web test'), 'test');
 });

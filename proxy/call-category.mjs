@@ -271,7 +271,8 @@ const has = (args, ...flags) => args.some((arg) => flags.includes(arg));
 const SUDO_VALUE_FLAGS = new Set(['-u', '-g', '-C', '-D', '-R', '-T', '-U', '-p', '-r', '-t', '-h', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type']);
 const ENV_VALUE_FLAGS = new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']);
 const TIMEOUT_VALUE_FLAGS = new Set(['-k', '-s', '--kill-after', '--signal']);
-const PKG_VALUE_FLAGS = new Set(['-C', '--cwd', '--prefix', '-F', '--filter', '-w', '--workspace', '--workspaces', '--userconfig', '--cache', '--registry']);
+const PKG_VALUE_FLAGS = new Set(['-C', '--cwd', '--prefix', '-F', '--filter', '--workspace', '--userconfig', '--cache', '--registry']);
+const NPM_VALUE_FLAGS = new Set([...PKG_VALUE_FLAGS, '-w']);
 const stripFlags = (args, valued) => {
   const out = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -473,15 +474,16 @@ function programCategory(words) {
   if (program === 'deno') return ['test', 'lint', 'check'].includes(sub) ? 'test' : sub === 'fmt' ? 'edit' : sub === 'install' ? 'build' : 'run';
 
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
-    const pkgSub = firstPlain(args, PKG_VALUE_FLAGS);
+    const pkgFlags = program === 'npm' ? NPM_VALUE_FLAGS : PKG_VALUE_FLAGS;
+    const pkgSub = firstPlain(args, pkgFlags);
     if (!pkgSub) return program === 'yarn' ? 'build' : VAGUE;
     if (pkgSub === 'test' || pkgSub === 't') return 'test';
     if (pkgSub === 'start') return 'run';
     if (pkgSub === 'run' || pkgSub === 'run-script') {
-      const name = firstPlain(afterPlain(args, PKG_VALUE_FLAGS));
+      const name = firstPlain(afterPlain(args, pkgFlags), pkgFlags);
       return (name && (scriptCategory(name) ?? (SCRIPT_PATH.test(name) ? 'run' : null))) || VAGUE;
     }
-    if (['exec', 'dlx', 'x'].includes(pkgSub)) { const rest = afterPlain(args, PKG_VALUE_FLAGS); return rest.length ? programCategory(rest) : VAGUE; }
+    if (['exec', 'dlx', 'x'].includes(pkgSub)) { const rest = afterPlain(args, pkgFlags); return rest.length ? programCategory(rest) : VAGUE; }
     if (INSTALL_VERBS.has(pkgSub)) return 'build';
     // npm's own verbs. Without these every one was VAGUE, which surfaces as
     // `category: null` and puts the line to Jev, so the Tool column showed a
@@ -491,7 +493,7 @@ function programCategory(words) {
     // the word alone: `npm config set registry ...` edits the user's ~/.npmrc,
     // and deciding from `config` alone reported it as a read.
     if (program === 'npm' && (pkgSub === 'config' || pkgSub === 'cache' || pkgSub === 'pkg')) {
-      const verb = firstPlain(afterPlain(args, PKG_VALUE_FLAGS));
+      const verb = firstPlain(afterPlain(args, pkgFlags), pkgFlags);
       return ['set', 'delete', 'edit', 'add', 'rm', 'clean', 'fix'].includes(verb) ? 'write' : 'read';
     }
     // The lists below are npm's vocabulary, so they are gated on npm: yarn,
@@ -501,7 +503,7 @@ function programCategory(words) {
     // and node_modules, so the ask is decided by the word after it. A bare
     // `audit` reads, which is what people run most.
     if (program === 'npm' && pkgSub === 'audit') {
-      return ['fix', 'fix-up', 'fixpack'].includes(firstPlain(afterPlain(args, PKG_VALUE_FLAGS)) ?? '') ? 'build' : 'read';
+      return ['fix', 'fix-up', 'fixpack'].includes(firstPlain(afterPlain(args, pkgFlags), pkgFlags) ?? '') ? 'build' : 'read';
     }
     if (program === 'npm' && ['ls', 'll', 'la', 'outdated', 'view', 'info', 'show', 'why', 'fund', 'doctor',
       'repo', 'bugs', 'docs', 'home', 'search', 'query', 'help', 'prefix', 'root', 'bin', 'get', 'explain', 'ping',
