@@ -299,7 +299,9 @@ function splitShell(text, lonePipe = false) {
     const pair = text.slice(i, i + 2);
     if (!lonePipe && (pair === '&&' || pair === '||')) { parts.push(part); part = ''; i += 1; continue; }
     if (!lonePipe && (char === ';' || char === '\n')) { parts.push(part); part = ''; continue; }
-    if (lonePipe && char === '|' && pair !== '||') { parts.push(part); part = ''; continue; }
+    // `>|` is the noclobber override, not a pipe: the `|` belongs to the
+    // redirect and the file name follows it.
+    if (lonePipe && char === '|' && pair !== '||' && part.at(-1) !== '>') { parts.push(part); part = ''; continue; }
     part += char;
   }
   parts.push(part);
@@ -498,6 +500,13 @@ function stripRedirections(clause) {
     }
     while (out.length && /[0-9&]$/.test(out)) out = out.slice(0, -1);
     while (i + 1 < clause.length && (clause[i + 1] === '>' || clause[i + 1] === ' ' || clause[i + 1] === '\t')) i += 1;
+    // `>|` is the noclobber override: the same redirect as `>`, one more
+    // character. Skip the `|` so the file name after it is the target that
+    // gets dropped, not left behind as an argument of `ls`.
+    if (clause[i + 1] === '|') {
+      i += 1;
+      while (i + 1 < clause.length && (clause[i + 1] === ' ' || clause[i + 1] === '\t')) i += 1;
+    }
     i += 1;
     let inQuote = null;
     while (i < clause.length) {
@@ -536,6 +545,10 @@ function describeClause(clause) {
     }
     if (at !== -1) {
       while (clause[at] === '>' || clause[at] === ' ' || clause[at] === '\t') at += 1;
+      // `>|` is the noclobber override: the same write as `>`, one more
+      // character, and the `|` is the operator rather than part of the name.
+      if (clause[at] === '|') at += 1;
+      while (clause[at] === ' ' || clause[at] === '\t') at += 1;
       const target = shellWordAt(clause, at);
       if (target) return `wrote ${shortPath(target)}`;
     }
