@@ -42,6 +42,33 @@ function captureFailing(store, reported = FAILING) {
     [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }]));
 }
 
+test('average duration reports how many matching events were measured', async () => withStore((store, file) => {
+  const insert = store.db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, tool_name, outcome, outcome_reported, outcome_observed, duration_ms, indexed_at_ms)
+    VALUES (?, 'call', 1000, ?, 'unknown', 'unknown', 'unknown', ?, 1000)`);
+  insert.run('measured', 'Bash', 80);
+  insert.run('zero', 'Bash', 0);
+  insert.run('unmeasured', 'Bash', null);
+  insert.run('read', 'Read', null);
+
+  const query = 'kind:call | stats avg(duration) by tool';
+  const result = store.search({ q: query });
+  assert.deepEqual(result.rows, [
+    { key: 'Bash', value: 40, count: 3, sample_count: 2 },
+    { key: 'Read', value: null, count: 1, sample_count: 0 },
+  ]);
+
+  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+  const text = spawnSync(process.execPath, [cli, 'search', query], {
+    encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, RAYTRACE_HOME: dirname(file), RAYTRACE_NO_UPDATE_CHECK: '1' },
+  });
+  assert.ifError(text.error);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /Bash\s+40 \(2 of 3 events measured\)/);
+  assert.match(text.stdout, /Read\s+n\/a \(0 of 1 events measured\)/);
+}));
+
 test('parser: fields, phrases, negation, pipes, unknown fields', () => {
   const parsed = parseSearchQuery('outcome:failed tool:Bash "permission denied" -flaky exit:>=1 bogus:x');
   assert.deepEqual(parsed.filters, [
@@ -412,31 +439,4 @@ test('command groups use the first word across spaces and tabs', () => withStore
   const chart = store.search({ q: 'kind:call | timechart count by command' });
   assert.deepEqual(Object.fromEntries(chart.series.map((name, i) => [name, chart.rows[0][chart.seriesKeys[i]]])),
     { npm: 4, git: 1, '(none)': 1 });
-}));
-
-test('average duration reports how many matching events were measured', async () => withStore((store, file) => {
-  const insert = store.db.prepare(`INSERT INTO search_events
-    (id, kind, ts_ms, tool_name, outcome, outcome_reported, outcome_observed, duration_ms, indexed_at_ms)
-    VALUES (?, 'call', 1000, ?, 'unknown', 'unknown', 'unknown', ?, 1000)`);
-  insert.run('measured', 'Bash', 80);
-  insert.run('zero', 'Bash', 0);
-  insert.run('unmeasured', 'Bash', null);
-  insert.run('read', 'Read', null);
-
-  const query = 'kind:call | stats avg(duration) by tool';
-  const result = store.search({ q: query });
-  assert.deepEqual(result.rows, [
-    { key: 'Bash', value: 40, count: 3, sample_count: 2 },
-    { key: 'Read', value: null, count: 1, sample_count: 0 },
-  ]);
-
-  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
-  const text = spawnSync(process.execPath, [cli, 'search', query], {
-    encoding: 'utf8', timeout: 10_000,
-    env: { ...process.env, RAYTRACE_HOME: dirname(file), RAYTRACE_NO_UPDATE_CHECK: '1' },
-  });
-  assert.ifError(text.error);
-  assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /Bash\s+40 \(2 of 3 events measured\)/);
-  assert.match(text.stdout, /Read\s+n\/a \(0 of 1 events measured\)/);
 }));
