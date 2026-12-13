@@ -83,3 +83,37 @@ test('the home-directory rules behave the same way', () => {
   });
   assert.ok(violations.length > 0, 'a tar of ~/.ssh produced no violation');
 });
+
+// Review round 1: the optional-subtree form was applied to every `**` that was
+// not followed by `/`, not just a trailing one after a separator. A pattern
+// like `**` or `.env**` therefore stopped matching entirely -- for a deny rule,
+// every file they used to block became allowed.
+
+test('every other ** keeps the meaning it had before', () => {
+  const cases = [
+    ['**', 'src/a.js'],
+    ['**/**', 'src/a.js'],
+    ['**/secret**', 'secrets.yaml'],
+    ['.env**', '.env.local'],
+    ['logs/app**', 'logs/app.log'],
+  ];
+  for (const [pattern, path] of cases) {
+    assert.equal(actionFor(pattern, path), 'deny', `${pattern} stopped matching ${path}`);
+  }
+});
+
+test('a leading ** still reaches into subdirectories', () => {
+  // `**/secret**` is the shape a project-wide rule uses; it must match at any
+  // depth, exactly as it did.
+  assert.equal(actionFor('**/secret**', 'a/b/secrets.yaml'), 'deny');
+  assert.equal(actionFor('**/secret**', 'secret'), 'deny');
+});
+
+test('the subtree form applies only to a trailing ** after a separator', () => {
+  // `secrets/**` gets the optional-subtree form; `secrets**` does not, because
+  // its `**` is glued to the name rather than sitting after a separator.
+  assert.equal(actionFor('secrets/**', 'secrets'), 'deny');
+  assert.equal(actionFor('secrets**', 'secrets'), 'deny');
+  // A bare `**` is the whole tree, not "the empty path and below".
+  assert.equal(actionFor('**', 'anything/at/all.txt'), 'deny');
+});
