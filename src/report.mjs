@@ -62,6 +62,11 @@ const SECRETS = [
   /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g, // Telegram bot token, also in the Bot API URL
   /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g, // Discord webhook URL
   /\bya29\.[A-Za-z0-9_-]{30,}/g, // Google OAuth access token
+  /\bATATT3xFfGF0[A-Za-z0-9_-]{30,}\b/g, // Atlassian API token
+  /\bfigd_[A-Za-z0-9_-]{32,}\b/g, // Figma personal access token
+  /\bpcsk_[A-Za-z0-9_-]{32,}\b/g, // Pinecone API key
+  /\brnd_[A-Za-z0-9]{24,}\b/g, // Render API key
+  /\bnfp_[A-Za-z0-9]{32,}\b/g, // Netlify personal access token
   /(?<=\bAccountKey=)[A-Za-z0-9+/]{86}==/g, // Azure storage account key; the name stays
   /(?<=[?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/_-]{20,}={0,2}/gi, // pre-signed URL signature
 ];
