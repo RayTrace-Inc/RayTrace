@@ -70,6 +70,7 @@ const SECRETS = [
   /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g, // Tailscale auth/API key
   /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g, // Resend API key
   /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, // PyPI upload token
+  /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g, // LaunchDarkly SDK key
   /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, // HashiCorp Vault token
   /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g, // Telegram bot token, also in the Bot API URL
   /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g, // Discord webhook URL

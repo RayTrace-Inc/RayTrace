@@ -171,6 +171,7 @@ export const DEFAULT_RULES = [
   { type: 'resend_api_key', pattern: /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
+  { type: 'launchdarkly_sdk_key', pattern: /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
   { type: 'vault_token', pattern: /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, test: (match) => /\d/.test(match) },
   // Also inside the Bot API URL, where it follows `bot` with no word boundary:
   // api.telegram.org/bot<token>/sendMessage, api.telegram.org/file/bot<token>/...
