@@ -24,6 +24,22 @@ test('labels use actual user text and omit background title jobs and context-onl
   assert.equal(promptInfo({ input: [user('<in-app-browser-context source="ambient">metadata</in-app-browser-context>\n## My request:\nFix this')] }).title, 'Fix this');
 });
 
+test('the message Claude Code sends to resume after a max_tokens cutoff continues the turn instead of opening one', () => {
+  const resume = { role: 'user', content: 'Output token limit hit. Resume directly — no apology, no recap of what you were doing. Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.' };
+  const prompt = { role: 'user', content: 'Explain git branches' };
+  const cut = { role: 'assistant', content: [{ type: 'text', text: 'Git branches are' }] };
+  const first = promptInfo({ messages: [prompt] });
+  const second = promptInfo({ messages: [prompt, cut, resume] });
+  const third = promptInfo({ messages: [prompt, cut, resume, cut, resume] });
+  assert.equal(second.title, 'Explain git branches');
+  assert.equal(second.continuation, true);
+  assert.equal(second.prefix, first.prefix);
+  assert.equal(third.prefix, first.prefix);
+  assert.equal(third.continuation, true);
+  // A person's own prompt that is not that message still starts its own turn.
+  assert.equal(promptInfo({ messages: [prompt, cut, { role: 'user', content: 'Now explain rebasing' }] }).title, 'Now explain rebasing');
+});
+
 test('catch-up requests are excluded before selecting the latest visible session', () => {
   const recap = 'Write a brief catch-up for a user returning to this Codex task. In at most 40 words explain the objective. Recent conversation: User: Read package.json';
   assert.equal(promptInfo({ input: [context, user(recap)] }), null);

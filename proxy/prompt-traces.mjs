@@ -16,6 +16,9 @@ function isBackgroundPrompt(text) {
     (text.startsWith('Write a brief catch-up for a user returning to this Codex task.') && text.includes('Recent conversation:'));
 }
 
+/** The user message Claude Code sends to carry on after a max_tokens cutoff (see promptInfo). */
+const RESUME_AFTER_CUTOFF = /^Output token limit hit\. Resume directly\b/;
+
 /** A prompt as its author wrote it: without the tags Claude Code wraps
  * pasted text in, which would otherwise be the first line every view shows. */
 export function promptAsWritten(text) {
@@ -63,6 +66,9 @@ export function promptInfo(payload) {
     if (input[i]?.role !== 'user') continue;
     const text = textOf(input[i]).trim();
     if (!text || /^<(environment_context|permissions instructions|INSTRUCTIONS)>/i.test(text) || /^# AGENTS\.md instructions/i.test(text)) continue;
+    // After a max_tokens cutoff Claude Code asks the model to carry on with a user message of its own. It is the
+    // agent resuming the answer, not a new prompt, so the turn stays the one the person started.
+    if (RESUME_AFTER_CUTOFF.test(text)) continue;
     // Codex sends its background title-generation job as a user message too.
     if (isBackgroundPrompt(text)) return null;
     const title = text.replace(/<in-app-browser-context\b[^>]*>[\s\S]*?<\/in-app-browser-context>\s*/g, '').replace(/^## My request:\s*/, '').trim();
