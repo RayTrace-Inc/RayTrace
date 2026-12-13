@@ -1,0 +1,30 @@
+{
+  "name": "@raytrace-cli/adapters",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RayTrace L2 guest-kernel evidence adapters for third-party microVM sandboxes (E2B), in TypeScript/JavaScript, sealed the same as the Python adapters",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "^22.16.0 || >=24"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "peerDependencies": {
+    "e2b": ">=2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "e2b": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs",
+    "live:e2b": "node --disable-warning=ExperimentalWarning test/live-verify-e2b.mjs",
+    "fixtures": "python3 test/fixtures/make_python_bundle.py"
+  }
+}

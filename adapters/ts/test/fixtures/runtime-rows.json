@@ -1,0 +1,36 @@
+{
+  "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+  "runtime_events": [
+    { "kind": "exec_succeeded", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 41, "ppid": 1, "executable": "/bin/sh", "argv": ["/bin/sh", "-c", "python3 test_calc.py"],
+        "markers": { "RAYTRACE_CALL_ID": "call_00", "RAYTRACE_SESSION": "sess-ts" }, "timestamp_ns": "1000" } },
+    { "kind": "process_exit", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 41, "process_name": "sh", "exit_code": 0, "signal": null, "timestamp_ns": "1500" } },
+    { "kind": "exec_succeeded", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 42, "ppid": 1, "exe": "/usr/bin/python3", "argv": "[\"python3\", \"-c\", \"import sys; sys.exit(3)\"]",
+        "markers": { "RAYTRACE_CALL_ID": "call_01", "RAYTRACE_SESSION": "sess-ts" }, "time_ns": 2000 } },
+    { "kind": "process_exit", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 42, "proc": "python3", "exit_code": 3, "timestamp_ns": "2500" } },
+    { "kind": "exec_succeeded", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 43, "ppid": 1, "pathname": "/bin/sleep", "argv": ["sleep", "600"], "call_id": "call_02", "timestamp_ns": "3000" } },
+    { "kind": "process_exit", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 43, "process_name": "sleep", "exit_code": null, "signal": "SIGKILL", "timestamp_ns": "3500" } },
+    { "kind": "exec_succeeded", "container_id": "",
+      "body": { "pid": 44, "ppid": 43, "executable": "/usr/bin/touch", "argv": ["touch", "résumé ✓.txt"],
+        "markers": { "RAYTRACE_CALL_ID": "call_03" }, "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00", "timestamp_ns": "4000" } },
+    { "kind": "process_exit", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 44, "process_name": "touch", "exit_code": null, "signal": 15, "timestamp_ns": "4500" } },
+    { "kind": "exec_succeeded", "container_id": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      "body": { "pid": 99, "executable": "/bin/true", "argv": ["true"], "markers": { "RAYTRACE_CALL_ID": "call_00" } } },
+    { "kind": "network_connect", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "body": { "pid": 45, "host": "example.com" } }
+  ],
+  "facts": [
+    { "fact_id": "f1", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00", "kind": "file", "at_ns": "4100",
+      "body": { "kind": "file", "effect": "created", "path": "/workspace/résumé ✓.txt", "process": "touch", "pid": 44, "call_id": "call_03", "certainty": "observed" } },
+    { "fact_id": "f2", "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00", "kind": "network", "at_ns": "4200",
+      "body": { "effect": "connect", "host": "例え.jp", "ip": "93.184.216.34", "port": 443, "count": 2, "note": "🙂 not sealed" } },
+    { "fact_id": "f3", "container_id": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "kind": "file", "at_ns": "1",
+      "body": { "kind": "file", "path": "/elsewhere" } }
+  ]
+}

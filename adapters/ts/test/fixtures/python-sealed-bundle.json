@@ -1,0 +1,130 @@
+{
+  "assurance_level": "L2",
+  "bundle_sha256": "6a124e3b487b61923d00ee951f40d3e93047b9e068bf49977d5d576233dd0b31",
+  "collector_healthy": true,
+  "container_id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+  "event_counts": {
+    "exec_succeeded": 4,
+    "network_connect": 1,
+    "process_exit": 4
+  },
+  "execs": [
+    {
+      "argv": [
+        "/bin/sh",
+        "-c",
+        "python3 test_calc.py"
+      ],
+      "at_ns": "1000",
+      "call_id": "call_00",
+      "exe": "/bin/sh",
+      "pid": 41,
+      "ppid": 1,
+      "session_id": "sess-ts"
+    },
+    {
+      "argv": [
+        "python3",
+        "-c",
+        "import sys; sys.exit(3)"
+      ],
+      "at_ns": "2000",
+      "call_id": "call_01",
+      "exe": "/usr/bin/python3",
+      "pid": 42,
+      "ppid": 1,
+      "session_id": "sess-ts"
+    },
+    {
+      "argv": [
+        "sleep",
+        "600"
+      ],
+      "at_ns": "3000",
+      "call_id": "call_02",
+      "exe": "/bin/sleep",
+      "pid": 43,
+      "ppid": 1,
+      "session_id": null
+    },
+    {
+      "argv": [
+        "touch",
+        "r\u00e9sum\u00e9 \u2713.txt"
+      ],
+      "at_ns": "4000",
+      "call_id": "call_03",
+      "exe": "/usr/bin/touch",
+      "pid": 44,
+      "ppid": 43,
+      "session_id": null
+    }
+  ],
+  "exits": [
+    {
+      "at_ns": "1500",
+      "exit_code": 0,
+      "pid": 41,
+      "process": "sh",
+      "signal": null
+    },
+    {
+      "at_ns": "2500",
+      "exit_code": 3,
+      "pid": 42,
+      "process": "python3",
+      "signal": null
+    },
+    {
+      "at_ns": "3500",
+      "exit_code": null,
+      "pid": 43,
+      "process": "sleep",
+      "signal": "SIGKILL"
+    },
+    {
+      "at_ns": "4500",
+      "exit_code": null,
+      "pid": 44,
+      "process": "touch",
+      "signal": 15
+    }
+  ],
+  "facts": [
+    {
+      "call_id": "call_03",
+      "certainty": "observed",
+      "command": null,
+      "count": 1,
+      "effect": "created",
+      "fact_id": "f1",
+      "guard": null,
+      "host": null,
+      "ip": null,
+      "kind": "file",
+      "path": "/workspace/r\u00e9sum\u00e9 \u2713.txt",
+      "pid": 44,
+      "port": null,
+      "process": "touch"
+    },
+    {
+      "call_id": null,
+      "certainty": null,
+      "command": null,
+      "count": 2,
+      "effect": "connect",
+      "fact_id": "f2",
+      "guard": null,
+      "host": "\u4f8b\u3048.jp",
+      "ip": "93.184.216.34",
+      "kind": "network",
+      "path": null,
+      "pid": null,
+      "port": 443,
+      "process": null
+    }
+  ],
+  "provider": "e2b",
+  "sandbox_id": "sbx-fixture",
+  "session_id": "sess-ts"
+}
