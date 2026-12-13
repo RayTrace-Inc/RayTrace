@@ -14,7 +14,7 @@ import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { safeOneLine as oneLine } from './text-safe.mjs';
-import { PROVIDER_TOKENS, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
+import { DEFAULT_RULES, PROVIDER_TOKENS, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -111,7 +111,7 @@ const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?t
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
 // long command text cannot trigger backtracking.
-const EXTENDED_NAMED_SECRET = /((?<![A-Za-z0-9])(?:pass(?:phrase)?|pw|credentials?|(?:private|encryption|signing|master|hmac|jwt|secret)[_-]?key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
+const EXTENDED_NAMED_SECRET = /((?<![A-Za-z0-9])(?:pass(?:phrase)?|pw|credentials?|(?:private|encryption|signing|master|hmac|jwt|secret)[_-]?key(?:[_-]?base)?)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
 const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?token|token|secret|password|passwd|pwd|private[_-]?key|signing[_-]?key|encryption[_-]?key|hmac[_-]?key|jwt[_-]?key|master[_-]?key|secret[_-]?key|credentials?|pass(?:phrase)?|pw))\\{0,4}"?\s*:\s*\\{0,4}"?)(?!\[REDACTED|\$)[^\s"'&\\]{8,}/gi;
 // The same names as a command-line flag with a space: `--token VALUE`. A
 // `$VAR` or `${VAR}` is a reference, not a secret, so it stays readable.
@@ -277,6 +277,30 @@ const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|-
 const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
+// The trace redactor's credential-file rules (#564): a `.netrc` password, a
+// Docker config.json `auth`, a Maven/NuGet XML password. Taken from
+// proxy/redact.mjs itself so the report can't drift from the trace again (#723).
+const CREDENTIAL_FILE_RULES = DEFAULT_RULES
+  .filter((rule) => ['netrc_password', 'docker_auth', 'xml_password'].includes(rule.type) && rule.group)
+  .map((rule) => ({ ...rule, pattern: new RegExp(rule.pattern.source, rule.pattern.flags.includes('d') ? rule.pattern.flags : `${rule.pattern.flags}d`) }));
+
+/** Masks a rule's capture group, the way the trace redactor applies it. */
+function maskRuleGroup(text, { pattern, group, test }, bump) {
+  pattern.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  for (let m; (m = pattern.exec(text)) !== null;) {
+    if (m[0].length === 0) { pattern.lastIndex += 1; continue; }
+    const span = m.indices?.[group];
+    const secret = m[group];
+    if (!secret || !span || secret.startsWith('[REDACTED') || (test && !test(secret))) continue;
+    bump();
+    out += text.slice(cursor, span[0]) + '[REDACTED]';
+    cursor = span[1];
+  }
+  return cursor > 0 ? out + text.slice(cursor) : text;
+}
+
 export function redactSecrets(text) {
   let count = 0;
   const out = withLineContinuations(String(text ?? ''), (normalized) => {
@@ -316,6 +340,7 @@ function redactSecretsSingleLine(input) {
     if (sgl != null) return match.endsWith("'") ? `${prefix}'[REDACTED]'` : `${prefix}'[REDACTED]`;
     return `${prefix}[REDACTED]`;
   };
+  for (const rule of CREDENTIAL_FILE_RULES) out = maskRuleGroup(out, rule, () => { count += 1; });
   out = out.replace(NAMED_SECRET, (match, name, dbl, sgl, bare) => {
     const val = dbl ?? sgl ?? bare;
     if (!val || /^\[REDACTED/i.test(val) || ENV_REF.test(val) || PLACEHOLDER_VAL.test(val)) return match;
