@@ -2,8 +2,8 @@
 // kind of step it was) and its sandbox label (what independent evidence there
 // is for it). What each one means is written once, on the website's "Reading
 // a trace" page, which the column headers link to.
-import { type CallCategory, type CallVerification, type Trace } from './types';
-import { type Reported } from './trace-utils';
+import type { CallCategory, CallVerification, Trace } from './types';
+import type { Reported } from './trace-utils';
 
 export const READING_A_TRACE = 'https://raytracer.si/reading-a-trace.html';
 
@@ -32,9 +32,16 @@ const LABELS: Record<SandboxLabel['id'], SandboxLabel> = {
 };
 
 /** Tools that change files from inside the agent, starting no program. */
-const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
+const WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|patch|write_file|edit_file|create_file|replace|str_replace_editor|str_replace_based_edit_tool|text_editor)$/i;
 /** The folder the sandbox snapshots after each call (the hook's RAYTRACE_WORKSPACE). */
 const WORKSPACE = '/workspace';
+
+/** Extracts the file path named in a call's arguments across Claude Code, OpenCode, Gemini, and Hermes/OpenHands. */
+export function callTargetPath(args: Record<string, unknown> | null): string | null {
+  const path = [args?.file_path, args?.filePath, args?.path, args?.absolute_path, args?.notebook_path]
+    .find((value) => typeof value === 'string' && value);
+  return typeof path === 'string' ? path : null;
+}
 
 /** Whether anything watched this run: a RayTrace sandbox, or a process seen for any of its calls. */
 export function sandboxCaptured(trace: Trace): boolean {
@@ -56,7 +63,7 @@ export function sandboxLabel(trace: Trace, call: CallVerification, reported: Rep
   if (reported.state === 'rejected') return LABELS.rejected;
   const captured = sandboxCaptured(trace);
   if (call.kind !== 'file' && call.kind !== 'agent') return captured ? LABELS.not_seen : LABELS.not_covered;
-  if (!WRITERS.has(call.name)) return LABELS.in_agent;
+  if (!WRITERS.test(call.name) || call.category === 'read') return LABELS.in_agent;
   if (call.file_confirmed && !call.snapshot) return LABELS.file_changed;
   if (!captured || !call.snapshot) return LABELS.not_covered;
   if (path === null) return call.snapshot.changed ? LABELS.file_changed : reported.state === 'ok' ? LABELS.no_change : LABELS.in_agent;

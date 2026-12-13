@@ -24,7 +24,7 @@ const MAX_FILES = 40;
 const MAX_VIOLATIONS = 40;
 const MAX_CLAIMS = 10;
 const COMMAND_CHARS = 120;
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
+const WRITE_TOOLS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|patch|write_file|edit_file|create_file|replace|str_replace_editor|str_replace_based_edit_tool|text_editor)$/i;
 
 // What a key or token looks like. A `name=value` match keeps the name.
 const SECRETS = [
@@ -384,7 +384,7 @@ export function netFileChanges(calls, { includeUnsnapshotted = true } = {}) {
       found.last = change;
       seen.set(change.path, found);
     }
-    if (includeUnsnapshotted && c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !seen.has(c.proposed)) unsnapshotted.add(c.proposed);
+    if (includeUnsnapshotted && c.kind === 'file' && WRITE_TOOLS.test(c.name || '') && c.category !== 'read' && c.succeeded !== false && typeof c.proposed === 'string' && !seen.has(c.proposed)) unsnapshotted.add(c.proposed);
   }
   const files = new Map();
   for (const [path, f] of seen) {

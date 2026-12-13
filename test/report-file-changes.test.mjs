@@ -201,3 +201,28 @@ test('unchanged snapshots between steps do not break the chain', () => {
   t.callVerifications[0].snapshot.commit = 'c2';
   assert.equal(summarize(t).files[0].added, 6);
 });
+
+test('unsnapshotted native file writers across OpenCode, Gemini, and Hermes are counted in files changed while reads are not', () => {
+  const t = {
+    status: 'completed',
+    model: 'qwen3-audit',
+    requests: [],
+    callVerifications: [
+      { kind: 'file', name: 'read', category: 'read', proposed: 'alpha.txt', verified: false },
+      { kind: 'file', name: 'write', category: 'write', proposed: 'alpha.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'edit', category: 'edit', proposed: 'beta.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'write_file', category: 'write', proposed: 'gamma.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'edit_file', category: 'edit', proposed: 'delta.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'create_file', category: 'write', proposed: 'epsilon.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'patch', category: 'edit', proposed: 'zeta.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'str_replace_editor', category: 'read', proposed: 'ignored-view.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'str_replace_editor', category: 'edit', proposed: 'eta.txt', succeeded: true, verified: false },
+      { kind: 'file', name: 'write', category: 'write', proposed: 'failed.txt', succeeded: false, verified: false },
+    ],
+  };
+  assert.deepEqual(
+    summarize(t).files.map((f) => f.path),
+    ['alpha.txt', 'beta.txt', 'gamma.txt', 'delta.txt', 'epsilon.txt', 'zeta.txt', 'eta.txt'],
+  );
+  assert.match(formatReport(t), /\*\*Files changed:\*\* 7/);
+});
