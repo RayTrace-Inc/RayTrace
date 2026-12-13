@@ -93,7 +93,8 @@ export function isStructuredToolError(content: unknown): boolean {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
   const keys = Object.keys(parsed);
-  if (!keys.every((key) => key === 'error' || key === 'content') || !Array.isArray(parsed.content)) return false;
+  if (keys.length !== 2 || !keys.includes('error') || !keys.includes('content')) return false;
+  if (!Array.isArray(parsed.content) || parsed.content.length !== 0) return false;
   const err = parsed.error as Record<string, unknown> | null;
   return Boolean(err && typeof err === 'object' && !Array.isArray(err)
     && typeof err.type === 'string' && err.type.length > 0

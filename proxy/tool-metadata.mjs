@@ -265,7 +265,7 @@ function opencodeShellResult(output) {
 /** True when `output` is OpenCode's structured tool-error JSON envelope
  * (`{"error":{"type":"...","message":"..."},"content":[]}`), used when non-shell
  * tools fail or are cancelled without setting `is_error`. */
-function opencodeToolError(output) {
+export function opencodeToolError(output) {
   let parsed = output && typeof output === 'object' && !Array.isArray(output) ? output : null;
   if (!parsed && typeof output === 'string') {
     const trimmed = output.trim();
@@ -274,7 +274,8 @@ function opencodeToolError(output) {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
   const keys = Object.keys(parsed);
-  if (!keys.every((key) => key === 'error' || key === 'content') || !Array.isArray(parsed.content)) return false;
+  if (keys.length !== 2 || !keys.includes('error') || !keys.includes('content')) return false;
+  if (!Array.isArray(parsed.content) || parsed.content.length !== 0) return false;
   const err = parsed.error;
   return Boolean(err && typeof err === 'object' && !Array.isArray(err)
     && typeof err.type === 'string' && err.type.length > 0

@@ -22,7 +22,7 @@ import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { initializeEvidenceDatabase, verifyEvidenceDatabase } from './init-evidence-db.mjs';
 import { promptInfo } from './prompt-traces.mjs';
-import { TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
+import { opencodeToolError, TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
 import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extractFilePaths, pathsFromText, commandTextOf, clipText, runSearch, topFailureSignatures } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
@@ -303,14 +303,23 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     }
     const missing = (sql) => q(sql).all();
     const calls = missing(`SELECT c.id FROM agent_tool_calls c WHERE NOT EXISTS (SELECT 1 FROM search_events se WHERE se.id = 'call:' || c.id)`);
+    const staleOpencodeCalls = missing(`SELECT c.id, p.content FROM search_events se
+      JOIN agent_tool_calls c ON se.id = 'call:' || c.id
+      JOIN agent_payloads p ON p.sha = c.reported_result_sha
+      WHERE se.kind = 'call' AND se.agent = 'OpenCode' AND se.outcome_reported != 'failed'`)
+      .filter((row) => {
+        const resultItem = fromJson(row.content);
+        return resultItem && opencodeToolError(resultItem.output ?? resultItem.content);
+      });
     const turns = missing(`SELECT t.id FROM agent_turns t WHERE NOT EXISTS (SELECT 1 FROM search_events se WHERE se.id = 'turn:' || t.id)`);
     const errors = missing(`SELECT rowid, * FROM proxy_errors pe WHERE NOT EXISTS (SELECT 1 FROM search_events se WHERE se.id = 'proxy_error:' || pe.rowid)`);
-    if (!calls.length && !turns.length && !errors.length) return 0;
+    if (!calls.length && !staleOpencodeCalls.length && !turns.length && !errors.length) return 0;
     return transaction(() => {
       for (const call of calls) indexCall(call.id);
+      for (const call of staleOpencodeCalls) indexCall(call.id);
       for (const turn of turns) indexTurn(turn.id);
       for (const row of errors) indexProxyErrorRow(row);
-      return calls.length + turns.length + errors.length;
+      return calls.length + staleOpencodeCalls.length + turns.length + errors.length;
     });
   }
 

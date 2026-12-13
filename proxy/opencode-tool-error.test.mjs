@@ -32,6 +32,8 @@ test('non-envelope JSON and file text mentioning error JSON stay non-failures', 
   for (const content of [
     `Read file /app/fixture.json, lines 1-1\n1: ${EXECUTION_ERR}`,
     JSON.stringify({ error: { type: 'tool.execution', message: 'fail' }, content: [], extra: 1 }),
+    JSON.stringify({ error: { type: 'tool.execution', message: 'fail' }, content: ['nonempty'] }),
+    JSON.stringify({ error: { type: 'tool.execution', message: 'fail' } }),
     JSON.stringify({ error: 'something went wrong', content: [] }),
     JSON.stringify({ error: { type: '', message: 'msg' }, content: [] }),
     JSON.stringify({ error: { type: 'tool.execution', message: '' }, content: [] }),
@@ -141,7 +143,18 @@ test('recorded OpenCode turn: search, trace-view, recap, dashboard reportedResul
     const diff = firstDifference(traceOk, trace);
     assert.equal(diff?.summary, "Step 1: the tool's reported error status changed.");
 
+    // Simulate a pre-fix indexed DB where OpenCode error calls were indexed as 'ok'
+    store.db.prepare("UPDATE search_events SET outcome = 'ok', outcome_reported = 'ok', error_text = NULL WHERE id LIKE 'call:%'").run();
+    store.db.prepare("UPDATE search_events SET outcome = 'ok' WHERE id LIKE 'turn:%'").run();
+    assert.equal(store.search({ q: 'kind:call outcome:failed' }).total, 0);
     store.close();
+
+    // Reopening writable automatically heals stale OpenCode search rows
+    const reopened = openEvidenceStore(join(dir, 'evidence.db'));
+    const healed = reopened.search({ q: 'kind:call outcome:failed' });
+    assert.equal(healed.total, 1);
+    assert.equal(healed.hits[0].outcome_reported, 'failed');
+    reopened.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
