@@ -303,7 +303,8 @@ function redactAssignments(text, bump) {
     // A nested blob -- `token= client_secret:="..."` -- is not one value, so it
     // keeps the strict test and stays readable.
     const flat = !/[=:"']/.test(value);
-    const credentialish = /pass|pwd/i.test(nameOnly) || CREDENTIAL_ONLY_FLAG.test(nameOnly);
+    const isFlag = text.charCodeAt(nameStart) === 45; // '-'
+    const credentialish = /pass|pwd/i.test(nameOnly) || (isFlag && CREDENTIAL_ONLY_FLAG.test(nameOnly));
     const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (credentialish && flat
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
       : looksLikeSecretValue(value));

@@ -91,3 +91,13 @@ test('the report redactor and the proxy redactor agree on these flags', async ()
     assert.equal(redactSecrets(command).text.includes(PASSPHRASE), false, `report leaked ${flag}`);
   }
 });
+
+test('bare assignments in code keep the strict test and stay readable', () => {
+  for (const line of [
+    'const token = response.token;',
+    'token: csrfToken,',
+    "fetch(url, { credentials: 'same-origin' })",
+  ]) {
+    assert.equal(redact(line).text, line);
+  }
+});
