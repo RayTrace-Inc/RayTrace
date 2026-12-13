@@ -530,12 +530,30 @@ function stripShellComment(clause) {
   let quote = null;
   for (let i = 0; i < clause.length; i += 1) {
     const ch = clause[i];
-    if (quote) { if (ch === quote) quote = null; continue; }
+    if (quote) {
+      // Inside double quotes a backslash escapes the next character, so `\"`
+      // does not close the string. Inside single quotes it is literal.
+      if (quote === '"' && ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch === '\\') { i += 1; continue; }
     if (ch === '#' && (i === 0 || /\s/.test(clause[i - 1]))) return clause.slice(0, i);
   }
   return clause;
+}
+
+/**
+ * Cuts a shell comment off a whole command line, before it is split on `;` and
+ * friends. `cat f.txt # then; rm -rf build` has no second command: the `;` and
+ * everything after it are comment text. Splitting first would narrate a delete
+ * that never ran, so the comment comes off at the top level.
+ */
+function stripCommandComment(command) {
+  const text = String(command ?? '');
+  const cut = stripShellComment(text);
+  return cut.length === text.length ? cut : cut;
 }
 
 function describeClause(rawClause) {
@@ -780,6 +798,11 @@ export function describeCommand(command) {
     if (words.length === 1 && /\s/.test(words[0])) text = words[0].trim();
   }
   if (!text) return null;
+  // A shell comment ends the command, `;` and all: `cat f.txt # then; rm -rf
+  // build` runs one command, not two. Cut it before splitting, so the clause
+  // splitter cannot read the comment's separators as further commands.
+  text = stripCommandComment(text);
+  if (!text.trim()) return null;
   // `for c in npm yarn pnpm; do command -v "$c" …; done`: one check, many names.
   const loop = text.match(/^for\s+\w+\s+in\s+([^;]+?)\s*;\s*do\s+command\s+-v\b/);
   if (loop) return `checked which of ${loop[1].split(/\s+/).filter(Boolean).join(', ')} are installed`;

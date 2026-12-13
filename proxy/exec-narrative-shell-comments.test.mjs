@@ -58,3 +58,37 @@ test('an escaped # is not a comment', () => {
   assert.equal(command, 'echo a \\# b');
   assert.equal(describeCommand(command), 'printed "a # b"');
 });
+
+// Review round 1. Two things were wrong.
+//
+// An escaped quote inside double quotes closes nothing: `\"` is a literal
+// quote character, so a `#` after it is still inside the string. The stripper
+// only knew about `\` outside quotes, so it ended the string early, cut at the
+// `#`, and the real redirect went with it.
+//
+// And the comment has to come off before the clause splitter runs, not after:
+// `cat f.txt # then; rm -rf build` is one command with a comment on the end,
+// not two commands.
+
+test('an escaped quote inside double quotes does not end the string', () => {
+  const command = `echo "x ${'\\"'} # y ${'\\"'} z" > out.txt`;
+  assert.equal(describeCommand(command), 'wrote out.txt', command);
+});
+
+test('a backslash inside single quotes is literal, not an escape', () => {
+  // In single quotes `\` is an ordinary character and the quote still closes
+  // at the next `'`. The escape rule must not swallow the closing quote.
+  assert.equal(describeCommand(`echo 'a ${'\\'} # b' > out.txt`), 'wrote out.txt');
+});
+
+test('a comment ends the command, including its separators', () => {
+  // The `;` is inside the comment, so nothing after it ran.
+  assert.equal(describeCommand('cat f.txt # then; rm -rf build'), 'read f.txt');
+  assert.equal(describeCommand('ls # note && rm -rf build'), 'listed the files here');
+  assert.equal(describeCommand('cat a.txt # x | rm -rf build'), 'read a.txt');
+});
+
+test('a real separator before a comment still splits', () => {
+  // The `;` is not in a comment: both commands ran.
+  assert.equal(describeCommand('ls; cat f.txt # note'), 'listed the files here, then read f.txt');
+});
