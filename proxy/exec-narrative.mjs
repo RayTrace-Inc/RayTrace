@@ -634,19 +634,30 @@ function describeClause(clause) {
     let at = -1; let quote = null;
     for (let i = 0; i < clause.length; i += 1) {
       const ch = clause[i];
-      if (quote) { if (ch === quote) quote = null; continue; }
+      if (quote) {
+        if (quote === '"' && ch === '\\' && i + 1 < clause.length) { i += 1; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < clause.length) { i += 1; continue; }
       if (ch === '"' || ch === "'") { quote = ch; continue; }
       if (ch !== '>') continue;
       // `2>&1` copies a descriptor; it writes no file, and `&1` is not a name.
       if (clause.slice(i).match(/^>&?\d+(?=\s|$)/)) continue;
-      at = i + 1; break;
-    }
-    if (at !== -1) {
-      while (clause[at] === '>' || clause[at] === ' ' || clause[at] === '\t') at += 1;
+      const prefix = clause.slice(0, i).match(/(?:^|\s)(\d+|&)$/)?.[1];
+      let t = i + 1;
+      while (clause[t] === '>' || clause[t] === ' ' || clause[t] === '\t') t += 1;
       // `>|` is the noclobber override: the same write as `>`, one more
       // character, and the `|` is the operator rather than part of the name.
-      if (clause[at] === '|') at += 1;
-      while (clause[at] === ' ' || clause[at] === '\t') at += 1;
+      if (clause[t] === '|') t += 1;
+      while (clause[t] === ' ' || clause[t] === '\t') t += 1;
+      const target = shellWordAt(clause, t);
+      // Non-stdout redirects (e.g. `2>/dev/null`) and `/dev/null` discard sinks
+      // are not project writes; continue scanning for a real stdout redirect.
+      if ((prefix && /^[2-9]$/.test(prefix)) || /^\/dev\/null$|^nul$/i.test(target ?? '')) continue;
+      at = t; break;
+    }
+    if (at !== -1) {
       const target = shellWordAt(clause, at);
       if (target) return `wrote ${shortPath(target)}`;
     }
@@ -707,9 +718,25 @@ function describeClause(clause) {
     case 'chmod': return last ? `changed permissions on ${shortPath(last)}` : null;
     case 'cat': return first ? `read ${plain.map(shortPath).slice(0, 3).join(', ')}` : null;
     case 'head': case 'tail': {
-      if (!last) return null;
-      const count = args.find((arg) => /^-\d+$/.test(arg))?.slice(1) ?? args[args.indexOf('-n') + 1];
-      return `read the ${prog === 'head' ? 'first' : 'last'}${count && /^\d+$/.test(count) ? ` ${count}` : ''} lines of ${shortPath(last)}`;
+      let count = null;
+      const files = [];
+      let stopOpts = false;
+      for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (!stopOpts && arg === '--') { stopOpts = true; continue; }
+        if (!stopOpts && arg.startsWith('-')) {
+          if (/^-\d+$/.test(arg)) count = arg.slice(1);
+          else if (/^-n\d+$/.test(arg)) count = arg.slice(2);
+          else if (/^--lines=\d+$/.test(arg)) count = arg.slice('--lines='.length);
+          else if ((arg === '-n' || arg === '--lines') && /^\d+$/.test(args[i + 1] ?? '')) { count = args[i + 1]; i += 1; }
+          else if ((arg === '-n' || arg === '--lines' || arg === '-c' || arg === '--bytes') && i + 1 < args.length) i += 1;
+          continue;
+        }
+        files.push(arg);
+      }
+      const target = files.at(-1);
+      if (!target) return null;
+      return `read the ${prog === 'head' ? 'first' : 'last'}${count ? ` ${count}` : ''} lines of ${shortPath(target)}`;
     }
     case 'grep': case 'rg': case 'egrep': case 'fgrep': return describeSearch(words);
     case 'find': return describeFind(words);
@@ -784,7 +811,7 @@ function describeClause(clause) {
       if (!script) return null;
       if (script === 'install' || script === 'i' || script === 'ci' || script === 'add') return 'installed dependencies';
       if (script === 'test') return 'ran the test script';
-      if ((prog === 'npm' || prog === 'bun') && (script === 'exec' || script === 'x')) {
+      if (script === 'exec' || script === 'x') {
         const at = words.indexOf(script);
         return words[at + 1] ? `ran ${words[at + 1]} (via ${prog} exec)` : null;
       }
