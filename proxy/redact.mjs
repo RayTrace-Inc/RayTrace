@@ -120,7 +120,9 @@ export const DEFAULT_RULES = [
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
   { type: 'vault_token', pattern: /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, test: (match) => /\d/.test(match) },
-  { type: 'telegram_bot_token', pattern: /\b\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g },
+  // Also inside the Bot API URL, where it follows `bot` with no word boundary:
+  // api.telegram.org/bot<token>/sendMessage, api.telegram.org/file/bot<token>/...
+  { type: 'telegram_bot_token', pattern: /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g },
   { type: 'discord_webhook', pattern: /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g },
   { type: 'google_oauth_token', pattern: /\bya29\.[A-Za-z0-9_-]{30,}/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
