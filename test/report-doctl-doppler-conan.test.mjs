@@ -3,25 +3,29 @@ import assert from 'node:assert/strict';
 import { redact } from '../proxy/redact.mjs';
 import { redactSecrets } from '../src/report.mjs';
 
-test('redact masks doctl auth -t, conan user -p, and Doppler tokens in proxy and report', () => {
-  const doctlCmd = 'doctl auth init -t custom-do-token-value';
-  assert.equal(redact(doctlCmd).text, 'doctl auth init -t [REDACTED:secret]');
-  assert.equal(redactSecrets(doctlCmd).text, 'doctl auth init -t [REDACTED]');
+test('redact masks doctl -t across commands, conan user/remote -p, and Doppler tokens', () => {
+  const doctlAuth = 'doctl auth init -t custom-do-token-value';
+  assert.equal(redact(doctlAuth).text, 'doctl auth init -t [REDACTED:secret]');
+  assert.equal(redactSecrets(doctlAuth).text, 'doctl auth init -t [REDACTED]');
 
-  const conanCmd = 'conan user -p supersecret123 -r myremote alice';
-  assert.equal(redact(conanCmd).text, 'conan user -p [REDACTED:secret] -r myremote alice');
-  assert.equal(redactSecrets(conanCmd).text, 'conan user -p [REDACTED] -r myremote alice');
+  const doctlPersistent = 'doctl compute droplet list -t custom-do-token-value';
+  assert.equal(redact(doctlPersistent).text, 'doctl compute droplet list -t [REDACTED:secret]');
+  assert.equal(redactSecrets(doctlPersistent).text, 'doctl compute droplet list -t [REDACTED]');
+
+  const conanUser = 'conan user -p supersecret123 -r myremote alice';
+  assert.equal(redact(conanUser).text, 'conan user -p [REDACTED:secret] -r myremote alice');
+  assert.equal(redactSecrets(conanUser).text, 'conan user -p [REDACTED] -r myremote alice');
+
+  const conanRemoteLogin = 'conan remote login myremote alice -p supersecret123';
+  assert.equal(redact(conanRemoteLogin).text, 'conan remote login myremote alice -p [REDACTED:secret]');
+  assert.equal(redactSecrets(conanRemoteLogin).text, 'conan remote login myremote alice -p [REDACTED]');
 
   const dopplerCmd = 'doppler configure set token dp.st.prd.abcdef1234567890abcdef1234';
   assert.equal(redact(dopplerCmd).text, 'doppler configure set token [REDACTED:doppler_token]');
   assert.equal(redactSecrets(dopplerCmd).text, 'doppler configure set token [REDACTED]');
 });
 
-test('redact preserves non-auth doctl -t flags, conan non-user commands, and env refs', () => {
-  const doctlOther = 'doctl compute droplet list -t 120';
-  assert.equal(redact(doctlOther).text, doctlOther);
-  assert.equal(redactSecrets(doctlOther).text, doctlOther);
-
+test('redact preserves non-auth conan commands and env refs', () => {
   const conanOther = 'conan install . -p:b default';
   assert.equal(redact(conanOther).text, conanOther);
   assert.equal(redactSecrets(conanOther).text, conanOther);
