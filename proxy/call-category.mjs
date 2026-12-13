@@ -279,8 +279,11 @@ const has = (args, ...flags) => args.some((arg) => flags.includes(arg));
 const SUDO_VALUE_FLAGS = new Set(['-u', '-g', '-C', '-D', '-R', '-T', '-U', '-p', '-r', '-t', '-h', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type']);
 const ENV_VALUE_FLAGS = new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']);
 const TIMEOUT_VALUE_FLAGS = new Set(['-k', '-s', '--kill-after', '--signal']);
-const PKG_VALUE_FLAGS = new Set(['-C', '--cwd', '--prefix', '-F', '--filter', '--workspace', '--userconfig', '--cache', '--registry']);
+const PKG_VALUE_FLAGS = new Set(['-C', '--cwd', '--dir', '--prefix', '-F', '--filter', '--workspace', '--userconfig', '--cache', '--registry']);
 const NPM_VALUE_FLAGS = new Set([...PKG_VALUE_FLAGS, '-w']);
+const PY_RUNNER_VALUE_FLAGS = new Set(['-C', '--directory', '--project', '-p', '--python', '--with', '--with-editable', '--with-requirements', '--package', '--extra', '--group', '--env-file', '--config-file', '--index', '--index-url', '--extra-index-url', '--find-links', '-f']);
+const MAKE_VALUE_FLAGS = new Set(['-C', '--directory', '-f', '--file', '--makefile', '-I', '--include-dir', '-o', '--old-file', '--assume-old', '-W', '--what-if', '--new-file', '--assume-new', '-O', '--output-sync', '-E', '--eval']);
+const DOCKER_VALUE_FLAGS = new Set(['-f', '--file', '-p', '--project-name', '--project-directory', '--env-file', '--profile', '-H', '--host', '-c', '--context', '-l', '--log-level', '--config']);
 const stripFlags = (args, valued) => {
   const out = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -299,6 +302,43 @@ const afterPlain = (args, valued = null) => {
   const list = valued ? stripFlags(args, valued) : args;
   const index = list.findIndex((arg) => !arg.startsWith('-') && !/^\w+=/.test(arg));
   return index < 0 ? [] : list.slice(index + 1);
+};
+const stripLeadingFlags = (list, valued) => {
+  let i = 0;
+  while (i < list.length) {
+    const arg = list[i];
+    if (arg === '--') { i += 1; break; }
+    if (!arg.startsWith('-')) break;
+    if (arg === '-m' && i + 1 < list.length) return ['python', ...list.slice(i)];
+    if (!arg.includes('=') && valued.has(arg) && i + 1 < list.length) i += 2;
+    else i += 1;
+  }
+  return list.slice(i);
+};
+const afterSubcommand = (args, valued = null) => {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return args.slice(i + 2);
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && valued?.has(arg) && i + 1 < args.length) i += 1;
+      continue;
+    }
+    if (!/^\w+=/.test(arg)) return args.slice(i + 1);
+  }
+  return [];
+};
+const makeTarget = (args) => {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return args[i + 1];
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && MAKE_VALUE_FLAGS.has(arg) && i + 1 < args.length) i += 1;
+      else if ((arg === '-j' || arg === '--jobs') && /^\d+$/.test(args[i + 1] ?? '')) i += 1;
+      continue;
+    }
+    if (!/^\w+=/.test(arg)) return arg;
+  }
+  return undefined;
 };
 
 /** Shell words, honouring single and double quotes. */
@@ -566,8 +606,12 @@ function inPlaceEdits(program, args) {
   }
   if (program === 'pip' || program === 'pip3') return ['install', 'uninstall', 'download', 'wheel'].includes(sub) ? 'build' : ['list', 'show', 'freeze'].includes(sub) ? 'read' : VAGUE;
   if (['uv', 'poetry', 'pdm', 'bundle'].includes(program)) {
-    if (sub === 'run' || sub === 'exec') { const rest = afterPlain(args); return rest.length ? programCategory(rest) : VAGUE; }
-    return INSTALL_VERBS.has(sub) || ['pip', 'venv', 'build'].includes(sub) ? 'build' : VAGUE;
+    const pySub = firstPlain(args, PY_RUNNER_VALUE_FLAGS);
+    if (pySub === 'run' || pySub === 'exec') {
+      const rest = stripLeadingFlags(afterSubcommand(args, PY_RUNNER_VALUE_FLAGS), PY_RUNNER_VALUE_FLAGS);
+      return rest.length ? programCategory(rest) : VAGUE;
+    }
+    return INSTALL_VERBS.has(pySub) || ['pip', 'venv', 'build'].includes(pySub) ? 'build' : VAGUE;
   }
   if (INSTALLERS.has(program)) return INSTALL_VERBS.has(sub) ? 'build' : ['list', 'search', 'info', 'show'].includes(sub) ? 'search' : VAGUE;
   if (program === 'cargo') {
@@ -584,9 +628,13 @@ function inPlaceEdits(program, args) {
   if (['mvn', 'mvnw', 'gradle', 'gradlew'].includes(program)) return ['test', 'verify', 'check'].includes(sub) ? 'test' : 'build';
   if (program === 'dotnet') return sub === 'test' ? 'test' : ['build', 'restore', 'publish', 'add'].includes(sub) ? 'build' : sub === 'run' ? 'run' : VAGUE;
   if (program === 'vite' || program === 'next') return sub === 'build' ? 'build' : sub === 'lint' ? 'test' : 'run';
-  if (['make', 'gmake', 'just', 'task'].includes(program)) return sub ? scriptCategory(sub) ?? VAGUE : 'build';
+  if (['make', 'gmake', 'just', 'task'].includes(program)) {
+    const target = makeTarget(args);
+    return target ? scriptCategory(target) ?? VAGUE : 'build';
+  }
   if (['docker', 'podman', 'docker-compose'].includes(program)) {
-    const verb = sub === 'compose' ? firstPlain(afterPlain(args)) : sub;
+    const dockerSub = firstPlain(args, DOCKER_VALUE_FLAGS);
+    const verb = dockerSub === 'compose' ? firstPlain(afterPlain(args, DOCKER_VALUE_FLAGS), DOCKER_VALUE_FLAGS) : dockerSub;
     if (['build', 'buildx', 'pull'].includes(verb)) return 'build';
     if (['run', 'exec', 'start', 'up'].includes(verb)) return 'run';
     if (['push', 'login'].includes(verb)) return 'web';
