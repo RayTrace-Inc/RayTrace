@@ -99,6 +99,33 @@ test('a property read under a credential name stays unchanged', () => {
   }
 });
 
+// Review round 2: a plain identifier or a call is source too, and it went on
+// being masked. The rule now needs a digit in the value: a credential written
+// into a command carries one, and source that reads a variable does not.
+
+test('an identifier or a call under a credential name stays unchanged', () => {
+  for (const line of [
+    'secret: clientSecret,',
+    'secretKey: privateKey,',
+    'apiKey: userApiKey,',
+    'apiKey: config?.apiKey,',
+    'secret: generateSecret(),',
+  ]) {
+    assert.equal(text(line), line, `${line} was altered`);
+  }
+});
+
+test('a literal with a digit in it still masks', () => {
+  // The half that must not regress while the source half is fixed.
+  for (const [line, secretText] of [
+    ['API_KEY=abc123xyz789', 'abc123xyz789'],
+    ['API_KEY=hunter2hunter2', 'hunter2hunter2'],
+    ['API_KEY=p4ssw0rd', 'p4ssw0rd'],
+  ]) {
+    assert.equal(text(line).includes(secretText), false, `${line} leaked`);
+  }
+});
+
 test('a dotted path is code, so a literal under the same name still masks', () => {
   // The code-value guard is scoped to paths. A single word under a credential
   // name is a value and keeps the loose test -- `hunter2hunter2` (14 chars,

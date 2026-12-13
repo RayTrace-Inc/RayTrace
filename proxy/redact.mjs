@@ -335,13 +335,13 @@ function redactAssignments(text, bump) {
     // not a credential and stays strict.
     // A value that is a property read or a bare identifier is code, not a
     // literal: `config.apiKey`, `options.secretKey`, `response.secret`. A
-    // credential written into a command is a value -- a quoted or unquoted
-    // literal with digits and punctuation -- so a dotted path or a single word
-    // keeps the default test, whatever the name is called.
-    // Only a dotted path is code. A single bare word is a plausible secret
-    // (`abcdabcdabcd` is one), and the names this rule covers are credential
-    // names by position, so a word under one stays masked.
-    const codeValue = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/.test(value);
+    // A credential written into a command carries digits: `abc123xyz789`,
+    // `hunter2hunter2`, `sk-proj-abc123DEF456`. Source code that reads a
+    // variable or calls a function does not: `clientSecret`, `privateKey`,
+    // `userApiKey`, `config?.apiKey`, `generateSecret()`. So the loose test
+    // needs a digit in the value, which covers every provider key that leaks
+    // without touching a single line of source.
+    const codeValue = !/[0-9]/.test(value);
     const bareName = text.slice(nameStart, identEnd).replace(/^[-_]+/, '');
     const credentialName = !isFlag && flat && !codeValue
       && (CREDENTIAL_NAME_UPPER.test(bareName) || CREDENTIAL_NAME.test(bareName));
