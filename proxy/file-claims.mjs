@@ -9,26 +9,12 @@ const DELETE_VERBS = new Set(['removed', 'deleted']);
 // A path a claim may name. The legacy form is deliberately narrow so existing
 // callers keep ignoring prose that merely looks like a path.
 function legacyClaimPath(path) {
-  if (!/^[\w./-]+$/.test(path) || path.startsWith('/') || path.split('/').includes('..') || !path.includes('.')) return null;
+  if (!/^[\w@./-]+$/.test(path) || path.startsWith('/') || path.split('/').includes('..') || !path.includes('.')) return null;
   return path.replace(/^\.\//, '');
 }
 
-// Corroboration can safely resolve Windows, absolute-workspace and dot-segment
-// paths; anything that escapes the workspace is dropped by normalizeWithin.
-function extendedClaimPath(path) {
-  if (!path || path.length > 4096) return null;
-  if (/[\u0000-\u001f]/.test(path)) return null;
-  if (/^(?:https?|wss?|ftp|file):\/\//i.test(path)) return null;
-  if (/[?*\[\]{}]/.test(path)) return null;
-  if (!path.includes('.')) return null;
-  const cleaned = path.replace(/^\.\//, '');
-  return cleaned || null;
-}
-
-/** Explicit completed claims, each with the operation its verb names. Path
- * extraction defaults to the legacy grammar; `extended` accepts the forms a
- * workspace-aware comparison can resolve. */
-export function fileClaimOperations(text, { extended = false } = {}) {
+/** Explicit completed claims, each with the operation its verb names. */
+export function fileClaimOperations(text) {
   if (typeof text !== 'string') return [];
   const claims = [];
   const seen = new Set();
@@ -58,7 +44,7 @@ export function fileClaimOperations(text, { extended = false } = {}) {
     const operation = DELETE_VERBS.has(match[1].toLowerCase()) ? 'delete' : 'write';
     for (const quoted of match[2].matchAll(/`([^`\n]+)`/g)) {
       const raw = quoted[1].trim();
-      const path = extended ? extendedClaimPath(raw) : legacyClaimPath(raw);
+      const path = legacyClaimPath(raw);
       if (!path) continue;
       const key = `${operation}\0${path}`;
       if (seen.has(key)) continue;

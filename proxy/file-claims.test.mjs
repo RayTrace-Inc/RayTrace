@@ -110,7 +110,6 @@ test('distinguishes write claims from delete claims without changing fileEditCla
   assert.deepEqual(fileEditClaims('Updated `src/a.js`. Removed `src/b.js`.'), ['src/a.js', 'src/b.js']);
   // The legacy grammar still rejects absolute and backslash claims.
   assert.deepEqual(fileClaimOperations('Updated `src\\app.js`.'), []);
-  assert.deepEqual(fileClaimOperations('Updated `src\\app.js`.', { extended: true }), [{ path: 'src\\app.js', operation: 'write' }]);
   assert.deepEqual(fileClaimOperations('Updated `../outside.js`.'), []);
   assert.deepEqual(fileClaimOperations('Updated `/etc/hosts`.'), []);
 });

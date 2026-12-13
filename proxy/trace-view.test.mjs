@@ -372,6 +372,40 @@ test('native write evidence needs a captured result that explicitly succeeded', 
   assert.deepEqual(flagged(trace), [{ path: 'src/app.js', observedSnapshots: 1 }]);
 });
 
+test('common file paths are accepted and corroborated by successful native edits and writes through readTraces', async () => {
+  const paths = ['README.md', 'src/App.tsx', 'src/my_file.py', '@scope/x.js'];
+
+  for (const path of paths) {
+    for (const toolName of ['Write', 'Edit']) {
+      const rows = claimRows(
+        SANDBOX_ID,
+        toolName,
+        JSON.stringify({ file_path: path }),
+        `Updated \`${path}\`.`,
+      );
+
+      const db = claimDb(rows, {
+        toolCallContexts: async () => new Map([['call', {
+          tool_name: toolName,
+          args: { file_path: path },
+          result: {
+            is_error: false,
+            exit_code: 0,
+            content: 'The file has been updated successfully.',
+          },
+        }]]),
+      });
+
+      const [trace] = await readTraces(db, { includeHistory: true });
+      assert.equal(
+        trace.events.find((event) => event.title === 'Model answer').fileClaims,
+        undefined,
+        `${toolName} should corroborate ${path}`,
+      );
+    }
+  }
+});
+
 // The review's false positive: a snapshot for src/app.js must count for a
 // claim that names only app.js, and the same whole-segment rule applies to
 // native representations of that write.
