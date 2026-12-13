@@ -81,6 +81,20 @@ test('a backslash inside single quotes is literal, not an escape', () => {
   assert.equal(describeCommand(`echo 'a ${'\\'} # b' > out.txt`), 'wrote out.txt');
 });
 
+test('a comment ends at the newline, not at the end of the command', () => {
+  // Review round 2: the first version dropped everything from the `#` onward,
+  // so a command on the next line disappeared from the audit. It ran; it has
+  // to be narrated.
+  assert.equal(
+    describeCommand('cat a.txt # note\nrm -rf build'),
+    'read a.txt, then deleted build',
+  );
+  assert.equal(
+    describeCommand('ls -la # list\ncat f.txt'),
+    'listed the files here, including hidden ones, then read f.txt',
+  );
+});
+
 test('a comment ends the command, including its separators', () => {
   // The `;` is inside the comment, so nothing after it ran.
   assert.equal(describeCommand('cat f.txt # then; rm -rf build'), 'read f.txt');

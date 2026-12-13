@@ -545,15 +545,28 @@ function stripShellComment(clause) {
 }
 
 /**
- * Cuts a shell comment off a whole command line, before it is split on `;` and
- * friends. `cat f.txt # then; rm -rf build` has no second command: the `;` and
- * everything after it are comment text. Splitting first would narrate a delete
- * that never ran, so the comment comes off at the top level.
+ * Replaces the body of each shell comment with a space, across every line of a
+ * multi-line command.
+ *
+ * A comment ends at the newline, not at the end of the command. `cat a.txt #
+ * note` on one line and `rm -rf build` on the next is two commands, and the
+ * second one ran. Dropping everything from the `#` onward hid it, which is
+ * worse than the bug this is fixing: a command that ran and left the audit.
+ *
+ * What the comment body must not do is take part in splitting or narrating,
+ * so it becomes whitespace and the newline that ends it survives.
  */
-function stripCommandComment(command) {
+function stripCommandComments(command) {
   const text = String(command ?? '');
-  const cut = stripShellComment(text);
-  return cut.length === text.length ? cut : cut;
+  const lines = text.split('\n');
+  let changed = false;
+  const kept = lines.map((line) => {
+    const cut = stripShellComment(line);
+    if (cut.length === line.length) return line;
+    changed = true;
+    return `${cut} `;
+  });
+  return changed ? kept.join('\n') : text;
 }
 
 function describeClause(rawClause) {
@@ -801,7 +814,7 @@ export function describeCommand(command) {
   // A shell comment ends the command, `;` and all: `cat f.txt # then; rm -rf
   // build` runs one command, not two. Cut it before splitting, so the clause
   // splitter cannot read the comment's separators as further commands.
-  text = stripCommandComment(text);
+  text = stripCommandComments(text);
   if (!text.trim()) return null;
   // `for c in npm yarn pnpm; do command -v "$c" …; done`: one check, many names.
   const loop = text.match(/^for\s+\w+\s+in\s+([^;]+?)\s*;\s*do\s+command\s+-v\b/);
