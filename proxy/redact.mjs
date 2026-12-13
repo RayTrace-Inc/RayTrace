@@ -303,8 +303,12 @@ function redactAssignments(text, bump) {
     // A nested blob -- `token= client_secret:="..."` -- is not one value, so it
     // keeps the strict test and stays readable.
     const flat = !/[=:"']/.test(value);
+    // The `passwordish` expression main has, kept exactly as it was: it also
+    // catches the `_PW` and `-pw` names (`DB_PW`, `SMTP_PW`, `pw`), which the
+    // plain `pass|pwd` test above misses.
     const isFlag = text.charCodeAt(nameStart) === 45; // '-'
-    const credentialish = /pass|pwd/i.test(nameOnly) || (isFlag && CREDENTIAL_ONLY_FLAG.test(nameOnly));
+    const passwordish = /pass|pwd|(?:^|[_.-])pw$/i.test(text.slice(prefixStart, identEnd));
+    const credentialish = passwordish || (isFlag && CREDENTIAL_ONLY_FLAG.test(nameOnly));
     const secret = hexSecretUnderName(text.slice(nameStart, identEnd), value) || (credentialish && flat
       ? looksLikeSecretValue(value, { minLength: 8, minEntropy: 2.5 })
       : looksLikeSecretValue(value));

@@ -101,3 +101,24 @@ test('bare assignments in code keep the strict test and stay readable', () => {
     assert.equal(redact(line).text, line);
   }
 });
+
+// Review round 2: the flag rule must sit alongside main's `passwordish`
+// expression, not replace it. `credentialish` had dropped the `(?:^|[_.-])pw$`
+// branch, so `_PW` names fell back to the strict test and leaked.
+
+test('a _PW name is still a password name', () => {
+  for (const line of ['DB_PW=Summer2024x', 'SMTP_PW=hunter2hunter2', 'pw=Summer2024x']) {
+    const res = redact(line);
+    assert.equal(res.text.includes('Summer2024x'), false, `${line} leaked its value`);
+    assert.equal(res.text.includes('hunter2hunter2'), false, `${line} leaked its value`);
+    assert.match(res.text, /\[REDACTED:secret\]/);
+  }
+});
+
+test('main\'s passwordish expression is what masks a _PW name, not the flag rule', () => {
+  // No leading `-`, so the flag rule cannot be the reason these are masked.
+  for (const line of ['DB_PW=Summer2024x', 'SMTP_PW=hunter2hunter2']) {
+    assert.equal(line.startsWith('-'), false);
+    assert.equal(redact(line).text.includes('2024'), false);
+  }
+});
