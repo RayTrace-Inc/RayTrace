@@ -954,6 +954,67 @@ function expandShellTokens(command, depth = 0) {
   return expanded;
 }
 
+const DELETE_COMMANDS = new Set(['rm', 'unlink', 'rmdir', 'shred']);
+const WRITE_COMMANDS = new Set(['touch', 'mkdir', 'tee', 'truncate']);
+const READ_COMMANDS = new Set([
+  'cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'egrep', 'fgrep', 'awk', 'sed',
+  'wc', 'sort', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'xxd', 'hexdump', 'strings', 'file',
+  'stat', 'ls', 'find', 'curl', 'wget', 'jq', 'yq', 'base64', 'openssl', 'readlink', 'cp', 'mv',
+]);
+const EXEC_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl']);
+const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs']);
+
+function splitShellClauses(command) {
+  const clauses = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) { current += ch + command[++i]; continue; }
+      if (ch === quote) quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
+    if (ch === '\\' && i + 1 < command.length) { current += ch + command[++i]; continue; }
+    if (ch === ';' || ch === '|' || ch === '\n') {
+      if (current.trim()) clauses.push(current.trim());
+      if (ch === '|' && command[i + 1] === '|') i += 1;
+      current = '';
+      continue;
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      if (current.trim()) clauses.push(current.trim());
+      i += 1;
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) clauses.push(current.trim());
+  return clauses;
+}
+
+function clauseOperation(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || PREFIX_WRAPPERS.has(tok)) { idx += 1; continue; }
+    break;
+  }
+  const cmd = tokens[idx];
+  if (!cmd) return 'access';
+  const base = cmd.split('/').pop();
+  if (DELETE_COMMANDS.has(base)) return 'delete';
+  if (WRITE_COMMANDS.has(base)) return 'write';
+  if ((base === 'sed' || base === 'perl') && tokens.slice(idx + 1).some((t) => /^-i|^--in-place/.test(t))) return 'write';
+  if (READ_COMMANDS.has(base)) return 'read';
+  if (EXEC_WRAPPERS.has(base) && !tokens.slice(idx + 1).some((t) => /^-[a-z]*c$/i.test(t))) return 'execute';
+  if (cmd.startsWith('./') || cmd.startsWith('../') || cmd.startsWith('/')) return 'execute';
+  return 'access';
+}
+
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
 export function extractCommandTargets(command) {
@@ -964,11 +1025,18 @@ export function extractCommandTargets(command) {
   for (const patchTarget of extractPatchTargets(text)) {
     pushPath(targets, patchTarget.path, patchTarget.operation, seen);
   }
-  for (const token of expandShellTokens(text)) {
-    for (const part of tokenPathParts(token)) {
-      const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-      if (!pathCandidate(cleaned)) continue;
-      pushPath(targets, cleaned, 'access', seen);
+  for (const clause of splitShellClauses(text)) {
+    const rawTokens = shellTokens(clause);
+    const baseOp = clauseOperation(rawTokens);
+    for (const token of expandShellTokens(clause)) {
+      const redirectWrite = /(?:^|\d)>>/.test(token) || /(?:^|\d)>/.test(token);
+      const redirectRead = /^</.test(token);
+      for (const part of tokenPathParts(token)) {
+        const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
+        if (!pathCandidate(cleaned)) continue;
+        const op = redirectWrite ? 'write' : redirectRead ? 'read' : baseOp;
+        pushPath(targets, cleaned, op, seen);
+      }
     }
   }
   return targets;

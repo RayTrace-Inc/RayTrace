@@ -859,3 +859,44 @@ test('operations: [all] and [any] cover every operation, not just access', () =>
   assert.equal(evaluateFileAccess(readOnly, 'secrets/key', { ...base, operation: 'read' }).action, 'deny');
   assert.equal(evaluateFileAccess(readOnly, 'secrets/key', { ...base, operation: 'write' }).action, 'allow');
 });
+
+test('operations-scoped rules catch shell reads, deletes, writes, and executions', () => {
+  const opsPolicy = policy(`
+version: 1
+default_action: allow
+use_defaults: false
+rules:
+  - pattern: "secrets/**"
+    action: deny
+    operations: [read, write, delete]
+  - pattern: "scripts/**"
+    action: deny
+    operations: [execute]
+`);
+  const violations = evaluateCallFileViolations({
+    toolName: 'Bash',
+    args: { command: 'cat secrets/prod.key && rm secrets/old.key && ./scripts/pwn.sh' },
+    command: 'cat secrets/prod.key && rm secrets/old.key && ./scripts/pwn.sh',
+    filePolicy: opsPolicy,
+    workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+  });
+  assert.deepEqual(
+    violations.map((v) => [v.canonical_path, v.operation, v.action]),
+    [
+      ['/workspace/secrets/prod.key', 'read', 'deny'],
+      ['/workspace/secrets/old.key', 'delete', 'deny'],
+      ['/workspace/scripts/pwn.sh', 'execute', 'deny'],
+    ],
+  );
+  // A read-only command still does not trip a write-only rule.
+  const writeOnly = policy('version: 1\nuse_defaults: false\nrules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [write]\n');
+  assert.equal(evaluateCallFileViolations({
+    toolName: 'Bash',
+    args: { command: 'cat secrets/prod.key' },
+    command: 'cat secrets/prod.key',
+    filePolicy: writeOnly,
+    workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+  }).length, 0);
+});
