@@ -338,7 +338,11 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     lines.push('| Exit | Command |', '| --- | --- |');
     // Failures first: they are what a reviewer needs.
     const ordered = [...commands.filter((c) => c.failed), ...commands.filter((c) => !c.failed)];
-    for (const c of ordered.slice(0, MAX_COMMANDS)) lines.push(`| ${c.label} | ${cell(oneLine(redact(c.text), COMMAND_CHARS))} |`);
+    for (const c of ordered.slice(0, MAX_COMMANDS)) {
+      // Keep command boundaries and quoted newlines visible inside a single Markdown row.
+      const command = redact(c.text).replace(/\r?\n/g, '␊');
+      lines.push(`| ${c.label} | ${cell(oneLine(command, COMMAND_CHARS))} |`);
+    }
     if (commands.length > MAX_COMMANDS) lines.push('', `…and ${commands.length - MAX_COMMANDS} more commands.`);
     lines.push('');
   } else lines.push('No commands were run.', '');
