@@ -28,7 +28,7 @@ function parseIntFlag(raw, name, { fallback, min = 0, max = 200 }) {
 }
 
 function parseDateBound(raw, name, upper) {
-  if (raw === undefined || raw === null || raw === '') return null;
+  if (raw === undefined || raw === null) return null;
   const text = String(raw).trim();
   const ms = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
   // Date.parse normalizes impossible dates such as February 30 to March 2.

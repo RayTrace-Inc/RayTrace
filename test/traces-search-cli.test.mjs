@@ -146,6 +146,9 @@ test('raytrace traces and search validate arguments, handle missing DB, and sugg
   assert.equal(runCli(emptyHome, ['traces', 'extra']).status, 2);
   assert.equal(runCli(emptyHome, ['search', 'failed', '--signatures']).status, 2);
   assert.equal(runCli(emptyHome, ['search', '--from', 'not-a-date']).status, 2);
+  for (const flag of ['--from', '--to']) {
+    assert.equal(runCli(emptyHome, ['search', flag + '=']).status, 2);
+  }
   assert.equal(runCli(emptyHome, ['search', '--limit', 'abc']).status, 2);
 
   const typo1 = runCli(emptyHome, ['trces']);
