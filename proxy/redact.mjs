@@ -501,6 +501,23 @@ const FLAG_SECRETS = [
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
   { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
+  // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`.
+  { flag: '-p', programs: /^(?:cf|oc)$/, needs: /^login$/, exact: true },
+  // `ssh-keygen -N NEW_PASSPHRASE` / `-P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
+  { flag: '-N', programs: /^ssh-keygen$/, exact: true },
+  { flag: '-P', programs: /^ssh-keygen$/, exact: true },
+  // OpenLDAP clients bind with `-w PASSWORD`; ldappasswd also takes the old (`-a`) and new (`-s`) one.
+  { flag: '-w', programs: /^ldap(?:search|modify|add|delete|passwd|whoami|compare|modrdn|exop|url)$/, exact: true },
+  { flag: '-a', programs: /^ldappasswd$/, exact: true },
+  { flag: '-s', programs: /^ldappasswd$/, exact: true },
+  // `psexec \\\\host -u NAME -p PASSWORD`, `mongosh -u NAME -p PASSWORD`, `ncftp -p PASSWORD`.
+  { flag: '-p', programs: /^(?:psexec|psexec64|psexec\.exe|psexec64\.exe|mongosh|mongo|ncftp|ncftpget|ncftpput)$/i, exact: true },
+  // Mosquitto's MQTT clients: `-P PASSWORD`.
+  { flag: '-P', programs: /^mosquitto_(?:pub|sub|rr)$/, exact: true },
+  // PuTTY's command-line tools: `plink -pw PASSWORD`, `pscp`, `psftp`.
+  { flag: '-pw', programs: /^(?:plink|pscp|psftp)(?:\.exe)?$/i, exact: true },
+  // `lftp -u NAME,PASSWORD`: the user stays, the part after `,` is masked.
+  { flag: '-u', programs: /^lftp$/, after: ',', exact: true },
   // The secret is the value of a named header, not the argument after `-H`.
   { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
   { flag: '--header', programs: /^curl$/, header: /^cookie\s*:\s*/i },
@@ -536,14 +553,30 @@ function redactFlagSecrets(text, bump) {
   let wordIndex = 0;
   let wordStart = -1;
 
+  // The rows a word names as their program, remembered per word: a long line
+  // repeats the same few words, and each is tested against the table once.
+  const rowsByWord = new Map();
+  const rowsFor = (word) => {
+    let rows = rowsByWord.get(word);
+    if (!rows) {
+      rows = [];
+      for (let r = 0; r < FLAG_SECRETS.length; r += 1) if (FLAG_SECRETS[r].programs.test(word)) rows.push(r);
+      if (rowsByWord.size < 4096) rowsByWord.set(word, rows);
+    }
+    return rows;
+  };
+  // The rows whose program this command has named, so only they are reset.
+  const named = [];
   const note = (word) => {
     if (word) {
-      for (let r = 0; r < FLAG_SECRETS.length; r += 1) {
+      for (const r of named) {
         const rule = FLAG_SECRETS[r];
         const seen = state[r];
-        if (seen.at < 0) { if (rule.programs.test(word)) seen.at = wordIndex; }
-        else if (rule.needs && !seen.needsSeen && rule.needs.test(word)
+        if (rule.needs && !seen.needsSeen && rule.needs.test(word)
           && (!rule.adjacent || wordIndex === seen.at + 1)) seen.needsSeen = true;
+      }
+      for (const r of rowsFor(word)) {
+        if (state[r].at < 0) { state[r].at = wordIndex; named.push(r); }
       }
     }
     wordIndex += 1;
@@ -552,7 +585,8 @@ function redactFlagSecrets(text, bump) {
     if (wordStart >= 0) { note(programOf(text.slice(wordStart, at))); wordStart = -1; }
   };
   const newCommand = () => {
-    for (const seen of state) { seen.at = -1; seen.needsSeen = false; }
+    for (const r of named) { state[r].at = -1; state[r].needsSeen = false; }
+    named.length = 0;
     wordIndex = 0;
   };
 
@@ -580,10 +614,11 @@ function redactFlagSecrets(text, bump) {
 
     let masked = false;
     for (let r = 0; r < FLAG_SECRETS.length && !masked; r += 1) {
-      const rule = FLAG_SECRETS[r];
-      if (!text.startsWith(rule.flag, i) || text.startsWith(`${rule.flag}-`, i)) continue;
+      // Only rows whose program this command named; the cheap test first.
       const seen = state[r];
       if (seen.at < 0) continue;
+      const rule = FLAG_SECRETS[r];
+      if (!text.startsWith(rule.flag, i) || text.startsWith(`${rule.flag}-`, i)) continue;
       // `docker login`: `-p` is a password only for this subcommand.
       if (rule.needs && !seen.needsSeen) continue;
 
@@ -695,6 +730,7 @@ const POSITIONAL_SECRETS = [
   } },
   // `rclone config create NAME TYPE key value …` / `config update NAME key value …`.
   { programs: /^rclone$/, takesValue: /^(?:--config|--log-file|--log-level|--cache-dir)$/, find: (w) => {
+    if (w[0] === 'obscure') return [1];
     const first = w[0] !== 'config' ? -1 : w[1] === 'create' ? 4 : w[1] === 'update' ? 3 : -1;
     const hits = [];
     if (first > 0) for (let k = first; k + 1 < w.length; k += 2) if (RCLONE_SECRET_KEY.test(w[k])) hits.push(k + 1);
@@ -707,6 +743,51 @@ const POSITIONAL_SECRETS = [
     if (!short.includes('b')) return [];
     return [short.includes('n') ? 1 : 2];
   } },
+  // `cf auth NAME PASSWORD`.
+  { programs: /^cf$/, takesValue: /^--origin$/, find: (w) => (w[0] === 'auth' ? [2] : []) },
+  // `rabbitmqctl add_user NAME PASSWORD`, `change_password NAME PASSWORD`.
+  { programs: /^rabbitmqctl$/, takesValue: /^(?:-n|--node|-t|--timeout|--vhost|-p)$/, find: (w) => (/^(?:add_user|change_password)$/.test(w[0] ?? '') ? [2] : []) },
+  // Windows `net user NAME PASSWORD [/add]` and `net use [X:] \\\\server\\share PASSWORD
+  // [/user:NAME]`. Its options start with `/`, so they are dropped here; `*` prompts.
+  { programs: /^net(?:\.exe)?$/i, find: (all) => {
+    const at = all.flatMap((word, k) => (word[0] === '/' ? [] : [k]));
+    const w = at.map((k) => all[k]);
+    let k = -1;
+    if (/^user$/i.test(w[0] ?? '') && w.length >= 3) k = 2;
+    if (/^use$/i.test(w[0] ?? '')) {
+      let share = 1;
+      if (/^(?:[a-z]:|\*|lpt\d:)$/i.test(w[share] ?? '')) share += 1;
+      if ((w[share] ?? '').startsWith('\\\\')) k = share + 1;
+    }
+    if (k < 0 || !w[k] || w[k] === '*') return [];
+    return [at[k]];
+  } },
+  // FreeRDP: `xfreerdp /u:NAME /p:PASSWORD` (and `/gp:` for the gateway); the option name stays.
+  { programs: /^(?:xfreerdp3?|wlfreerdp3?|sdl-freerdp3?|sdl3-freerdp|wfreerdp(?:\.exe)?)$/i,
+    find: (w) => w.flatMap((word, k) => (/^\/g?p:./i.test(word) ? [k] : [])),
+    span: (word) => [word.indexOf(':') + 1, word.length] },
+  // `sqlplus NAME/PASSWORD@db`: the part between `/` and `@`; `/nolog` and `/ as sysdba` have none.
+  { programs: /^(?:sqlplus|sqlldr|expdp|impdp)(?:\.exe)?$/i,
+    find: (w) => (/^[A-Za-z0-9_$#.]+\/[^@/]/.test(w[0] ?? '') ? [0] : []),
+    span: (word) => [word.indexOf('/') + 1, word.includes('@') ? word.indexOf('@') : word.length] },
+  // RMAN names each connection: `rman target sys/PASSWORD@db catalog rco/PASSWORD@rcat`
+  // (and `auxiliary`), or `target=sys/PASSWORD@db`. `target /` has no password.
+  { programs: /^rman(?:\.exe)?$/i,
+    find: (w) => w.flatMap((word, k) => (
+      /^(?:target|catalog|auxiliary)=[A-Za-z0-9_$#.]+\/[^@/]/i.test(word)
+      || (/^(?:target|catalog|auxiliary)$/i.test(w[k - 1] ?? '') && /^[A-Za-z0-9_$#.]+\/[^@/]/.test(word))
+        ? [k] : [])),
+    span: (word) => [word.indexOf('/') + 1, word.includes('@') ? word.indexOf('@') : word.length] },
+  // MinIO client: `mc alias set NAME URL ACCESS SECRET`, older `mc config host add NAME URL ACCESS SECRET`.
+  { programs: /^mc$/, find: (w) => {
+    if (w[0] === 'alias' && w[1] === 'set') return [5];
+    if (w[0] === 'config' && w[1] === 'host' && w[2] === 'add') return [6];
+    return [];
+  } },
+  // NetworkManager: `nmcli dev wifi connect SSID password PASSWORD`, `… wifi-sec.psk PASSWORD`.
+  { programs: /^nmcli$/, find: (w) => w.flatMap((word, k) => (/^(?:password|wifi-sec\.psk|802-1x\.password)$/.test(word) ? [k + 1] : [])) },
+  // `wpa_passphrase SSID PASSPHRASE`.
+  { programs: /^wpa_passphrase$/, find: (w) => [1] },
 ];
 
 /**
@@ -785,8 +866,27 @@ function printedWords(text, words) {
  * `;`, `|`, `&` and newlines. One pass; each command's words are read once.
  */
 function redactPositionalSecrets(text, bump, { positional = true, stdin = true, replacement = marker('secret') } = {}) {
+  const found = positionalSecretSpans(text, { positional, stdin });
+  if (!found.length) return text;
+  found.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let outCursor = 0;
+  for (const [start, end] of found) {
+    if (start < outCursor) continue;
+    bump('secret');
+    out += text.slice(outCursor, start) + replacement;
+    outCursor = end;
+  }
+  return out + text.slice(outCursor);
+}
+
+/** The [start, end] spans redactPositionalSecrets masks. */
+function positionalSecretSpans(text, passes) {
   const n = text.length;
   const found = [];
+  // Quoted arguments read as one word. A command quoted inside one
+  // (`cf ssh app -c "npm config set …"`) is scanned on its own afterwards.
+  const grouped = new Map();
   // Two passes over the same words. The positional pass groups a quoted
   // argument only after a positional program, as before, so a command quoted
   // inside `sh -c "…"` or `echo "…" >> file` is still read word by word. The
@@ -861,16 +961,19 @@ function redactPositionalSecrets(text, bump, { positional = true, stdin = true, 
     }
     if (pipe && stdinPass) printed = printedWords(text, words);
     if (stdinPass) { words = []; return; }
-    let handler = null;
-    let at = 0;
-    for (; at < words.length && !handler; at += 1) {
+    // The first word that names a known program, or, when its handler finds
+    // nothing, the next one: in `docker run --network net node npm config set
+    // …`, `net` is a network's name and npm owns the secret. At most four are
+    // tried, so a line of program-like words stays linear.
+    for (let at = 0, tried = 0; at < words.length && tried < 4; at += 1) {
       const name = programOf(text.slice(words[at][0], words[at][1]));
-      handler = POSITIONAL_SECRETS.find((h) => h.programs.test(name)) ?? null;
-    }
-    if (handler) {
+      const handler = POSITIONAL_SECRETS.find((h) => h.programs.test(name));
+      if (!handler) continue;
+      tried += 1;
+      const before = found.length;
       const positional = [];
       const flags = [];
-      for (let k = at; k < words.length; k += 1) {
+      for (let k = at + 1; k < words.length; k += 1) {
         const w = text.slice(words[k][0], words[k][1]);
         if (w.length > 1 && w[0] === '-') {
           flags.push(w);
@@ -880,11 +983,18 @@ function redactPositionalSecrets(text, bump, { positional = true, stdin = true, 
       const values = positional.map((k) => text.slice(words[k][0], words[k][1]));
       for (const index of handler.find(values, flags)) {
         if (index >= positional.length) continue;
-        const [start, end] = words[positional[index]];
+        let [start, end] = words[positional[index]];
+        if (handler.span) {
+          const [from, to] = handler.span(text.slice(start, end));
+          if (from <= 0 || to <= from) continue;
+          end = start + to;
+          start += from;
+        }
         const value = text.slice(start, end);
         if (end - start < 6 || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) continue;
         found.push([start, end]);
       }
+      if (found.length > before) break;
     }
     words = [];
   };
@@ -894,6 +1004,7 @@ function redactPositionalSecrets(text, bump, { positional = true, stdin = true, 
       const quoted = quotedEnd(i);
       if (quoted) {
         pushWord(quoted.start, quoted.end);
+        if (quoted.end - quoted.start > 6) grouped.set(quoted.start, [quoted.start, quoted.end]);
         i = quoted.next - 1;
         continue;
       }
@@ -908,19 +1019,12 @@ function redactPositionalSecrets(text, bump, { positional = true, stdin = true, 
     if (wordStart < 0) wordStart = i;
   }
   };
-  if (positional) scan(false);
-  if (stdin) scan(true);
-  if (!found.length) return text;
-  found.sort((a, b) => a[0] - b[0]);
-  let out = '';
-  let outCursor = 0;
-  for (const [start, end] of found) {
-    if (start < outCursor) continue;
-    bump('secret');
-    out += text.slice(outCursor, start) + replacement;
-    outCursor = end;
+  if (passes.positional) scan(false);
+  if (passes.stdin) scan(true);
+  for (const [from, to] of grouped.values()) {
+    for (const [a, b] of positionalSecretSpans(text.slice(from, to), passes)) found.push([from + a, from + b]);
   }
-  return out + text.slice(outCursor);
+  return found;
 }
 
 /** Masks secrets piped via echo/printf or fed via <<< here-strings to commands that read them from stdin. */

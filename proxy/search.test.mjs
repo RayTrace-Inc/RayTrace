@@ -370,6 +370,36 @@ test('failureSignatures honours an offset, so --signatures can page', async () =
   assert.deepEqual(lastPage.map((s) => s.signature), ['alpha']);
 }));
 
+test('RT-BUG-074: session:<prefix>* matches session_id and session_external prefixes safely', async () => withStore((store) => {
+  const db = store.db;
+  const ins = db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, session_id, session_external, turn_id, tool_name, outcome, outcome_reported, outcome_observed, indexed_at_ms)
+    VALUES (?, 'turn', ?, ?, ?, ?, NULL, 'ok', 'ok', 'ok', 1)`);
+  ins.run('ev-a1', 1000, 'rtp-alpha-001', 'ext-alpha-001', 't-a1');
+  ins.run('ev-a2', 2000, 'rtp-alpha-002', 'ext-alpha-002', 't-a2');
+  ins.run('ev-b1', 3000, 'rtp-beta-001', 'ext-beta-001', 't-b1');
+  ins.run('ev-w1', 4000, 'rtp_100%wild', 'ext_100%wild', 't-w1');
+  ins.run('ev-w2', 5000, 'rtpX100Ywild', 'extX100Ywild', 't-w2');
+
+  // Exact match (both internal and external) preserved without trailing wildcard.
+  assert.equal(store.search({ q: 'session:rtp-alpha-001' }).total, 1);
+  assert.equal(store.search({ q: 'session:ext-alpha-001' }).total, 1);
+  assert.equal(store.search({ q: 'session:rtp-alpha' }).total, 0);
+
+  // Trailing * matches prefixes across multiple sessions for both columns.
+  assert.equal(store.search({ q: 'session:rtp-alpha-*' }).total, 2);
+  assert.equal(store.search({ q: 'session:ext-alpha-*' }).total, 2);
+  assert.equal(store.search({ q: 'session:nonexistent-*' }).total, 0);
+
+  // Literal SQL LIKE wildcards (% and _) must be escaped.
+  assert.equal(store.search({ q: 'session:rtp_100%*' }).total, 1);
+  assert.equal(store.search({ q: 'session:ext_100%*' }).total, 1);
+
+  // Negated and combined filters.
+  assert.equal(store.search({ q: 'kind:turn -session:rtp-alpha-*' }).total, 3);
+  assert.equal(store.search({ q: 'kind:turn session:ext-alpha-*' }).total, 2);
+}));
+
 test('command groups use the first word across spaces and tabs', () => withStore((store) => {
   const commands = ['npm test', 'npm\ttest', 'npm  \t test', '\t npm test', '', 'git'];
   store.recordExchange(exchange('words', [PROMPT], commands.map((cmd, i) => ({

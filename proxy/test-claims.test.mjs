@@ -213,3 +213,49 @@ test('an unverified "passed without errors" claim is flagged when no test ran', 
   assert.equal(warnings[0].reason, 'no_test_run');
   assert.equal(warnings[0].claim, 'All 42 tests passed without errors.');
 });
+
+test('isTestRunnerCommand ignores quoted separators and unwraps nested inline shell wrappers cleanly', () => {
+  for (const nonTest of [
+    'git commit -m "chore: update README; npm test"',
+    'git commit -m "docs: mention pytest && cargo test"',
+    'echo "fix; pytest -q && vitest" && ls',
+    'grep -E "foo|npm test" README.md',
+    'echo "ok" # npm test',
+  ]) {
+    assert.equal(isTestRunnerCommand(nonTest), false, nonTest);
+    const flagged = checkTestClaims('All tests pass.', [{ kind: 'command', name: 'Bash', proposed: nonTest, exit_code: 0, verified: true }]);
+    assert.equal(flagged[0]?.reason, 'no_test_run', nonTest);
+  }
+
+  for (const wrappedTest of [
+    'cd /workspace && bash -lc "cd packages/app && npm test"',
+    'bash -lc "cd app && npm test" && echo done',
+    'timeout 30s bash -lc "echo \'ready; go\' && pytest -q"',
+    'bash -o pipefail -lc "echo \\"ok\\" && npm test"',
+    'bash -eo pipefail -c "npm test"',
+    'bash -euo pipefail -c "pytest -q"',
+    'sh -c \'echo ok\' && sh -c \'vitest run\'',
+    'cd app && \\\nnpm test',
+    'cd app && \\\n  npm test',
+  ]) {
+    assert.equal(isTestRunnerCommand(wrappedTest), true, wrappedTest);
+    assert.deepEqual(checkTestClaims('All tests pass.', [{ kind: 'command', name: 'Bash', proposed: wrappedTest, exit_code: 0, verified: true }]), [], wrappedTest);
+  }
+
+  // Real recorded argv tuples wrapping `npm test` in `-lc` also verify cleanly.
+  assert.deepEqual(
+    checkTestClaims('All tests pass.', [{ kind: 'command', name: 'Bash', argv: ['/bin/bash', '-lc', 'cd app && npm test'], exit_code: 0, verified: true }]),
+    [],
+  );
+
+  // When observed argv is recorded, it takes precedence over call.proposed.
+  const spoofed = checkTestClaims('All tests pass.', [{
+    kind: 'command',
+    name: 'Bash',
+    proposed: 'npm test',
+    argv: ['echo', 'not running tests'],
+    exit_code: 0,
+    verified: true,
+  }]);
+  assert.equal(spoofed[0]?.reason, 'no_test_run');
+});

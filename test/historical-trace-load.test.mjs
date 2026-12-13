@@ -61,3 +61,87 @@ test('RT-BUG-015: Dashboard resolves historical traces beyond the newest 100 on 
   assert.match(dashboardSource, /fetchTraceById/);
   assert.match(dashboardSource, /resolveSelectedTrace/);
 });
+
+test('RT-BUG-072: GET /raytace/recap/<id> resolves completed runs older than the 100-turn history window', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawn } = await import('node:child_process');
+  const { createServer } = await import('node:net');
+  const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
+  const { ensureToken } = await import('../proxy/local-token.mjs');
+
+  const dir = mkdtempSync(join(tmpdir(), 'rt-recap-history-'));
+  const freePort = () => new Promise((res, rej) => {
+    const s = createServer();
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
+    s.on('error', rej);
+  });
+  let child;
+  try {
+    const db = openEvidenceStore(join(dir, 'evidence.db'));
+    const baseMs = Date.parse('2026-12-01T00:00:00.000Z');
+    const recordToolTurn = (index, withCall = true) => {
+      const ts = new Date(baseMs + index * 10_000).toISOString();
+      const end = new Date(baseMs + index * 10_000 + 500).toISOString();
+      db.recordExchange({
+        event_type: 'model.exchange',
+        session_id: `sess-${index}`,
+        session_started_at: ts,
+        span_id: `span-${index}`,
+        timestamp: ts,
+        completed_at: end,
+        provider: 'anthropic',
+        route: '/v1/messages',
+        request: { payload: { model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: `task ${index}` }] } },
+        response: {
+          status: 200,
+          payload: withCall
+            ? { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: `call_${index}`, name: 'Bash', input: { command: 'echo ok' } }] }
+            : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'done without tools' }] },
+        },
+      });
+      return db.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get(`span-${index}`).turn_id;
+    };
+
+    const oldTurnId = recordToolTurn(1, true);
+    const noCallsTurnId = recordToolTurn(2, false);
+    for (let i = 3; i <= 104; i += 1) recordToolTurn(i, true);
+    const recentTurnId = recordToolTurn(105, true);
+    db.close();
+
+    const token = ensureToken(dir);
+    const port = await freePort();
+    child = spawn(process.execPath, ['proxy/raytace-proxy.mjs'], {
+      cwd: new URL('..', import.meta.url),
+      env: { ...process.env, RAYTACE_PORT: String(port), RAYTACE_BRIDGE_PORT: '0', RAYTACE_DATA_DIR: dir },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    await new Promise((res, rej) => {
+      const timer = setTimeout(() => rej(new Error('Proxy startup timed out')), 8000);
+      child.stdout.on('data', (chunk) => {
+        if (chunk.toString().includes(String(port))) { clearTimeout(timer); res(); }
+      });
+      child.on('exit', (code) => { clearTimeout(timer); rej(new Error(`Proxy exited early (${code})`)); });
+    });
+
+    const getRecap = (id) => fetch(`http://127.0.0.1:${port}/raytace/recap/${id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    }).then((r) => r.json());
+
+    const [oldRes, recentRes, noCallsRes, missingRes] = await Promise.all([
+      getRecap(oldTurnId),
+      getRecap(recentTurnId),
+      getRecap(noCallsTurnId),
+      getRecap('00000000-0000-0000-0000-000000000000'),
+    ]);
+
+    assert.equal(recentRes.available, true);
+    assert.equal(oldRes.available, true, 'older completed turn outside recent 100 must remain recap-available');
+    assert.equal(noCallsRes.available, false);
+    assert.equal(missingRes.available, false);
+  } finally {
+    child?.kill('SIGTERM');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

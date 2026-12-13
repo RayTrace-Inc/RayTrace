@@ -285,7 +285,14 @@ function buildWhere(parsed, { fromMs = null, toMs = null, exclude = null } = {})
     } else if (filter.field === 'signature') {
       clauses.push(`${not}(failure_signature LIKE ? ESCAPE '\\')`); params.push(`${likeEscape(filter.value.replace(/\*/g, ''))}%`);
     } else if (filter.field === 'session') {
-      clauses.push(`${not}(session_id = ? OR session_external = ?)`); params.push(filter.value, filter.value);
+      if (filter.value.endsWith('*')) {
+        const prefix = `${likeEscape(filter.value.slice(0, -1))}%`;
+        clauses.push(`${not}(session_id LIKE ? ESCAPE '\\' OR session_external LIKE ? ESCAPE '\\')`);
+        params.push(prefix, prefix);
+      } else {
+        clauses.push(`${not}(session_id = ? OR session_external = ?)`);
+        params.push(filter.value, filter.value);
+      }
     }
     // A missing field does not match, so its negation must include the event.
     if (filter.negated && clauses.length > clauseIndex) {
