@@ -560,7 +560,7 @@ function redactBasicAuth(text, bump) {
  * redis-cli and nothing in `ls -a`. */
 const FLAG_SECRETS = [
   // docker & friends: `-p` is a password only for `login`.
-  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah)$/, needs: /^login$/ },
+  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
   { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
   // mongosh and the MongoDB tools take the password glued, like mysql.
