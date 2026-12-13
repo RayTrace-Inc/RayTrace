@@ -97,3 +97,13 @@ test('an option still does not become the script name', () => {
   // `npm --prefix app run build` names the script after its options.
   assert.equal(describeCommand('bun --cwd app run build'), 'ran the build script');
 });
+
+test('flags after a subcommand are not treated as bun -e/-p inline code, and upgrade/built-ins are not scripts', () => {
+  assert.equal(describeCommand('bun run dev -p 3000'), 'ran the dev script');
+  assert.equal(describeCommand('bun build ./x.ts -e react'), 'bundled the project');
+  assert.equal(describeCommand('bun install -p'), 'installed dependencies');
+  assert.equal(describeCommand('bun upgrade'), 'upgraded Bun');
+  for (const sub of ['outdated', 'publish', 'audit', 'why', 'info', 'patch']) {
+    assert.equal(describeCommand(`bun ${sub}`), null, `bun ${sub}`);
+  }
+});

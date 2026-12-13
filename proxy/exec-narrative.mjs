@@ -472,11 +472,17 @@ const BUN_BUILTIN = new Map([
   ['rm', 'removed a dependency'],
   ['uninstall', 'removed a dependency'],
   ['update', 'updated the dependencies'],
-  ['upgrade', 'updated the dependencies'],
+  ['upgrade', 'upgraded Bun'],
   ['link', 'linked the package'],
   ['unlink', 'unlinked the package'],
   ['init', 'set up a new project'],
   ['create', 'created a new project'],
+  ['outdated', null],
+  ['publish', null],
+  ['audit', null],
+  ['why', null],
+  ['info', null],
+  ['patch', null],
 ]);
 
 /** `bun run <name>` always means the script, even for a name a built-in has:
@@ -734,10 +740,11 @@ function describeClause(clause) {
     // sentence is worse than a blank one, so these are named for what they are
     // and a bare `bun <script>` is only a script when no built-in has the name.
     case 'bun': {
-      const evalAt = args.findIndex((arg) => arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print');
-      if (evalAt >= 0) return describeInlineBun(args[evalAt + 1] ?? '');
       const words = bareWords(args, prog);
       const first = words[0];
+      const head = first ? args.slice(0, args.indexOf(first)) : args;
+      const evalAt = head.findIndex((arg) => arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print');
+      if (evalAt >= 0) return describeInlineBun(args[evalAt + 1] ?? '');
       if (!first) return null;
       const run = first === 'run' || first === 'run-script';
       if (run) {
