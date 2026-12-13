@@ -315,3 +315,11 @@ test('explicit blank --since cannot silently include every recorded evaluation',
     }
   }
 });
+
+test('evaluation rejects explicit blank provider selectors', async () => {
+  for (const command of [evalExportCommand, evalRunCommand]) {
+    for (const provider of ['', ' \t ']) {
+      await assert.rejects(command({ provider }, { traces: [], evalLabels: [] }), /Invalid --provider/);
+    }
+  }
+});

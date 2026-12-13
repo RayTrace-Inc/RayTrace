@@ -150,14 +150,17 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
   if (output !== null && output !== undefined && !String(output).trim()) {
     throw new Error('Invalid --output path: value must not be empty.');
   }
-  const sinceMs = parseSinceMs(since), providerFilter = provider ? String(provider).trim().toLowerCase() : null;
+  const sinceMs = parseSinceMs(since);
+  const providerFilter = provider == null ? null : String(provider).trim().toLowerCase();
+  if (providerFilter === '') throw new Error('Invalid --provider: value must not be empty.');
   const cleanTraceId = traceId == null ? null : String(traceId).trim();
   if (traceId != null && !cleanTraceId) throw new Error('Invalid trace ID: value must not be empty.');
   // The agent (Claude Code, OpenCode, Aider) is a different axis from the API
   // provider: one agent can run on several providers, and several agents can
   // share one, so #174 asks for both filters rather than one standing in for
   // the other.
-  const agentFilter = agent ? String(agent).trim().toLowerCase() : null;
+  const agentFilter = agent == null ? null : String(agent).trim().toLowerCase();
+  if (agentFilter === '') throw new Error('Invalid --agent: value must not be empty.');
   const redaction = redactionSettings(deps.env ?? process.env);
   for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
   const redactor = createRedactor(redaction.options);

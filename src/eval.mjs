@@ -188,7 +188,8 @@ export function buildDatasetCard(records, { traces = 0 } = {}) {
  * they can never disagree about which traces or which labels they looked at. */
 async function loadLabeled({ since = null, provider = null } = {}, deps = {}) {
   const sinceMs = parseSinceMs(since);
-  const providerFilter = provider ? String(provider).trim().toLowerCase() : null;
+  const providerFilter = provider == null ? null : String(provider).trim().toLowerCase();
+  if (providerFilter === '') throw new Error('Invalid --provider: value must not be empty.');
   const redaction = redactionSettings(deps.env ?? process.env);
   for (const warning of redaction.warnings) (deps.warn ?? console.error)(`[raytace] ${warning}`);
   const redactor = createRedactor(redaction.options);

@@ -412,3 +412,12 @@ test('dataset export with --output creates an empty file and prints a stderr not
   assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
   assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });
+
+test('dataset export rejects explicit blank provider and agent selectors', async () => {
+  for (const option of ['provider', 'agent']) {
+    for (const value of ['', ' \t ']) {
+      await assert.rejects(exportDatasetCommand({ [option]: value }, { traces: [] }),
+        new RegExp(`Invalid --${option}`));
+    }
+  }
+});
