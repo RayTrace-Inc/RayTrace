@@ -797,6 +797,10 @@ class BridgeFrontTests(unittest.TestCase):
             vm_resolv = Path(td) / 'resolv.conf'
             with mock.patch.object(network, 'VM_RESOLV', vm_resolv):
                 self.assertFalse(network.is_local_lima())
+                # A systemd-resolved host that is not Lima must keep the gateway address.
+                vm_resolv.write_text('nameserver 10.0.0.2\n')
+                self.assertFalse(network.is_local_lima())
+                # Local Lima VM with 192.168.5.3 upstream DNS still uses Lima topology.
                 vm_resolv.write_text('nameserver 192.168.5.3\n')
                 self.assertTrue(network.is_local_lima())
 

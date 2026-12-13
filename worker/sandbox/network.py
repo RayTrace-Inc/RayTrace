@@ -36,7 +36,14 @@ def run(*args):
 
 def is_local_lima():
     """Return True when running inside a local Lima VM (independent of DNS choice)."""
-    return VM_RESOLV.exists()
+    try:
+        for line in VM_RESOLV.read_text().splitlines():
+            words = line.split()
+            if len(words) > 1 and words[0] == 'nameserver' and words[1].startswith('192.168.5.'):
+                return True
+    except OSError:
+        pass
+    return False
 
 
 def resolver():
