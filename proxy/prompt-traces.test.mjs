@@ -30,3 +30,15 @@ test('catch-up requests are excluded before selecting the latest visible session
   assert.equal(promptInfo({ input: recap }), null);
   assert.equal(promptInfo({ input: [user('Explain how catch-up summaries work')] }).title, 'Explain how catch-up summaries work');
 });
+
+test('trace titles show the request after a Claude Code attribution reminder', async () => {
+  const { promptAsWritten } = await import('./prompt-traces.mjs');
+  const reminder = '<system-reminder>\nAttribution for git commits and pull requests you create from here on\n</system-reminder>';
+  const raw = reminder + '\n\nList the directory';
+  assert.equal(promptAsWritten(raw), 'List the directory');
+  assert.equal(promptInfo({ input: [user(raw)] }).title, raw);
+  for (const text of [reminder, 'Discuss ' + raw, raw.replace('</system-reminder>', ''),
+    '<system-reminder>example</system-reminder>\n\nExplain this']) {
+    assert.equal(promptAsWritten(text), text);
+  }
+});

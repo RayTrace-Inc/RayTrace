@@ -19,7 +19,11 @@ function isBackgroundPrompt(text) {
 /** A prompt as its author wrote it: without the tags Claude Code wraps
  * pasted text in, which would otherwise be the first line every view shows. */
 export function promptAsWritten(text) {
-  return typeof text === 'string' ? text.replace(/<\/?pasted_content\b[^>\n]*>[ \t]*\n?/g, '').trim() || text : text;
+  if (typeof text !== 'string') return text;
+  // Only shorten the display title. Keep the original prompt for capture and export.
+  const reminder = /^<system-reminder>\r?\nAttribution for git commits and pull requests\b[\s\S]*?<\/system-reminder>/u.exec(text);
+  const title = reminder ? text.slice(reminder[0].length).trim() || text : text;
+  return title.replace(/<\/?pasted_content\b[^>\n]*>[ \t]*\n?/g, '').trim() || title;
 }
 
 export function promptInfo(payload) {
