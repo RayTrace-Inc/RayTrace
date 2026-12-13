@@ -357,6 +357,35 @@ test('a recorded run remembers which agent made it, so the export can slice by a
   await exportDatasetCommand({}, { dbPath, env: {}, stdout: { write: (chunk) => all.push(chunk) } });
   const agents = all.join('').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line).agent).sort();
   assert.deepEqual(agents, ['Claude Code', 'OpenCode']);
+
+  await t.test('explicit trace IDs distinguish exclusion from a missing trace', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const run = (traceId, ...filters) => spawnSync(
+      process.execPath, ['bin/raytrace.mjs', 'export', '--dataset', traceId, ...filters],
+      { env: { ...process.env, RAYTRACE_HOME: dir, RAYTRACE_NO_UPDATE_CHECK: '1' }, encoding: 'utf8' },
+    );
+
+    const traceId = records[0].trace_id;
+    const match = run(traceId, '--agent', 'claude code', '--provider', 'ANTHROPIC');
+    assert.equal(match.status, 0, match.stderr);
+    assert.equal(JSON.parse(match.stdout).trace_id, traceId);
+
+    const missing = run('missing-turn', '--agent', 'Claude Code');
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.equal(missing.stdout, '');
+    assert.match(missing.stderr, /Trace not found: missing-turn/);
+
+    for (const filters of [
+      ['--agent', 'OpenCode'],
+      ['--provider', 'openai'],
+      ['--since', String(ts + 1000)],
+    ]) {
+      const excluded = run(traceId, ...filters);
+      assert.equal(excluded.status, 1, excluded.stderr);
+      assert.equal(excluded.stdout, '');
+      assert.equal(excluded.stderr.trim(), `raytrace export: Trace excluded by dataset filters: ${traceId}`);
+    }
+  });
 });
 
 test('an SDK or plain HTTP client is not an agent, so it never reaches the agent column', async (t) => {

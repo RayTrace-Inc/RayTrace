@@ -183,11 +183,12 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
     } finally { store.close(); }
   }
   const labelByTrace = new Map((labels ?? []).map((label) => [label.traceId, label]));
-  const filtered = traces.filter((t) => (!cleanTraceId || t.id === cleanTraceId)
-    && (sinceMs === null || (Number.isFinite(Date.parse(t.startedAt ?? '')) && Date.parse(t.startedAt) >= sinceMs))
+  const selected = cleanTraceId ? traces.filter((t) => t.id === cleanTraceId) : traces;
+  if (cleanTraceId && !selected.length) throw new Error(`Trace not found: ${cleanTraceId}`);
+  const filtered = selected.filter((t) => (sinceMs === null || (Number.isFinite(Date.parse(t.startedAt ?? '')) && Date.parse(t.startedAt) >= sinceMs))
     && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter)
     && (!agentFilter || String(t.agent ?? '').toLowerCase() === agentFilter));
-  if (cleanTraceId && !filtered.length) throw new Error(`Trace not found: ${cleanTraceId}`);
+  if (cleanTraceId && !filtered.length) throw new Error(`Trace excluded by dataset filters: ${cleanTraceId}`);
 
   const lines = filtered.flatMap((t) => buildDatasetRecords(redactValue(t, redaction.options).value, labelByTrace.get(t.id) ?? null)
     .map((rec) => JSON.stringify(redactValue(rec, redaction.options).value)));
