@@ -584,7 +584,7 @@ const FLAG_SECRETS = [
   { flag: '-a', programs: /^redis-cli$/ },
   { flag: '--pass', programs: /^redis-cli$/ },
   { flag: '--account-key', programs: /^az$/ },
-  { flag: '-t', programs: /^(?:vercel|flyctl|fly)$/ },
+  { flag: '-t', programs: /^(?:vercel|flyctl)$/ },
   { flag: '-Dsonar.login', programs: /^sonar-scanner$/ },
   { flag: '-Dsonar.token', programs: /^sonar-scanner$/ },
   { flag: '-Dsonar.password', programs: /^sonar-scanner$/ },
