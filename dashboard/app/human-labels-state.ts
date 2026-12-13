@@ -5,6 +5,11 @@ export function applySavedLabelState(draft: HumanLabel, saved: HumanLabel, edite
   return editedSinceSave ? draft : saved;
 }
 
+/** The same trace may be reopened while an earlier save is still pending. */
+export function isCurrentLabelWrite(activeTrace: string, targetTrace: string, generation: number, startedGeneration: number) {
+  return activeTrace === targetTrace && generation === startedGeneration;
+}
+
 /** Decides whether an initial `GET /label` response should apply `fetched` into
  * `label` and/or `draft`, preventing stale fetches from overwriting local edits
  * or a newer `POST`/`DELETE` save. */

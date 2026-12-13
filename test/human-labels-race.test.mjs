@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { applyFetchedLabelState, applySavedLabelState } from '../dashboard/app/human-labels-state.ts';
+import { applyFetchedLabelState, applySavedLabelState, isCurrentLabelWrite } from '../dashboard/app/human-labels-state.ts';
+
+test('a pending write cannot update a different visit to the same trace', () => {
+  assert.equal(isCurrentLabelWrite('A', 'A', 1, 1), true);
+  assert.equal(isCurrentLabelWrite('B', 'A', 2, 1), false);
+  assert.equal(isCurrentLabelWrite('A', 'A', 3, 1), false);
+});
 
 test('a completed save preserves later edits but updates the draft when there are none', () => {
   const saved = { correct: false, firstBadStep: null, reason: 'first' };
