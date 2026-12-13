@@ -126,6 +126,34 @@ const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:c
 const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh\s+secret\s+set|gh\s+variable\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*["']?)(?!\[REDACTED|\$)[^\s"'&;|`]{8,}/gim;
 const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
 const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(?=@)/gi;
+// `gpg --passphrase VALUE`, `ssh-keygen -N VALUE` (the passphrase of the key it
+// writes), and `htpasswd -b FILE USER VALUE`, where the password is an operand
+// rather than a flag's value. A `--passphrase-file`, an empty `-N ""` and a
+// `$VAR` take no secret.
+// Anchored on the program it belongs to and case-sensitive: `-N` is a
+// passphrase for ssh-keygen only (`ssh -N` keeps the session, `curl -N` turns
+// off buffering, `git -N` is a diff flag) and `--passphrase` is gpg's. A
+// `--passphrase-file`, an empty `-N ""` and a `$VAR` take no secret.
+const PASSPHRASE_FLAG = /((?<=^|[\s(])(?:(?:gpg|gpg2)\b[^\n;&|]*?--passphrase|ssh-keygen\b[^\n;&|]*?-N)(?:=|\s+))(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$|-)[^\s"'&]{8,}))/g;
+const PASSPHRASE_CONTEXT = /(?:^|[\s(])(?:gpg2?|ssh-keygen)\b/;
+// `-b` is the flag read to its end: `[A-Za-z]*b[A-Za-z]*` also matched `-B`,
+// which is bcrypt and takes no password, so `htpasswd -c -B file deployuser`
+// masked the user name. `-bc`/`-nb` still match, `-B` and `-C` do not.
+const HTPASSWD_PASSWORD = /((?<=^|[\s(])htpasswd\b(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*b[A-Za-z]*\s+(?:[^\s"'&]+\s+)?[^\s"'&]+\s+["']?)(?!\[REDACTED|\$)[^\s"'&]{8,}/g;
+// `http -a user:password` and `ab -A user:password`: the user stays readable.
+// Anchored on the program that owns the flag and stopping at the next `;`,
+// `&&` or `|`, because `-a` is another flag everywhere else -- `docker cp -a`
+// and `rsync -a` name a path, and a `curl` later on the same line must not
+// make them look like a credential. The separator before the flag is part of
+// the captured prefix so it is put back; without that `http -a me:pw` came
+// out as `http-a me:[REDACTED]`.
+// The program name is followed by whitespace: `https` also matches a URL, so
+// `curl https://api.internal -A scraper:2.1` looked like httpie's `-a` and
+// masked the agent's version, which is evidence. `http -a` still matches.
+const TOOL_BASIC_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-a|--auth|-A)[ \t]+(?:[^\s:"'@]{1,128}:))(?![\\]?["']?\[REDACTED)[^\s"'`]{1,256}/g;
+// Only where the flag means a credential: `http -a`/`--auth`, `ab -A`,
+// `smbclient -U`, `redis-cli -a`.
+const TOOL_AUTH_CONTEXT = /(?:^|[\s(])(?:https?|ab|smbclient|rpcclient|smbcacls|smbget|redis-cli)\b/;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
@@ -156,6 +184,21 @@ export function redactSecrets(text) {
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  if (PASSPHRASE_CONTEXT.test(out)) {
+    out = out.replace(PASSPHRASE_FLAG, (match, prefix, double, single, bare) => {
+      // `--passphrase=`/= takes its value gluid to the flag and may quote it;
+      // a value with a space reads to its closing quote.
+      if (!(double ?? single ?? bare)) return match;
+      // A quoted `"$GPG_PASS"` is a shell reference, not the passphrase.
+      if (/^"?\$/.test((double ?? single ?? bare).trim())) return match;
+      count += 1;
+      return `${prefix}[REDACTED]`;
+    });
+  }
+  out = out.replace(HTPASSWD_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  if (TOOL_AUTH_CONTEXT.test(out)) {
+    out = out.replace(TOOL_BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  }
   out = out.replace(COOKIE_SECRET, (match, prefix, value) => {
     if (/\[REDACTED/.test(value) || !/[^=\s;]=[^=\s;]/.test(value)) return match;
     count += 1;

@@ -494,6 +494,12 @@ const FLAG_SECRETS = [
   { flag: '-p', programs: /^az$/, needs: /^login$/, exact: true },
   // `twine upload -u __token__ -p pypi-…`.
   { flag: '-p', programs: /^twine$/, exact: true },
+  // `gpg --passphrase VALUE` and OpenPGP's short `--passphrase`.
+  // `--passphrase-file` is a path, so the flag has to end the word.
+  { flag: '--passphrase', programs: /^(?:gpg|gpg2)$/, exact: true, quoted: true },
+  // `ssh-keygen -N NEW_PASSPHRASE`: the passphrase of the key it writes. `""`
+  // is "no passphrase" and stays readable, like a `$VAR` reference.
+  { flag: '-N', programs: /^ssh-keygen$/, exact: true, quoted: true },
   // `gh secret set NAME --body VALUE`; `secret` must be gh's subcommand, so an
   // issue titled "secret" keeps its `--body`.
   { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
@@ -503,8 +509,7 @@ const FLAG_SECRETS = [
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`.
   { flag: '-p', programs: /^(?:cf|oc)$/, needs: /^login$/, exact: true },
-  // `ssh-keygen -N NEW_PASSPHRASE` / `-P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
-  { flag: '-N', programs: /^ssh-keygen$/, exact: true },
+  // `ssh-keygen -P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
   { flag: '-P', programs: /^ssh-keygen$/, exact: true },
   // OpenLDAP clients bind with `-w PASSWORD`; ldappasswd also takes the old (`-a`) and new (`-s`) one.
   { flag: '-w', programs: /^ldap(?:search|modify|add|delete|passwd|whoami|compare|modrdn|exop|url)$/, exact: true },
@@ -518,6 +523,10 @@ const FLAG_SECRETS = [
   { flag: '-pw', programs: /^(?:plink|pscp|psftp)(?:\.exe)?$/i, exact: true },
   // `lftp -u NAME,PASSWORD`: the user stays, the part after `,` is masked.
   { flag: '-u', programs: /^lftp$/, after: ',', exact: true },
+  // httpie and ApacheBench take `user:password` as one operand; the user stays.
+  { flag: '-a', programs: /^https?$/, after: ':' },
+  { flag: '--auth', programs: /^https?$/, after: ':' },
+  { flag: '-A', programs: /^ab$/, after: ':' },
   // The secret is the value of a named header, not the argument after `-H`.
   { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
   { flag: '--header', programs: /^curl$/, header: /^cookie\s*:\s*/i },
@@ -664,11 +673,17 @@ function redactFlagSecrets(text, bump) {
         const strip = rule.strip.exec(text.slice(valueStart, valueStart + 8));
         if (strip) valueStart += strip[0].length;
       }
-      if (CODE_QUOTE(text.charCodeAt(valueStart))) valueStart += 1;
+      // A `quoted` rule reads to the closing quote, because its value may hold
+      // spaces: stopping at the first space left the rest of
+      // `--passphrase="correct horse battery"` in the text.
+      const quote = CODE_QUOTE(text.charCodeAt(valueStart)) ? text.charCodeAt(valueStart) : 0;
+      if (quote) valueStart += 1;
       let valueEnd = valueStart;
       while (valueEnd < n) {
         const vc = text.charCodeAt(valueEnd);
-        if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
+        if (rule.quoted && quote) {
+          if (vc === quote || vc === 10 || vc === 13) break;
+        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
         valueEnd += 1;
       }
       // `user%password`: only what follows the separator is the secret.
@@ -680,8 +695,9 @@ function redactFlagSecrets(text, bump) {
       }
       if (valueEnd - valueStart < 6) continue;
       const value = text.slice(valueStart, valueEnd);
-      // A reference is not the secret, and masking twice would nest markers.
-      if (value[0] === '$' || value.startsWith('[REDACTED')) continue;
+      // A reference is not the secret -- `"$GPG_PASS"` is a reference too --
+      // and masking twice would nest markers.
+      if (value[0] === '$' || value.startsWith('$') || value.startsWith('[REDACTED')) continue;
       found.push([valueStart, valueEnd]);
       i = valueEnd - 1;
       masked = true;
@@ -737,7 +753,10 @@ const POSITIONAL_SECRETS = [
     return hits;
   } },
   // `htpasswd -b[c] FILE USER PASSWORD`, `htpasswd -nb USER PASSWORD`: with
-  // -b the password is the last operand. `-C cost` / `-r rounds` take a value.
+  // -b the password is the last operand. `-B` is bcrypt and takes none, so a
+  // run that holds `B` but no lowercase `b` (`-c -B`) is not this shape --
+  // `-Bbn` and `-bcB` do hold `b` and do take one. `-C cost` / `-r rounds`
+  // take a value.
   { programs: /^htpasswd$/, takesValue: /^-[A-Za-z]*[Cr]$/, find: (w, flags) => {
     const short = flags.filter((f) => /^-[A-Za-z]+$/.test(f)).join('');
     if (!short.includes('b')) return [];
