@@ -547,6 +547,11 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
 
   return {
     create, remove, stopGroup, recover, preview, snapshot,
+    async close() {
+      queue.length = 0;
+      for (const controller of controllers.values()) controller.abort();
+      await Promise.allSettled([...activeRuns.values(), ...pendingRemovals.values()]);
+    },
     get: (id) => forks.get(id) ?? null,
     list: () => [...forks.values()].sort((a, b) => b.created_at.localeCompare(a.created_at) || (a.attempt ?? 1) - (b.attempt ?? 1)).slice(0, 100),
     keep(id, value = true) {

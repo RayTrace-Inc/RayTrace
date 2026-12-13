@@ -160,12 +160,13 @@ if (config.hold[holdAction]) {
   });
 
   t.after(async () => {
+    await playground.close();
     process.env.PATH = before.path;
     if (before.lima === undefined) delete process.env.RAYTRACE_LIMACTL;
     else process.env.RAYTRACE_LIMACTL = before.lima;
     if (before.ssh === undefined) delete process.env.RAYTACE_WORKER_SSH;
     else process.env.RAYTRACE_WORKER_SSH = before.ssh;
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   const events = () => (existsSync(traceLog)
