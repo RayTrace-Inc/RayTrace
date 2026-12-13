@@ -194,7 +194,7 @@ function filePolicySection(calls) {
   }
   if (!violations.length) return '';
   const items = violations.map((v) => {
-    const label = v.action === 'deny' ? 'denied by file policy' : 'file policy warning';
+    const label = v.action === 'deny' ? 'file policy violation (deny rule)' : 'file policy warning';
     const cls = v.action === 'deny' ? 'failed' : 'neutral';
     const rule = v.rule ? ` <span class="muted">(${escapeHtml(v.rule)})</span>` : '';
     const reason = v.reason ? ` — ${escapeHtml(v.reason)}` : '';

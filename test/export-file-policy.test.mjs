@@ -18,6 +18,7 @@ test('Markdown and HTML exports include deduplicated file policy violations', ()
         call_id: 'c1',
         name: 'Read',
         status: 'completed',
+        exit_code: 0,
         verified: true,
         file_violations: [
           { action: 'deny', path: '~/.ssh/id_rsa', canonical_path: '/home/node/.ssh/id_rsa', rule: '~/.ssh/**', reason: 'SSH keys are denied' },
@@ -28,6 +29,7 @@ test('Markdown and HTML exports include deduplicated file policy violations', ()
         call_id: 'c2',
         name: 'Read',
         status: 'completed',
+        exit_code: 0,
         verified: true,
         file_violations: [
           { action: 'deny', path: '~/.ssh/id_rsa', canonical_path: '/home/node/.ssh/id_rsa', rule: '~/.ssh/**', reason: 'SSH keys are denied' },
@@ -38,12 +40,12 @@ test('Markdown and HTML exports include deduplicated file policy violations', ()
 
   const md = formatTraceMarkdown(trace);
   assert.match(md, /## File policy/);
-  assert.match(md, /\/home\/node\/\.ssh\/id_rsa.*denied by file policy/);
+  assert.match(md, /\/home\/node\/\.ssh\/id_rsa.*file policy violation \(deny rule\)/);
   assert.match(md, /\/workspace\/\.env.*file policy warning/);
   assert.equal(md.match(/\/home\/node\/\.ssh\/id_rsa/g)?.length, 1);
 
   const html = formatTraceHtml(trace);
   assert.match(html, /<h2>File policy<\/h2>/);
-  assert.match(html, /denied by file policy/);
+  assert.match(html, /file policy violation \(deny rule\)/);
   assert.match(html, /file policy warning/);
 });

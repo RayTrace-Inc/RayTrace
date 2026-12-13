@@ -252,7 +252,7 @@ export function formatTraceMarkdown(trace) {
   if (fileViolations.length) {
     lines.push('## File policy', '');
     for (const v of fileViolations) {
-      const tag = v.action === 'deny' ? 'denied by file policy' : 'file policy warning';
+      const tag = v.action === 'deny' ? 'file policy violation (deny rule)' : 'file policy warning';
       lines.push(`- ${inlineCode(v.canonical_path ?? v.path)} — **${tag}**${v.rule ? ` (${inlineCode(v.rule)})` : ''}${v.reason ? ` · ${escapeHtml(v.reason)}` : ''}`);
     }
     lines.push('');
