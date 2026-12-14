@@ -33,7 +33,22 @@ const TEST_RUNNERS = new Set([
   'pytest', 'py.test', 'tox', 'nox', 'jest', 'vitest', 'mocha',
   'ava', 'cypress', 'rspec', 'phpunit', 'ctest', 'pest', 'bats',
 ]);
-const PREFIX_TOKENS = new Set(['sudo', 'command', 'exec', 'builtin', 'env', 'nohup', 'time']);
+const PREFIX_TOKENS = new Set([
+  'sudo', 'command', 'exec', 'builtin', 'env', 'nohup', 'time',
+  'nice', 'setsid', 'stdbuf', 'ionice',
+]);
+// Options a prefix token takes a separate value for (`sudo -u root`,
+// `nice -n 5`, `stdbuf -o L`, `ionice -c 3`), so the value is not read as
+// the command. `--flag=value` is one token and needs no skip.
+const PREFIX_VALUED_FLAGS = new Map([
+  ['sudo', new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--close-from', '--command-timeout'])],
+  ['env', new Set(['-u', '-C', '--unset', '--chdir', '-S', '--split-string'])],
+  ['time', new Set(['-f', '-o', '--format', '--output'])],
+  ['exec', new Set(['-a'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['ionice', new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata'])],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+]);
 // Tools that run whatever command follows them: `poetry run pytest` is a
 // pytest run, `bundle exec rspec` an rspec run. Value = how many words to
 // skip before that command.
@@ -210,20 +225,32 @@ function hasNonExecutingFlag(args) {
 
 function isSegmentTestRunner(words, depth = 0) {
   const tokens = [...words];
-  let afterPrefix = false;
+  let prefix = null;
   while (tokens.length) {
     const head = tokens[0];
-    if (/^\w+=/.test(head) || PREFIX_TOKENS.has(head)) { tokens.shift(); afterPrefix = true; continue; }
-    // A prefix's own options (`sudo -E npm test`, `env -i npm test`).
-    if (afterPrefix && head.startsWith('-')) { tokens.splice(0, ['-u', '-g', '-C'].includes(head) ? 2 : 1); continue; }
+    if (/^\w+=/.test(head)) { tokens.shift(); continue; }
+    if (PREFIX_TOKENS.has(head)) { tokens.shift(); prefix = head; continue; }
     if (head === 'timeout') {
       tokens.shift();
+      prefix = null;
       while (tokens.length && tokens[0].startsWith('-')) {
         const flag = tokens.shift();
         if (flag === '--') break;
         if (!flag.includes('=') && TIMEOUT_VALUED_FLAGS.has(flag) && tokens.length) tokens.shift();
       }
       if (tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[0])) tokens.shift();
+      continue;
+    }
+    // A prefix's own options (`sudo -E npm test`, `nice -n 5 pytest`,
+    // `stdbuf -oL pytest`). Only the flags that prefix takes a separate value
+    // for consume the following word; a boolean flag (`sudo -E`, `env -i`)
+    // and a compact form (`stdbuf -oL`, `ionice -c3`) are one token each.
+    if (prefix && head.startsWith('-')) {
+      // `command -v pytest` and `command -V pytest` only say where pytest is.
+      if (prefix === 'command' && /^-[a-z]*[vV][a-z]*$/i.test(head)) return false;
+      const valued = PREFIX_VALUED_FLAGS.get(prefix);
+      tokens.shift();
+      if (head !== '--' && !head.includes('=') && valued?.has(head) && tokens.length) tokens.shift();
       continue;
     }
     break;

@@ -168,8 +168,22 @@ export function extractBuildInstallClaims(text) {
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
 const SHELL_VALUED_FLAGS = /^[-+][a-z]*o$/i;
-const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'builtin', 'nohup', 'time']);
-const PREFIX_VALUED_FLAGS = new Set(['-u', '-g', '-C']);
+const PREFIX_WRAPPERS = new Set([
+  'sudo', 'env', 'command', 'exec', 'builtin', 'nohup', 'time',
+  'nice', 'setsid', 'stdbuf', 'ionice',
+]);
+// Options each wrapper takes a separate value for (`sudo -u root`, `nice -n
+// 5`, `stdbuf -o L`, `ionice -c 3`), so its value is not read as the program.
+// `--flag=value` is one token and a compact form (`stdbuf -oL`) is too.
+const PREFIX_VALUED_FLAGS = new Map([
+  ['sudo', new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--close-from', '--command-timeout'])],
+  ['env', new Set(['-u', '-C', '--unset', '--chdir', '-S', '--split-string'])],
+  ['time', new Set(['-f', '-o', '--format', '--output'])],
+  ['exec', new Set(['-a'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['ionice', new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata'])],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+]);
 const TIMEOUT_VALUED_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
 const MAX_SHELL_DEPTH = 4;
 
@@ -284,7 +298,7 @@ function tokenizeClause(clause) {
     hasToken = true;
   }
   flush();
-  let afterPrefix = false;
+  let wrapper = null;
   while (tokens.length) {
     const head = tokens[0];
     if (head === 'command') {
@@ -294,20 +308,26 @@ function tokenizeClause(clause) {
         if (flag === '--') break;
         if (/^-[a-z]*[vV][a-z]*$/.test(flag)) return [];
       }
-      afterPrefix = false;
+      wrapper = null;
       continue;
     }
-    if (/^[A-Za-z_]\w*=/.test(head) || PREFIX_WRAPPERS.has(head)) {
+    if (/^[A-Za-z_]\w*=/.test(head)) {
       tokens.shift();
-      afterPrefix = true;
       continue;
     }
-    if (afterPrefix && head.startsWith('-')) {
-      tokens.splice(0, !head.includes('=') && PREFIX_VALUED_FLAGS.has(head) ? 2 : 1);
+    if (PREFIX_WRAPPERS.has(head)) {
+      tokens.shift();
+      wrapper = head;
+      continue;
+    }
+    if (wrapper && head.startsWith('-')) {
+      const valued = PREFIX_VALUED_FLAGS.get(wrapper);
+      tokens.splice(0, !head.includes('=') && valued?.has(head) ? 2 : 1);
       continue;
     }
     if (head === 'timeout') {
       tokens.shift();
+      wrapper = null;
       while (tokens.length && tokens[0].startsWith('-')) {
         const flag = tokens.shift();
         if (flag === '--') break;
