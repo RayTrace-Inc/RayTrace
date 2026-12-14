@@ -14,7 +14,7 @@ import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { safeOneLine as oneLine } from './text-safe.mjs';
-import { PROVIDER_TOKENS, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
+import { PROVIDER_TOKENS, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -127,7 +127,20 @@ const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|-U|--user|--proxy-user)(?:\s*=\s*|\s*)(
 // a long line of quotes or brackets cannot backtrack.
 const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
 // Canonical also masks these shapes; report sees the same command text.
-const AUTH_HEADER = /((?:\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?:Bearer|Basic|Token|Bot)\s+)(?!\[REDACTED|\$)[A-Za-z0-9._~+/=-]{8,}/gi;
+// `Authorization: <scheme> credentials`. The scheme is a vendor's word -- `Bearer`,
+// `Basic`, `SSWS` (Okta), `ApiKey`, `Token`, `Bot`, `AWS4-HMAC-...` -- and a
+// credential may hold a colon (`Bearer key123:SECRET`).
+//
+// The scheme is a list and the header name has to stand on its own, because
+// "any word" also matches stored source and prose:
+//
+//   const authorization = await getAuthorizationHeader(req);
+//   authorization = new AuthorizationConfig({});
+//
+// both of which read as `scheme` + `credential` to an any-word rule, so the
+// original text was lost. `\b` alone is not enough there -- `getAuthorization`
+// ends in a word boundary -- hence the lookbehind.
+const AUTH_HEADER = /((?<![\w])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+(?!\[REDACTED|\$))[A-Za-z0-9._~+/=:-]{8,}/gi;
 // A Cookie header's value is a `; `-separated list of pairs: mask the whole
 // value. Set-Cookie keeps its first pair masked and its attributes readable.
 const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi;
@@ -187,6 +200,10 @@ const TOOL_BASIC_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-
 // Only where the flag means a credential: `http -a`/`--auth`, `ab -A`,
 // `smbclient -U`, `redis-cli -a`.
 const TOOL_AUTH_CONTEXT = /(?:^|[\s(])(?:https?|ab|smbclient|rpcclient|smbcacls|smbget|redis-cli)\b/;
+// `http -a <token>` with no `user:` prefix: the whole operand is the credential.
+// Gated on a generated-looking value (`http -a login POST …` stays readable) and
+// on the httpie/ab programs only, because `-a` means a path nearly everywhere else.
+const TOOL_BARE_AUTH = /((?:^|[\s(])(?:https?|ab)[ \t]+[^\n;&|]*?(?<![\w-])(?:-a|--auth|-A)[ \t]+(?:\\?["'])?)(?![\\]?["']?\[REDACTED)([A-Za-z0-9._~+/=:-]{12,})(?=[\s"'`;&|]|$)/g;
 // `curl -b "session=…"` / `--cookie "session=…"` sends a cookie without a
 // header name. A cookie list may hold spaces (`-b "theme=dark; session=…"`),
 // so the quoted form is read to its closing quote and the unquoted form ends
@@ -288,6 +305,15 @@ function redactSecretsSingleLine(input) {
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  // A bare token after httpie's `-a`, where TOOL_BASIC_AUTH's mandatory `user:`
+  // prefix does not apply.
+  if (TOOL_AUTH_CONTEXT.test(out)) {
+    out = out.replace(TOOL_BARE_AUTH, (match, prefix, value) => {
+      if (!looksLikeSecretValue(value, { minLength: 12, minEntropy: 3 })) return match;
+      count += 1;
+      return `${prefix}[REDACTED]`;
+    });
+  }
   if (PASSPHRASE_CONTEXT.test(out)) {
     out = out.replace(PASSPHRASE_FLAG, (match, prefix, escDouble, double, single, bare) => {
       // `--passphrase=`/= takes its value gluid to the flag and may quote it;

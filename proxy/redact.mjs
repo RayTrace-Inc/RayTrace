@@ -202,7 +202,24 @@ export const DEFAULT_RULES = [
   { type: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
   {
     type: 'authorization',
-    pattern: /(\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
+    // `Authorization: <scheme> credentials`. The scheme is a vendor's word:
+    // `Bearer`, `Basic`, `SSWS` (Okta), `ApiKey`, `Token`, `Bot`, `Digest`,
+    // `Negotiate`, `AWS4-HMAC-…`. It is still a list, because "any word" is not
+    // selective enough to run over everything RayTrace stores -- source code and
+    // prose are full of the shape:
+    //
+    //   const authorization = await getAuthorizationHeader(req);
+    //   authorization = new AuthorizationConfig({});
+    //
+    // both of which read as `scheme` + `credential` to an any-word rule. An
+    // unknown scheme is caught by the entropy gate below instead.
+    //
+    // The word before the header name must not be the tail of a longer
+    // identifier -- `getAuthorization` is not `Authorization`. `$` is not
+    // excluded from that lookbehind: `$authorization = "Bearer …"` (PHP, shell)
+    // is a real credential that `main` masks, and with the scheme list an
+    // assignment to `new AuthorizationService(...)` matches no scheme anyway.
+    pattern: /((?<!\w)Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+)([A-Za-z0-9._~+/=:-]{8,})/gi,
     group: 2,
   },
   { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
@@ -748,8 +765,11 @@ const FLAG_SECRETS = [
   // `lftp -u NAME,PASSWORD`: the user stays, the part after `,` is masked.
   { flag: '-u', programs: /^lftp$/, after: ',', exact: true },
   // httpie and ApacheBench take `user:password` as one operand; the user stays.
-  { flag: '-a', programs: /^https?$/, after: ':' },
-  { flag: '--auth', programs: /^https?$/, after: ':' },
+  // httpie takes `user:password` or a bare token. With no `:` the operand is
+  // the credential on its own (`http -A bearer -a SECRET`), so it is masked when
+  // it looks generated; a plain artifact name stays readable.
+  { flag: '-a', programs: /^https?$/, after: ':', orSecret: true },
+  { flag: '--auth', programs: /^https?$/, after: ':', orSecret: true },
   { flag: '-A', programs: /^ab$/, after: ':' },
   // The secret is the value of a named header, not the argument after `-H`.
   { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
@@ -968,8 +988,14 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       if (rule.after) {
         // Searched inside this value only, so the scan stays linear.
         const sep = text.slice(valueStart, valueEnd).indexOf(rule.after);
-        if (sep < 0) continue;
-        valueStart += sep + 1;
+        if (sep < 0) {
+          // `http -a <token>` with no `user:` prefix: the operand is the whole
+          // credential. Only masked when it looks generated, so an artifact name
+          // like `http -a login POST …` stays readable.
+          if (!rule.orSecret || !looksLikeSecretValue(text.slice(valueStart, valueEnd), { minLength: 12, minEntropy: 3 })) continue;
+        } else {
+          valueStart += sep + 1;
+        }
       }
       if (valueEnd - valueStart < 6) continue;
       const value = text.slice(valueStart, valueEnd);
@@ -1653,8 +1679,19 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     if (MARKER.test(input) || REFERENCE.test(input) || PATHLIKE.test(input) || PLACEHOLDER.test(input)) return input;
     if ((UUID.test(input) || GIT_SHA.test(input)) && !hexUnderSecretName) return input;
     if (/^authorization$/i.test(key)) {
-      const auth = /^((?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})$/i.exec(input);
-      if (auth) { bump('authorization'); return `${auth[1]}${marker('authorization')}`; }
+      // A keyed header value: the whole string is one header, so none of the
+      // source-code concerns that shaped the pattern rule reach here. Any scheme
+      // is accepted.
+      //
+      // `Bearer`/`Basic`/`Token`/`Bot` stay unconditional, exactly as on `main`.
+      // Gating them behind `looksLikeSecretValue` returned `Bearer abc12345`,
+      // `Token aaaabbbbcccc` and `Bearer test-token` in the clear -- values a key
+      // named `authorization` holds are credentials whatever they look like.
+      const auth = /^([A-Za-z][A-Za-z0-9._-]*\s+)([A-Za-z0-9._~+/=:-]{8,})$/.exec(input);
+      if (auth && (/^(?:Bearer|Basic|Token|Bot)$/i.test(auth[1].trim()) || looksLikeSecretValue(auth[2]))) {
+        bump('authorization');
+        return `${auth[1]}${marker('authorization')}`;
+      }
       if (looksLikeSecretValue(input)) { bump('authorization'); return marker('authorization'); }
       return input;
     }
