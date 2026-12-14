@@ -208,6 +208,21 @@ function hasNonExecutingFlag(args) {
   return args.some((a) => NON_EXECUTING_FLAGS.has(a.toLowerCase()) || MAVEN_SKIP_RE.test(a));
 }
 
+const EXEC_RUNNER_VALUED = new Set([
+  ...NPM_VALUED, '-p', '--package', '--shell', '--userconfig',
+  '--from', '--with', '--with-requirements', '--python', '--index-url', '--default-index',
+]);
+
+function unwrapExecRunnerArgs(args, startIndex = 0) {
+  let i = startIndex;
+  while (i < args.length && args[i].startsWith('-')) {
+    const flag = args[i++];
+    if (flag === '--') break;
+    if (!flag.includes('=') && EXEC_RUNNER_VALUED.has(flag) && i < args.length) i += 1;
+  }
+  return args.slice(i);
+}
+
 function isSegmentTestRunner(words, depth = 0) {
   const tokens = [...words];
   let afterPrefix = false;
@@ -245,13 +260,7 @@ function isSegmentTestRunner(words, depth = 0) {
   }
   if (hasNonExecutingFlag(args)) return false;
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
-    let i = 0;
-    while (i < args.length && args[i].startsWith('-')) {
-      const flag = args[i++];
-      if (flag === '--') break;
-      if (!flag.includes('=') && NPM_VALUED.has(flag) && i < args.length) i += 1;
-    }
-    const rest = args.slice(i);
+    const rest = unwrapExecRunnerArgs(args);
     return rest.length > 0 && isSegmentTestRunner(rest, depth);
   }
   if (LAUNCHERS.has(prog)) {
@@ -310,7 +319,8 @@ function isSegmentTestRunner(words, depth = 0) {
     // `npm exec -- node --test`, `pnpm exec node --test`, `yarn dlx vitest`, and
     // yarn/pnpm/bun running a binary directly (`pnpm node --test`, `yarn jest`).
     if (['exec', 'dlx', 'x'].includes(sub)) {
-      return plain.length > 1 && isSegmentTestRunner(args.slice(plain[1].index), depth);
+      const rest = unwrapExecRunnerArgs(args, plain[0].index + 1);
+      return rest.length > 0 && isSegmentTestRunner(rest, depth);
     }
     if (prog !== 'npm' && TEST_SCRIPT.test(sub)) return true;
     return prog !== 'npm' && isSegmentTestRunner(args.slice(plain[0].index), depth);
