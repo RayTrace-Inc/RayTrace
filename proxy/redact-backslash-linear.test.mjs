@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { redact } from './redact.mjs';
 
 test('a long backslash run is linear, not quadratic', () => {
-  for (const input of ['\\'.repeat(40000), '"auth":' + '\\'.repeat(40000) + '"x"']) {
+  for (const input of ['\\'.repeat(40000), '"auth":' + '\\'.repeat(40000) + '"x"', '\\'.repeat(40000) + '"auth":"x"']) {
     const started = Date.now();
     redact(input);
     const elapsed = Date.now() - started;
@@ -30,6 +30,7 @@ test('a docker auth entry still masks at each escaping depth', () => {
     `{"auths":{"r":{"auth":"${value}"}}}`,
     `{\\"auths\\":{\\"r\\":{\\"auth\\":\\"${value}\\"}}}`,
     `{\\\\\\"auth\\\\\\":\\\\\\"${value}\\\\\\"}`,
+    `{${'\\'.repeat(7)}"auth${'\\'.repeat(7)}":${'\\'.repeat(7)}"${value}${'\\'.repeat(7)}"}`,
   ]) {
     assert.equal(redact(text).text.includes(value), false, text);
   }
