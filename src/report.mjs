@@ -106,7 +106,7 @@ const SECRETS = [
 // closing quote of the shell word -- treating it as an opening one swallowed the
 // rest of the command, and hiding an `rm -rf` or an upload is worse than the gap
 // being fixed. The lookahead also covers `;&|)<>`, the shell separators.
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?!\s|[;&|)<>,]+(?:\s|$|["']))([^"\r\n]{8,})(?:"|$)|'(?!\s|[;&|)<>,]+(?:\s|$|["']))([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|(?<![/\\])passwd|pwd)["']?\s*[:=]\s*)(?:"(?!\s|[;&|)<>,]+(?:\s|$|["']))([^"\r\n]{8,})(?:"|$)|'(?!\s|[;&|)<>,]+(?:\s|$|["']))([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -286,7 +286,7 @@ const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!
 // Docker config.json `auth`, a Maven/NuGet XML password. Taken from
 // proxy/redact.mjs itself so the report can't drift from the trace again (#723).
 const CREDENTIAL_FILE_RULES = DEFAULT_RULES
-  .filter((rule) => ['netrc_password', 'docker_auth', 'xml_password'].includes(rule.type) && rule.group)
+  .filter((rule) => ['netrc_password', 'pgpass_password', 'docker_auth', 'xml_password'].includes(rule.type) && rule.group)
   .map((rule) => ({ ...rule, pattern: new RegExp(rule.pattern.source, rule.pattern.flags.includes('d') ? rule.pattern.flags : `${rule.pattern.flags}d`) }));
 
 /** Masks a rule's capture group, the way the trace redactor applies it. */

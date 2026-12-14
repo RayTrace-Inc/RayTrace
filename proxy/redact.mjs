@@ -111,6 +111,18 @@ export const DEFAULT_RULES = [
     group: 2,
     test: (value) => !/^\$/.test(value),
   },
+  // .pgpass: `hostname:port:database:username:password`, one entry per line.
+  // A numeric or `*` port distinguishes an entry from ordinary colon-separated
+  // text (`a:b:c:d:e`, `/etc/passwd:root:x:0:0`). A field may escape a colon as
+  // `\:`. Only the password is a capture group, so the first four fields stay
+  // readable; references and earlier markers are left alone. Anchored per line
+  // so a long line without a colon is scanned once, not from every quote.
+  {
+    type: 'pgpass_password',
+    pattern: /^[ \t]{0,8}(?![ \t])(?!#)(?=[^:\r\n]*[^\d:\r\n])((?:[^:\\\r\n]|\\[:\\])+):(?:\d{1,5}|\*):((?:[^:\\\r\n]|\\[:\\])+):((?:[^:\\\r\n]|\\[:\\])+):((?:[^:\\\r\n]|\\[:\\])+)(?=$|[\r\n])/gm,
+    group: 4,
+    test: (value) => !REFERENCE.test(value) && !/^\[REDACTED/i.test(value),
+  },
   // Docker's config.json stores registry logins as base64("user:password").
   {
     type: 'docker_auth',
