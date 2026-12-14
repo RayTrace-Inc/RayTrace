@@ -19,7 +19,7 @@
  */
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path';
 
 export const VALID_ACTIONS = new Set(['allow', 'warn', 'deny']);
 export const VALID_OPERATIONS = new Set(['read', 'write', 'delete', 'execute', 'access']);
@@ -455,7 +455,7 @@ function expandHomeTokens(value, homeDir) {
   let out = String(value ?? '');
   out = out.replace(/\$\{HOME\}|\$HOME/g, home);
   if (out === '~') out = home;
-  else if (out.startsWith('~/') || out.startsWith('~\\')) out = (home.startsWith('/') ? posix.join : join)(home, out.slice(2));
+  else if (out.startsWith('~/') || out.startsWith('~\\')) out = `${home}${home.startsWith('/') ? '/' : sep}${out.slice(2)}`;
   return out;
 }
 
@@ -504,6 +504,23 @@ function resolveDangling(pathValue) {
       cursor = parent;
     }
   }
+}
+
+// Resolve each component before processing `..`: a symlink changes which
+// directory the operating system ascends from. Keep non-existent suffixes
+// lexical so rules also cover paths that may be created later.
+function resolveWithParents(pathValue) {
+  const root = parse(pathValue).root;
+  let current = root;
+  const segments = process.platform === 'win32'
+    ? pathValue.slice(root.length).split(/[\\/]+/)
+    : pathValue.slice(root.length).split('/');
+  for (const part of segments) {
+    if (!part || part === '.') continue;
+    if (part === '..') { current = dirname(current); continue; }
+    current = resolveDangling(join(current, part));
+  }
+  return current;
 }
 
 /** Strips a Win32 device-namespace prefix: `\\?\C:\a` and `\\.\C:\a` name the
@@ -564,7 +581,8 @@ export function canonicalizePath(candidatePath, {
   });
   if (virtual) return absolute;
   try {
-    return resolveDangling(absolute);
+    const rawAbsolute = isAbsoluteLike(expanded) ? expanded : `${resolve(base)}${sep}${expanded}`;
+    return resolveWithParents(rawAbsolute);
   } catch {
     return absolute;
   }
