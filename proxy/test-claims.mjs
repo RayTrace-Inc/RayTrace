@@ -147,6 +147,16 @@ function inlineShellCommand(args) {
   return null;
 }
 
+const NON_EXECUTING_FLAGS = new Set([
+  '--collect-only', '--co', '--no-run', '--list-tests', '--listtests',
+  '--show-only', '--dry-run', '--help', '-h', '--version',
+]);
+const MAVEN_SKIP_RE = /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/i;
+
+function hasNonExecutingFlag(args) {
+  return args.some((a) => NON_EXECUTING_FLAGS.has(a.toLowerCase()) || MAVEN_SKIP_RE.test(a));
+}
+
 function isSegmentTestRunner(words, depth = 0) {
   const tokens = [...words];
   let afterPrefix = false;
@@ -175,6 +185,7 @@ function isSegmentTestRunner(words, depth = 0) {
     const script = depth < MAX_SHELL_DEPTH ? inlineShellCommand(args) : null;
     return script ? isTestRunnerCommand(script, depth + 1) : false;
   }
+  if (hasNonExecutingFlag(args)) return false;
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
     const rest = args.filter((a) => !a.startsWith('-'));
     return rest.length > 0 && isSegmentTestRunner(rest, depth);
@@ -234,6 +245,17 @@ function isSegmentTestRunner(words, depth = 0) {
     return prog !== 'npm' && isSegmentTestRunner(plain, depth);
   }
   if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew', 'rake'].includes(prog)) {
+    if (['make', 'gmake', 'just', 'task'].includes(prog) && args.some((a) => a === '-n' || a === '--just-print' || a === '--recon')) {
+      return false;
+    }
+    if (prog === 'gradle' || prog === 'gradlew') {
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === '-x' || args[i] === '--exclude-task') { i += 1; continue; }
+        if (args[i].startsWith('--exclude-task=')) continue;
+        if (/^(?:test|spec)$/i.test(args[i])) return true;
+      }
+      return false;
+    }
     return args.some((a) => /^(?:test|spec)$/i.test(a));
   }
   return false;
