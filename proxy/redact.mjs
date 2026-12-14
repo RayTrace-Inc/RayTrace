@@ -1837,7 +1837,8 @@ export function envSecretValues(content, { minLength = 8 } = {}) {
     const key = match[1];
     let value = match[2].trim();
     const quote = value[0];
-    if ((quote === '"' || quote === "'") && value.endsWith(quote) && value.length >= 2) value = value.slice(1, -1);
+    const quoted = (quote === '"' || quote === "'") ? value.match(/^(["'])(.*)\1(?:\s+#.*)?$/) : null;
+    if (quoted) value = quoted[2];
     else value = value.replace(/\s+#.*$/, '');
     if (value.length < minLength) continue;
     if (/^(?:true|false|yes|no|on|off|null|none)$/i.test(value) || /^-?\d+(?:\.\d+)?$/.test(value)) continue;
