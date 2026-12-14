@@ -124,6 +124,7 @@ export function fold(events) {
   // them look parentless and float to the top level as though nothing had
   // started them. `process_exit` names the ppid even when no exec did.
   const lineage = new Map();
+  const startNsByPid = new Map();
   const remember = (pid, ppid) => { if (!lineage.has(pid) && ppid != null) lineage.set(pid, ppid); };
   const commands = [];
   const historyByPid = new Map();
@@ -153,6 +154,7 @@ export function fold(events) {
     const eventPpid = Number.isFinite(Number(event.ppid)) ? Number(event.ppid) : null;
     const startNs = typeof event.process_start_ns === 'string' ? event.process_start_ns : null;
     if (event.kind === 'process_exit') {
+      if (startNs && !startNsByPid.has(pid)) startNsByPid.set(pid, startNs);
       remember(pid, eventPpid);
       folded.exits += 1;
       const owner = byPid.get(pid);
@@ -168,10 +170,16 @@ export function fold(events) {
       continue;
     }
     const existing = byPid.get(pid);
+    const prevStartNs = startNsByPid.get(pid) ?? null;
     const newProcess = Boolean(existing && startNs && existing.process_start_ns && existing.process_start_ns !== startNs);
-    if (newProcess) retirePid(pid);
-    if (newProcess && eventPpid != null) lineage.set(pid, eventPpid);
+    const reusedPid = Boolean(!existing && startNs && prevStartNs && prevStartNs !== startNs);
+    if (newProcess || reusedPid) {
+      retirePid(pid);
+      lineage.delete(pid);
+    }
+    if ((newProcess || reusedPid) && eventPpid != null) lineage.set(pid, eventPpid);
     else remember(pid, eventPpid);
+    if (startNs) startNsByPid.set(pid, startNs);
     if (event.kind === 'exec_failed') {
       // A program that never started (missing, or not executable). Shown as
       // its own line, under the command whose process tried it: a shell that
