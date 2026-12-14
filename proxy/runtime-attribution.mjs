@@ -124,8 +124,8 @@ export async function attributeLateProcesses(db, sessionId, log = console.log) {
     const parentCall = proc.parent_call_id ?? callOfProcess.get(proc.parent_process_id);
     let call = null; let method = null;
     if (marked && !claimed.has(marked.call_id)) { call = marked.call_id; method = 'marker'; claimed.add(call); }
-    else if (parentCall) { call = parentCall; method = 'inherited'; }
     else if (marked) { call = marked.call_id; method = 'inherited'; }
+    else if (parentCall) { call = parentCall; method = 'inherited'; }
     if (call) {
       await db.attribute({ toolCallId: call, eventId: proc.event_id, method, confidence: method === 'marker' ? 'exact' : 'corroborated', score: method === 'marker' ? 1 : null });
       callOfProcess.set(proc.process_id, call);
