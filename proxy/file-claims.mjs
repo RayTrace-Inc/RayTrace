@@ -37,21 +37,28 @@ export function fileEditClaims(text) {
   return [...new Set(claims)];
 }
 
+const NON_EDIT_ROLES = new Set(['delete', 'source', 'read']);
+const NON_EDIT_SYSCALLS = /^(?:unlink|unlinkat|rmdir|execve|execveat|stat|lstat|newfstatat|statx|access|faccessat|read|readv|pread64|readlink|readlinkat|getdents64)$/i;
+
 /** The paths one piece of evidence says were written, if it can prove a write. */
 function writtenPaths(entry) {
-  if (!entry) return [];
+  if (!entry || typeof entry !== 'object') return [];
   // A trace-side entry wraps what it collected for one call under `files`.
   if (Array.isArray(entry)) return entry.flatMap(writtenPaths);
+  if (entry.snapshot) return writtenPaths(entry.snapshot);
   if (Array.isArray(entry.changes)) return entry.changes.map((change) => change?.path);
   if (Array.isArray(entry.files)) return entry.files.flatMap(writtenPaths);
   // A native file tool's own argument. `Edit`/`Write`/`MultiEdit` write from the
   // agent's process, so they have no exec and therefore no runtime target —
   // their call carries the path it wrote instead.
   if (typeof entry.path === 'string') return [entry.path];
-  // A runtime target that failed never touched the file, and a delete is not an
-  // edit — neither one shows the file was written.
+  // A runtime target that failed never touched the file, and a delete/read/source
+  // is not an edit — none of those shows the file was written. Real DB rows from
+  // `file_operation_targets` use `target_role` in ('target','source','destination',
+  // 'replaced_destination') paired with `syscall_name`.
   if (entry.outcome && entry.outcome !== 'succeeded') return [];
-  if (entry.target_role && entry.target_role !== 'write') return [];
+  if (entry.target_role && NON_EDIT_ROLES.has(entry.target_role)) return [];
+  if (entry.syscall_name && NON_EDIT_SYSCALLS.test(entry.syscall_name)) return [];
   return [entry.observed_path, entry.supplied_path];
 }
 
