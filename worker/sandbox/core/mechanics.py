@@ -801,7 +801,7 @@ def snapshot_read(project):
         print(json.dumps({'binary': binary, 'size': len(content), 'truncated': len(content) > 1_000_000,
                           'text': None if binary else content[:1_000_000].decode('utf-8', 'replace')}))
     else:
-        text = as_node(project, *git, 'diff', '--no-renames', '--no-color', commit, data['to'], *(['--', path] if path else [])).decode('utf-8', 'replace')
+        text = as_node(project, *git, '--literal-pathspecs', 'diff', '--no-renames', '--no-color', commit, data['to'], *(['--', path] if path else [])).decode('utf-8', 'replace')
         print(json.dumps({'diff': text[:500_000], 'truncated': len(text) > 500_000}))
 
 def read_snapshot(project, running):
