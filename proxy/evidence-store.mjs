@@ -159,10 +159,12 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     VALUES (?,?,?,?,?,?,?)`);
   const insertToolCall = q(`INSERT INTO agent_tool_calls (id, exchange_id, external_call_id, output_index, tool_name, arguments_sha, proposed_at_ms)
     VALUES (?,?,?,?,?,?,?)`);
-  // The call a result answers: same session, proposed no later than the
-  // request carrying the result, not already answered.
+  // A final result can replace a nonfinal result, but never a settled one.
   const selectAnsweredCall = q(`SELECT c.id FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id
-    WHERE c.external_call_id = ? AND e.session_id = ? AND c.reported_result_sha IS NULL AND e.started_at_ms <= ?
+    WHERE c.external_call_id = ? AND e.session_id = ? AND e.started_at_ms <= ?
+      AND (c.reported_result_sha IS NULL OR (? AND EXISTS (SELECT 1 FROM agent_payloads p
+        WHERE p.sha = c.reported_result_sha AND json_extract(p.content, '$.status') = 'in_progress'
+          AND COALESCE(json_extract(p.content, '$.is_error'), 0) != 1)))
     ORDER BY e.started_at_ms DESC LIMIT 1`);
   const setReportedResult = q('UPDATE agent_tool_calls SET reported_result_sha = ? WHERE id = ?');
 
@@ -472,11 +474,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         if (nestedResults.length) {
           for (const part of nestedResults) {
             const nestedId = part.tool_use_id || part.call_id;
-            const call = selectAnsweredCall.get(nestedId, sessionId, startedMs);
+            const call = selectAnsweredCall.get(nestedId, sessionId, startedMs, part.status !== 'in_progress' || part.is_error === true ? 1 : 0);
             if (call) { setReportedResult.run(putPayload(part), call.id); answeredCalls.push(call.id); }
           }
         } else if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
-          const call = selectAnsweredCall.get(resultId, sessionId, startedMs);
+          const call = selectAnsweredCall.get(resultId, sessionId, startedMs, item.status !== 'in_progress' || item.is_error === true ? 1 : 0);
           if (call) { setReportedResult.run(payloadSha, call.id); answeredCalls.push(call.id); }
         }
       }
@@ -1090,8 +1092,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       if (!externalCallId || !resultItem || (!exchangeId && !sessionId)) return null;
       let sql = `SELECT c.id FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
-        WHERE c.external_call_id = ? AND c.reported_result_sha IS NULL`;
-      const params = [externalCallId];
+        WHERE c.external_call_id = ? AND (c.reported_result_sha IS NULL OR (? AND EXISTS
+          (SELECT 1 FROM agent_payloads p WHERE p.sha = c.reported_result_sha
+            AND json_extract(p.content, '$.status') = 'in_progress'
+            AND COALESCE(json_extract(p.content, '$.is_error'), 0) != 1)))`;
+      const params = [externalCallId, resultItem.status !== 'in_progress' || resultItem.is_error === true ? 1 : 0];
       if (exchangeId) {
         sql += ' AND c.exchange_id = ?';
         params.push(exchangeId);

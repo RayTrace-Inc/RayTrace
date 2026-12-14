@@ -215,14 +215,17 @@ export async function readTraces(db, {
   }
   const grouped = new Map();
   const shownResultsByTrace = new Map(); // trace_id -> Set(call_id) already rendered once
+  const pendingResultsByTrace = new Map();
   for (const row of exchangeRows) {
     const trace = grouped.get(row.trace_id) || { id: row.trace_id, provider: row.provider, agent: row.agent ?? null, model: row.request?.payload?.model || 'unknown model', title: promptAsWritten(row.promptTitle), promptRaw: row.promptTitle, startedAt: row.timestamp, status: row.turn_status || 'complete', events: [], evidence: [], requests: [], ...(turnId ? {comparisonRequests:[],captureComplete:!truncated} : {}) };
     if (row.turn_status) trace.status = row.turn_status;
     const shownResults = shownResultsByTrace.get(row.trace_id) || new Set();
+    const pendingResults = pendingResultsByTrace.get(row.trace_id) || new Map();
     // rtp- a project's sandbox; rtf- a Playground fork of one (playground.mjs).
     if (/^rt[pf]-[a-f0-9]{32}$/.test(row.session_id || '')) trace.sandboxId = row.session_id;
     if (/^rtf-[a-f0-9]{32}$/.test(row.session_id || '')) trace.forkId = row.session_id;
     shownResultsByTrace.set(row.trace_id, shownResults);
+    pendingResultsByTrace.set(row.trace_id, pendingResults);
     if(turnId) {
       const payload=row.request?.payload ?? {};
       trace.comparisonRequests.push({exchangeId:row.span_id,model:payload.model??null,
@@ -245,7 +248,7 @@ export async function readTraces(db, {
     // turn's final answer, and the last completion is when the turn ended.
     trace.endedAt = row.completed_at || row.timestamp;
     try { const text = outcome(row.response?.payload || {}).text; if (text) trace.answer = text; } catch { /* incomplete capture */ }
-    trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
+    const steps = splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
       const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
       const origin = callId ? originByCall.get(originKey(row, callId)) : null;
@@ -260,16 +263,30 @@ export async function readTraces(db, {
       // Clicking a result investigates the earlier decision to call that tool,
       // using its pre-action context rather than its newly returned contents.
       return { ...step, title: label, kind, ...(origin ? { exchange_id: origin.exchange_id, output_index: origin.output_index } : {}) };
-    }).filter((step) => {
-      if (!step.title.startsWith('Tool result:')) return true;
+    });
+    for (const step of steps) {
+      if (!step.title.startsWith('Tool result:')) { trace.events.push(step); continue; }
       // Full conversation history is resent on every turn, so the same result
       // would otherwise appear again in every later request's input — once is
       // enough; the repeats carry no new information.
       const raw = JSON.parse(step.raw);
       const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
-      if (!callId || !shownResults.has(callId)) { if (callId) shownResults.add(callId); return true; }
-      return false;
-    }));
+      const pending = raw.status === 'in_progress' && raw.is_error !== true;
+      if (callId && shownResults.has(callId)) {
+        const previous = pendingResults.get(callId);
+        // Repeated completed results are history, but a final result replaces
+        // the earlier partial one when the call ID identifies a unique call.
+        if (!previous || pending || !originByCall.get(originKey(row, callId))) continue;
+        const index = trace.events.indexOf(previous);
+        if (index !== -1) trace.events.splice(index, 1);
+        pendingResults.delete(callId);
+      }
+      if (callId) {
+        shownResults.add(callId);
+        if (pending) pendingResults.set(callId, step);
+      }
+      trace.events.push(step);
+    }
     for (const item of evidence ? evidenceFor(row.request?.payload, row.span_id) : []) {
       const origin = item.call_id ? originByCall.get(originKey(row, item.call_id)) : null;
       trace.evidence.push({ ...item, origin: origin && origin.exchange_id !== row.span_id ? origin : null });
