@@ -114,7 +114,7 @@ function chainFor(call: CallVerification, calls: CallVerification[], states: Rec
 }
 
 function WhatRan({ call, trace }: { call: CallVerification; trace: Trace }) {
-  const reported = reportedResult(trace.events, call.call_id);
+  const reported = reportedResult(trace.events, call.call_id, call);
   const parts: string[] = [];
   if (call.exec_id) {
     parts.push('The sandbox saw it run');

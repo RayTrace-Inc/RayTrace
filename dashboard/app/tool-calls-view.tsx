@@ -130,7 +130,7 @@ function namedPath(trace: Trace, call: CallVerification): string | null {
   return callTargetPath(callArgs(trace, call));
 }
 
-const labelOf = (trace: Trace, call: CallVerification) => sandboxLabel(trace, call, reportedResult(trace.events, call.call_id), namedPath(trace, call));
+const labelOf = (trace: Trace, call: CallVerification) => sandboxLabel(trace, call, reportedResult(trace.events, call.call_id, call), namedPath(trace, call));
 
 /** A column heading that opens what its labels mean, on the website. */
 function Explained({ name, section }: { name: string; section: string }) {
@@ -354,7 +354,7 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
                 <small>{metric ? `${money(metric.cost, metric.costEstimated)} · ${duration(metric.durationMs)}` : ''}{outcome ? ` · ${outcome}` : ''}{answered && !own.length ? ' · answered' : ''}</small>
               </td></tr>
               {own.map((call) => {
-                const reported = reportedResult(trace.events, call.call_id);
+                const reported = reportedResult(trace.events, call.call_id, call);
                 const label = sandboxLabel(trace, call, reported, namedPath(trace, call));
                 const openEvidence = label.opens === 'files' ? () => { setOpen(call.call_id); setFilesOf(call.call_id); }
                   : onOpenSandbox && (() => onOpenSandbox(call.call_id));

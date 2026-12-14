@@ -101,18 +101,46 @@ export function isStructuredToolError(content: unknown): boolean {
     && typeof err.message === 'string' && err.message.length > 0);
 }
 
+export type CallScope = { exchange_id?: string | null; output_index?: number | null };
+
+function rawCallId(event: TraceEvent): string | null {
+  try {
+    const raw = JSON.parse(event.raw);
+    return raw.call_id ?? raw.tool_call_id ?? raw.tool_use_id ?? null;
+  } catch { return null; }
+}
+
+function findToolResultEvent(events: TraceEvent[], callId: string, scope?: CallScope): TraceEvent | undefined {
+  if (scope?.exchange_id) {
+    const callIdx = events.findIndex((item) => item.title.startsWith('Tool call:')
+      && item.exchange_id === scope.exchange_id
+      && (scope.output_index == null || item.output_index == null || item.output_index === scope.output_index)
+      && rawCallId(item) === callId);
+    if (callIdx >= 0) {
+      let skip = 0;
+      for (let i = 0; i < callIdx; i += 1) {
+        if (events[i].title.startsWith('Tool call:') && events[i].exchange_id === scope.exchange_id && rawCallId(events[i]) === callId) {
+          skip += 1;
+        }
+      }
+      for (let i = callIdx + 1; i < events.length; i += 1) {
+        if (events[i].title.startsWith('Tool result:') && rawCallId(events[i]) === callId) {
+          if (skip === 0) return events[i];
+          skip -= 1;
+        }
+      }
+      return undefined;
+    }
+  }
+  return events.find((item) => item.title.startsWith('Tool result:') && rawCallId(item) === callId);
+}
+
 /** What the agent's runner said happened to one call, read from the tool
  * result it sent back. Codex writes "Process exited with code N" or, when its
  * sandbox policy refused the command, "exec_command failed: … Rejected(". */
 export type Reported = { state: 'ok' | 'failed' | 'rejected' | 'none'; code: number | null; output: string };
-export function reportedResult(events: TraceEvent[], callId: string): Reported {
-  const event = events.find((item) => {
-    if (!item.title.startsWith('Tool result:')) return false;
-    try {
-      const raw = JSON.parse(item.raw);
-      return (raw.call_id ?? raw.tool_call_id) === callId;
-    } catch { return false; }
-  });
+export function reportedResult(events: TraceEvent[], callId: string, scope?: CallScope): Reported {
+  const event = findToolResultEvent(events, callId, scope);
   if (!event) return { state: 'none', code: null, output: '' };
   let output = '';
   let isError = false;

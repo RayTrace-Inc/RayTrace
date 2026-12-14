@@ -161,7 +161,7 @@ export function groupSteps(trace: Trace, calls: CallVerification[]): StepGroup[]
     const joins = current && kind && current.kind === kind && (info.kind === 'read' || info.kind === 'edit'
       ? info.targets.some(path => current.targets.includes(path))
       : overlaps(current.targets, info.targets))
-      && previous && reportedResult(trace.events, previous.call_id).state !== 'rejected';
+      && previous && reportedResult(trace.events, previous.call_id, previous).state !== 'rejected';
     if (joins) {
       current.calls.push(call);
       current.targets = [...new Set([...current.targets, ...info.targets])];
@@ -183,7 +183,7 @@ export function groupSummary(group: StepGroup, trace: Trace) {
   const shown = group.display.slice(0, 3).join(', ') + (group.display.length > 3 ? ', …' : '');
   const label = group.kind === 'search' ? `${VERB.search} ${count} times for ${shown}`
     : `${(group.kind && VERB[group.kind]) ?? 'Ran'} ${shown} ${count} times`;
-  const results = group.calls.map((call) => reportedResult(trace.events, call.call_id));
+  const results = group.calls.map((call) => reportedResult(trace.events, call.call_id, call));
   const last = results.at(-1)!;
   const lines = last.output.trim() ? last.output.trim().split('\n').length : 0;
   const outcome = last.state === 'failed' ? 'last: failed' : last.state === 'rejected' ? 'last: refused' : lines ? `last: ${lines} line${lines === 1 ? '' : 's'}` : 'last: no output';

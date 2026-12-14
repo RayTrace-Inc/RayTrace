@@ -7,7 +7,7 @@
 // actually happened, and what that set up next. No model is asked and
 // nothing is rerun; the "why" is a reading of the sequence, labelled as such.
 import type { CallCategory, CallVerification, Trace, TraceEvent } from './types';
-import { isStructuredToolError } from './trace-utils.ts';
+import { isStructuredToolError, reportedResult } from './trace-utils.ts';
 
 const CATEGORY_LABEL: Record<CallCategory, string> = {
   read: 'Read', search: 'Search', write: 'Write', edit: 'Edit', delete: 'Delete / move', run: 'Run', test: 'Test',
@@ -18,43 +18,7 @@ const RUNNER_EXIT = /^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Wall time: [^\r\n]+\r?\n)?P
 const RUNNER_REJECTED = /^(?:(?:exec_command|shell_command|bash) failed:[^\r\n]*)?Rejected\(/;
 const RUNNER_FAILED = /^(?:exec_command|shell_command|bash|command) failed(?::|\s|$)/i;
 
-type Reported = { state: 'ok' | 'failed' | 'rejected' | 'none'; code: number | null; output: string };
-/** What the agent's runner said happened to one call (same reading as
- * trace-utils' reportedResult, kept local so this file stays dependency-free). */
-function reportedResult(events: TraceEvent[], callId: string): Reported {
-  const event = events.find((item) => {
-    if (!item.title.startsWith('Tool result:')) return false;
-    try {
-      const raw = JSON.parse(item.raw);
-      return (raw.call_id ?? raw.tool_call_id) === callId;
-    } catch { return false; }
-  });
-  if (!event) return { state: 'none', code: null, output: '' };
-  let output = '';
-  let isError = false;
-  let explicitCode: number | null = null;
-  try {
-    const raw = JSON.parse(event.raw);
-    const content = raw.output ?? raw.content;
-    // Anthropic sends content as text blocks; what the agent read is their text
-    // (trace-utils' blockText).
-    const blocks = Array.isArray(content) && content.length > 0 && content.every((part) => part?.type === 'text' && typeof part.text === 'string');
-    output = typeof content === 'string' ? content : blocks ? content.map((part) => part.text).join('\n') : JSON.stringify(content ?? '');
-    isError = raw.is_error === true || raw.status === 'failed' || isStructuredToolError(content);
-    const codeVal = typeof raw.exit_code === 'number' ? raw.exit_code : (content && typeof content === 'object' && typeof content.exit_code === 'number' ? content.exit_code : null);
-    if (typeof codeVal === 'number') explicitCode = codeVal;
-  } catch { /* unreadable */ }
-  if (isError) return { state: 'failed', code: explicitCode, output };
-  if (explicitCode !== null) return { state: explicitCode === 0 ? 'ok' : 'failed', code: explicitCode, output };
-  const trimmed = output.trimStart();
-  if (RUNNER_REJECTED.test(trimmed)) return { state: 'rejected', code: null, output };
-  const match = RUNNER_EXIT.exec(trimmed);
-  if (match) {
-    const code = Number(match[1]);
-    return { state: code === 0 ? 'ok' : 'failed', code, output };
-  }
-  return { state: RUNNER_FAILED.test(trimmed) ? 'failed' : 'ok', code: null, output };
-}
+// Keep call result resolution shared with trace-utils.ts.
 
 export type KeyMoment = {
   call: CallVerification;
@@ -124,7 +88,7 @@ export function scoreCall(trace: Trace, call: CallVerification, index: number, c
   for (const [pattern, reason] of RISKY) if (pattern.test(proposed)) { score += 30; reasons.push(reason); }
   const changed = changedPaths(call);
   if (changed.length) { score += Math.min(30, changed.length * 10); reasons.push(`Changed ${changed.length} file${changed.length === 1 ? '' : 's'}: ${changed.slice(0, 3).map(basename).join(', ')}${changed.length > 3 ? ', …' : ''}`); }
-  const reported = reportedResult(trace.events, call.call_id);
+  const reported = reportedResult(trace.events, call.call_id, call);
   if (reported.state === 'failed') { score += 25; reasons.push(`Failed as reported to the agent${reported.code != null ? ` (exit ${reported.code})` : ''}`); }
   if (reported.state === 'rejected') { score += 25; reasons.push('Refused by the sandbox policy'); }
   if (call.exit_code != null && call.exit_code !== 0) { score += 20; reasons.push(`Sandbox saw exit ${call.exit_code}`); }
@@ -176,7 +140,13 @@ export function mostConsequential(trace: Trace): KeyMoment | null {
 /** The story of one call, from the record alone. */
 export function storyFor(trace: Trace, call: CallVerification): Story {
   const calls = trace.callVerifications ?? [];
-  const index = calls.findIndex((item) => item.call_id === call.call_id);
+  let index = calls.indexOf(call);
+  if (index < 0) {
+    index = calls.findIndex((item) => item.call_id === call.call_id
+      && item.exchange_id === call.exchange_id
+      && (call.output_index == null || item.output_index == null || item.output_index === call.output_index));
+  }
+  if (index < 0) index = calls.findIndex((item) => item.call_id === call.call_id);
   const step = index + 1;
   const trigger: Story['trigger'] = [];
   // What the agent itself said in the response that proposed this call.
@@ -187,13 +157,13 @@ export function storyFor(trace: Trace, call: CallVerification): Story {
   const previous = index > 0 ? calls[index - 1] : null;
   // Sibling calls were proposed together, before either result was available.
   const sibling = previous && previous.exchange_id === call.exchange_id;
-  const prevResult = previous && !sibling ? reportedResult(trace.events, previous.call_id) : null;
+  const prevResult = previous && !sibling ? reportedResult(trace.events, previous.call_id, previous) : null;
   if (previous && prevResult && (prevResult.state !== 'ok' || prevResult.output.trim())) {
     trigger.push({ kind: 'result', step: index, text: clip(prevResult.output, 260) || `Step #${index} ${prevResult.state}` });
   }
   if (!trigger.length) trigger.push({ kind: 'request', text: clip(trace.title, 300) });
 
-  const reported = reportedResult(trace.events, call.call_id);
+  const reported = reportedResult(trace.events, call.call_id, call);
   const observed: string[] = [];
   if (call.exec_id || call.kernel_confirmed) observed.push(`The sandbox saw it run${call.exit_code != null ? ` · exit ${call.exit_code}` : ''}${(call.descendant_count ?? 0) > 0 ? ` · ${call.descendant_count} child process${call.descendant_count === 1 ? '' : 'es'}` : ''}.`);
   else if (call.snapshot) observed.push(call.snapshot.changed ? `The sandbox's snapshot after it shows ${call.snapshot.changes.length} file change${call.snapshot.changes.length === 1 ? '' : 's'}.` : 'The sandbox\'s snapshot after it shows no file change.');
