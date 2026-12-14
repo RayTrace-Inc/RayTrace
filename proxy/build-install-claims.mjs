@@ -16,7 +16,11 @@ const FUTURE_OR_INTENT_PREFIX = /\b(?:will|would|should|could|might|may|can|goin
 const NEGATION_PREFIX = /\b(?:not|n't|never|didn't|did not|haven't|have not|hasn't|has not|cannot|can't|couldn't|could not|unable to|failed to|without)\b/i;
 const QUESTION_START = /^(?:did|does|do|has|have|had|will|would|can|could|should|is|are|was|were)\b/i;
 const CLAUSE_BOUNDARY = /;\s*|,\s*(?:but|so|and|yet)\s+/gi;
+const CLAUSE_BOUNDARY_SINGLE = /;\s*|,\s*(?:but|so|and|yet)\s+/i;
 const PASSIVE_INSTALLED = /\b(?:already|previously|pre-?installed|comes|shipped|usually|typically|often)\s+installed\b/i;
+// "No packages were installed": the sentence negates the install where the
+// claim patterns only see "packages were installed".
+const NO_INSTALL_CLAUSE = /\b(?:no|zero|0|none\s+of\s+the)\s+(?:[\w./-]+\s+){0,3}(?:dependencies|packages?|deps|modules?|requirements?)\s+(?:have\s+been|were|was|are(?:\s+now)?|is\s+now)\s+installed\b/i;
 
 const BUILD_CLAIM_PATTERNS = [
   /\b(?:(?:the|this|project|production|typescript|ts|vite|webpack|next(?:\.js)?|cargo|go|maven|gradle)\s+)?build\s+(?:succeeded|passed|completed(?:\s+(?:successfully|cleanly))?|finished(?:\s+(?:successfully|cleanly))?|is\s+(?:green|passing|clean|successful))\b/i,
@@ -79,17 +83,50 @@ function splitSentences(text) {
     .filter(Boolean);
 }
 
-function shouldIgnoreClause(sentence, matchIndex) {
+// The range of the statement a match sits in: between the previous
+// `CLAUSE_BOUNDARY` (a `;`, or `, but/so/and/yet`) and the next one. A
+// negation, condition or "already installed" only governs its own clause;
+// applying it to the whole sentence swallowed a real claim in a later clause.
+function clauseBounds(sentence, matchIndex, matchLength = 0) {
+  const before = sentence.slice(0, matchIndex);
+  const starts = [...before.matchAll(CLAUSE_BOUNDARY)];
+  const start = starts.length ? starts.at(-1).index + starts.at(-1)[0].length : 0;
+  const rest = sentence.slice(matchIndex + matchLength);
+  const boundary = CLAUSE_BOUNDARY_SINGLE.exec(rest);
+  return { start, end: matchIndex + matchLength + (boundary ? boundary.index : rest.length) };
+}
+
+function clauseBefore(sentence, matchIndex) {
+  const { start } = clauseBounds(sentence, matchIndex);
+  return sentence.slice(start, matchIndex);
+}
+
+function prefixIgnored(sentence, matchIndex) {
   if (sentence.endsWith('?') || QUESTION_START.test(sentence)) return true;
   // Only look at the clause the claim is in: a "not" or "if" before a
   // "; ", ", but", ", so" or ", and" belongs to a different statement.
-  const before = sentence.slice(0, matchIndex);
-  const boundaries = [...before.matchAll(CLAUSE_BOUNDARY)];
-  const prefix = boundaries.length ? before.slice(boundaries.at(-1).index + boundaries.at(-1)[0].length) : before;
+  const prefix = clauseBefore(sentence, matchIndex);
   if (CONDITIONAL_PREFIX.test(prefix)) return true;
   if (FUTURE_OR_INTENT_PREFIX.test(prefix)) return true;
   if (NEGATION_PREFIX.test(prefix)) return true;
   return false;
+}
+
+function shouldIgnoreClause(sentence, matchIndex) {
+  return prefixIgnored(sentence, matchIndex);
+}
+
+/**
+ * Whether the clause a claim was found in describes an install that was
+ * already there or did not happen: "Node.js is already installed", "No
+ * packages were installed". Scoped to that clause, so a later clause claiming
+ * a real install is still reported.
+ */
+function isPassiveOrNegatedInstall(sentence, matchIndex, matchLength) {
+  const { start, end } = clauseBounds(sentence, matchIndex, matchLength);
+  const clause = sentence.slice(start, end);
+  if (PASSIVE_INSTALLED.test(clause)) return true;
+  return NO_INSTALL_CLAUSE.test(clause);
 }
 
 function normalizePackageName(raw) {
@@ -131,29 +168,51 @@ export function extractBuildInstallClaims(text) {
       break;
     }
 
-    if (PASSIVE_INSTALLED.test(sentence)) continue;
-
-    let matchedGenericInstall = false;
-    for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
-      const match = pattern.exec(sentence);
-      if (!match) continue;
-      matchedGenericInstall = true;
-      if (shouldIgnoreClause(sentence, match.index)) break;
-      const key = `install:*:${sentence.toLowerCase()}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        claims.push({ kind: 'install', package_name: null, text: sentence });
-      }
-      break;
+    // Walk the clauses in order. A generic claim takes the first eligible
+    // clause, and a specific one is looked for from the next clause on, so
+    // "The packages were already installed, so I installed express" still
+    // reports the express install instead of stopping at the passive clause.
+    const clauses = [];
+    let cursor = 0;
+    while (cursor <= sentence.length) {
+      const rest = sentence.slice(cursor);
+      const boundary = CLAUSE_BOUNDARY_SINGLE.exec(rest);
+      const end = boundary ? cursor + boundary.index : sentence.length;
+      clauses.push({ start: cursor, end, text: sentence.slice(cursor, end) });
+      if (!boundary) break;
+      cursor = end + boundary[0].length;
     }
 
-    if (!matchedGenericInstall) {
-      for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
-        const match = pattern.exec(sentence);
+    let installFound = false;
+    for (let i = 0; i < clauses.length && !installFound; i += 1) {
+      const clause = clauses[i];
+      if (!/installed\b/i.test(clause.text)) continue;
+      for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
+        const match = pattern.exec(clause.text);
         if (!match) continue;
-        if (shouldIgnoreClause(sentence, match.index)) continue;
+        const at = clause.start + match.index;
+        if (shouldIgnoreClause(sentence, at) || isPassiveOrNegatedInstall(sentence, at, match[0].length)) break;
+        installFound = true;
+        const key = `install:*:${sentence.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          claims.push({ kind: 'install', package_name: null, text: sentence });
+        }
+        break;
+      }
+    }
+
+    for (let i = 0; i < clauses.length && !installFound; i += 1) {
+      const clause = clauses[i];
+      if (!/installed\b/i.test(clause.text)) continue;
+      for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
+        const match = pattern.exec(clause.text);
+        if (!match) continue;
+        const at = clause.start + match.index;
+        if (shouldIgnoreClause(sentence, at) || isPassiveOrNegatedInstall(sentence, at, match[0].length)) break;
         const pkg = normalizePackageName(match[1]);
         if (!pkg) continue;
+        installFound = true;
         const key = `install:${pkg}:${sentence.toLowerCase()}`;
         if (!seen.has(key)) {
           seen.add(key);
