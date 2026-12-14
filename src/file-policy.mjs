@@ -996,9 +996,9 @@ function unquotedHeredoc(line) {
       const rest = line.slice(i);
       const m = /^<<(-?)\s*(?:['"\\]*)([A-Za-z_][A-Za-z0-9_-]*)['"]?(?:\s|$)/.exec(rest);
       if (!m) return null;
-      const before = line.slice(0, i);
-      const isShellBody = /(?:^|[|;&(\s])(?:(?:ba|z|da|k)?sh|ssh|eval)\b/.test(before);
-      return { stripTabs: m[1] === '-', endTag: m[2], keepBody: isShellBody };
+      const feeder = line.slice(0, i).split(/[;&|]/).pop();
+      const dataOnly = /^\s*(?:sudo\s+)?(?:cat|tee)\b/.test(feeder) && !line.includes('|');
+      return { stripTabs: m[1] === '-', endTag: m[2], keepBody: !dataOnly };
     }
   }
   return null;
@@ -1111,6 +1111,7 @@ const COMMAND_VALUED_FLAGS = {
   tail: new Set(['-n', '-c', '--lines', '--bytes']),
   stat: new Set(['-c', '--format', '--printf']),
   sed: new Set(['-e', '-f']),
+  touch: new Set(['-d', '--date', '-t']),
 };
 
 /** Paths a shell command appears to touch. This is a reporting aid, not a

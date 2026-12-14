@@ -48,11 +48,15 @@ test('non-valued flags on rm/cat/tail/wc and shell heredocs still catch targets'
     ['tail -f logs/server.log', 'read', '/work/proj/logs/server.log'],
     ['wc -c data/users.csv', 'read', '/work/proj/data/users.csv'],
     ['bash <<EOF\nrm -rf build/out\nEOF', 'delete', '/work/proj/build/out'],
+    ['/bin/bash <<EOF\nrm -rf build/out\nEOF', 'delete', '/work/proj/build/out'],
+    ['cat <<EOF | bash\nrm -rf build/out\nEOF', 'delete', '/work/proj/build/out'],
+    ['su root <<EOF\ncat /etc/shadow\nEOF', 'read', '/etc/shadow'],
+    ["python3 - <<'EOF'\nopen('/srv/app/.env')\nEOF", 'access', '/srv/app/.env'],
     ["ssh host <<'EOF'\ncat ~/.ssh/id_rsa\nEOF", 'read', '/home/u/.ssh/id_rsa'],
   ]) {
-    const pol2 = command.includes('EOF') && !command.includes('ssh')
+    const pol2 = command.includes('build/out')
       ? parseFilePolicy("version: 1\nuse_defaults: false\nrules:\n  - pattern: 'build/**'\n    action: deny\n    operations: [delete]\n")
-      : command.includes('tail') || command.includes('wc')
+      : (command.includes('tail') || command.includes('wc') || command.includes('/etc/shadow'))
         ? parseFilePolicy("version: 1\nuse_defaults: false\ndefault_action: deny\n")
         : pol;
     const violations = evaluateCallFileViolations({ command, ...opts, filePolicy: pol2 });
@@ -107,6 +111,7 @@ test('heredoc bodies, quoted > comparisons, and option values do not become fake
     'echo "upgrade to >= v2.1 now"',
     "stat -c '%y.%s' app.js",
     'head -c 1.5K app.bin',
+    'touch -d 2020.01.01 app.py',
   ]) {
     assert.deepEqual(
       evaluateCallFileViolations({ command: cmd, filePolicy: allowApp, workspaceRoot: '/work/proj' }),
