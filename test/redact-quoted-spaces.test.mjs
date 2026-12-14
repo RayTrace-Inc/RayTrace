@@ -42,3 +42,16 @@ test('quoted references and ordinary settings stay readable', () => {
     assert.equal(redactSecrets(safe).text, safe);
   }
 });
+
+test('placeholder prefixes, $passwords, and unclosed truncated quotes still mask in report', () => {
+  for (const [line, secret] of [
+    ['password=changemeQ7x9Lm2', 'changemeQ7x9Lm2'],
+    ['secret: exampleZq8Lm2Nx4Rt6', 'exampleZq8Lm2Nx4Rt6'],
+    ['PASSWORD=$uperS3cretPw9', '$uperS3cretPw9'],
+    ['token="Zq8Lm2Nx4Rt6Vy9 (cut off', 'Zq8Lm2Nx4Rt6Vy9'],
+    ['mytool --password "Zq8Lm2Nx4Rt6 and the line ends', 'Zq8Lm2Nx4Rt6'],
+  ]) {
+    const res = redactSecrets(line);
+    assert.equal(res.text.includes(secret), false, `report leaked: ${line} -> ${res.text}`);
+  }
+});

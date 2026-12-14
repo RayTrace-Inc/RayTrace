@@ -82,7 +82,7 @@ const SECRETS = [
   /(?<=\bAccountKey=)[A-Za-z0-9+/]{86}==/g, // Azure storage account key; the name stays
   /(?<=[?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/_-]{20,}={0,2}/gi, // pre-signed URL signature
 ];
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"([^"\r\n]{8,})(?:"|$)|'([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -95,15 +95,24 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // too: `docker login -p <pw>` and `aws configure set aws_secret_access_key <key>`
 // put the value straight on the command line. A flag whose name merely starts
 // with one of these (`--password-stdin`, `--token-limit`) has no value to mask.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+\\?["']?)(?!\[REDACTED|\$|-|[./~])(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+// A value may be quoted, and its quotes may themselves be escaped one level
+// (`\"pass\"`) or two (`\\"pass\\"`). A quoted value may hold spaces, so the
+// quoted branch reads to the closing quote; the unquoted branch stops at a
+// space. `\\*["']` matches a quote with the run in front of it, so the value
+// starts at the quote at either escaping depth.
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\$|-|[./~])([^\s"'&\\]{8,}))/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
-const STANDALONE_P = /(?<=^|[\s(])(-p\s+\\?["']?)(?!\[REDACTED|\$|-|[./~])(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\$|-|[./~])([^\s"'&\\]{8,}))/gi;
 const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bmysql(?:dump|admin)?\b|\bmariadb\b|\bsshpass\b/i;
 // `-pSECRET` glued to the flag: mysql, mariadb and sshpass only.
-const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?!\[REDACTED|\s)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+// The value may itself be quoted (`-p'a b c'`). This is a regular expression
+// with the same groups `maskQuoted` already reads for the spaced rows -- the
+// double- and single-quoted alternatives first, then the bare one -- so the
+// quote is put back in the replacement instead of being dropped.
+const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\s)([^\s"'&\\]{8,}))/gi;
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
-const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\$)([^\s"'&\\]{8,}))/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,
@@ -222,7 +231,7 @@ const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)
 // A valueless flag (`-v`, `--verbose`) must not eat the key, so the options
 // that take a value are named and the rest may only stand alone.
 const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|--?sdk|--?runtime)$/;
-const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
+const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
 export function redactSecrets(text) {
@@ -239,22 +248,22 @@ function redactSecretsSingleLine(input) {
   let count = 0;
   let out = redactCommandSecrets(input, () => { count += 1; }, '[REDACTED]');
   for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
+  const ENV_REF = /^\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})$/;
+  const PLACEHOLDER_VAL = /^(?:your[_-]?token(?:[_-]?here(?:[_-]?please)?)?|example|placeholder|changeme)$/i;
   const maskQuoted = (match, prefix, dbl, sgl, bare) => {
     const val = dbl ?? sgl ?? bare;
-    if (!val || /^[\[$]/.test(val)) return match;
-    if (dbl != null && /^your[_-]|^example|^placeholder|^changeme/i.test(dbl)) return match;
-    if (sgl != null && /^your[_-]|^example|^placeholder|^changeme/i.test(sgl)) return match;
+    if (!val || /^\[REDACTED/i.test(val) || ENV_REF.test(val) || PLACEHOLDER_VAL.test(val)) return match;
     count += 1;
-    if (dbl != null) return `${prefix}"[REDACTED]"`;
-    if (sgl != null) return `${prefix}'[REDACTED]'`;
+    if (dbl != null) return match.endsWith('"') ? `${prefix}"[REDACTED]"` : `${prefix}"[REDACTED]`;
+    if (sgl != null) return match.endsWith("'") ? `${prefix}'[REDACTED]'` : `${prefix}'[REDACTED]`;
     return `${prefix}[REDACTED]`;
   };
   out = out.replace(NAMED_SECRET, (match, name, dbl, sgl, bare) => {
     const val = dbl ?? sgl ?? bare;
-    if (!val || /^[\[$]|^\[REDACTED|^your[_-]|^example|^placeholder|^changeme/i.test(val)) return match;
+    if (!val || /^\[REDACTED/i.test(val) || ENV_REF.test(val) || PLACEHOLDER_VAL.test(val)) return match;
     count += 1;
-    if (dbl != null) return `${name}"[REDACTED]"`;
-    if (sgl != null) return `${name}'[REDACTED]'`;
+    if (dbl != null) return match.endsWith('"') ? `${name}"[REDACTED]"` : `${name}"[REDACTED]`;
+    if (sgl != null) return match.endsWith("'") ? `${name}'[REDACTED]'` : `${name}'[REDACTED]`;
     return `${name}[REDACTED]`;
   });
   out = out.replace(FLAG_SECRET, maskQuoted);
@@ -266,7 +275,7 @@ function redactSecretsSingleLine(input) {
   }
   out = out.replace(AWS_CONFIG_SECRET, (match, dbl, sgl, bare) => {
     const val = dbl ?? sgl ?? bare;
-    if (!val || /^[\[$]/.test(val)) return match;
+    if (!val || /^\[REDACTED/i.test(val) || ENV_REF.test(val)) return match;
     count += 1;
     return '[REDACTED]';
   });
