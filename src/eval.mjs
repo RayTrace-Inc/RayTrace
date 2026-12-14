@@ -63,8 +63,9 @@ function extractCallDetails(trace) {
       }
     }
     if (ev.title?.startsWith('Tool call:')) {
-      const callId = raw.call_id ?? raw.id ?? null;
-      const args = raw.arguments !== undefined ? (parseJsonSafe(raw.arguments) ?? raw.arguments) : (raw.input ?? null);
+      const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.id ?? null;
+      const rawArgs = raw.arguments ?? raw.function?.arguments;
+      const args = rawArgs !== undefined ? (parseJsonSafe(rawArgs) ?? rawArgs) : (raw.input ?? null);
       if (ev.exchange_id) argsByStep.set(stepKey(ev.exchange_id, ev.output_index ?? 0), { callId, args });
     }
   }

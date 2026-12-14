@@ -327,3 +327,28 @@ test('evaluation rejects explicit blank provider selectors', async () => {
     }
   }
 });
+
+test('buildEvalRecords extracts function.arguments and tool_call_id from Chat Completions tool calls', () => {
+  const trace = fixtureTrace({
+    callVerifications: [{
+      call_id: 'call_chat_1', exchange_id: 'ex_chat', output_index: 0, name: 'bash', kind: 'command',
+      proposed: 'ls -la', status: 'completed', exit_code: 0,
+    }],
+    events: [
+      {
+        exchange_id: 'ex_chat',
+        output_index: 0,
+        title: 'Tool call: bash',
+        raw: JSON.stringify({
+          tool_call_id: 'call_chat_1',
+          type: 'function',
+          function: { name: 'bash', arguments: '{"command":"ls -la"}' },
+        }),
+      },
+    ],
+  });
+  const effective = effectiveByStep([label({ exchangeId: 'ex_chat', outputIndex: 0, callId: null })]);
+  const [record] = buildEvalRecords(trace, effective);
+  assert.equal(record.call_id, 'call_chat_1');
+  assert.deepEqual(record.call.arguments, { command: 'ls -la' });
+});
