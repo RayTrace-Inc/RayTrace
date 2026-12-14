@@ -1664,9 +1664,70 @@ function redactSqlPasswords(text, bump, replacement) {
   return out;
 }
 
+const KUBECTL_START = /\bkubectl(?:\.exe)?\b/gi;
+const KUBECTL_SUBCOMMAND = /\bcreate\s+secret\s+(?:generic|tls|docker-registry)\b/i;
+const KUBECTL_FROM_LITERAL = /(--from-literal(?:=|\s+))(?:'([^'\s=]+=)([^'\r\n]{1,})'|"([^"\s=]+=)([^"\r\n]{1,})"|\\"([^\s=\\"]+=)((?:[^"\\\r\n]|\\(?!["'])){1,})\\"|([^\s="'\\]+=)(?:\\"((?:[^"\\\r\n]|\\(?!["'])){1,})\\"|"(?:([^"\r\n]{1,}))"|'([^'\r\n]{1,})'|((?!\[REDACTED|\$)[^\s"'&;|<>\\]{1,})))/gi;
+
+function findSegmentEnd(text, start) {
+  let quote = 0;
+  for (let i = start; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c === 10 || c === 13) return i;
+    if (c === 92 && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (quote === 0 && next === 34) { quote = -34; i += 1; continue; }
+      if (quote === -34 && next === 34) { quote = 0; i += 1; continue; }
+      if (quote !== 39) { i += 1; continue; }
+    }
+    if (quote === 0) {
+      if (c === 34 || c === 39) { quote = c; continue; }
+      if (c === 59 || c === 38 || c === 124) return i;
+    } else if (quote > 0 && c === quote) {
+      quote = 0;
+    }
+  }
+  return text.length;
+}
+
+function redactKubectlSecretLiterals(text, bump, replacement) {
+  if (!text.includes('--from-literal')) return text;
+  KUBECTL_START.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  for (let m; (m = KUBECTL_START.exec(text)) !== null;) {
+    const segStart = m.index;
+    if (segStart < cursor) continue;
+    const segEnd = findSegmentEnd(text, segStart);
+    const segment = text.slice(segStart, segEnd);
+    if (!KUBECTL_SUBCOMMAND.test(segment)) { KUBECTL_START.lastIndex = segEnd; continue; }
+    const maskedSeg = segment.replace(
+      KUBECTL_FROM_LITERAL,
+      (full, flag, osKey, osVal, odKey, odVal, eoKey, eoVal, key, escD, dbl, sgl, bare) => {
+        const val = osVal ?? odVal ?? eoVal ?? escD ?? dbl ?? sgl ?? bare;
+        if (!val || val.startsWith('$') || val.startsWith('[REDACTED')) return full;
+        bump('secret');
+        if (osKey !== undefined) return `${flag}'${osKey}${replacement}'`;
+        if (odKey !== undefined) return `${flag}"${odKey}${replacement}"`;
+        if (eoKey !== undefined) return `${flag}\\"${eoKey}${replacement}\\"`;
+        if (escD !== undefined) return `${flag}${key}\\"${replacement}\\"`;
+        if (dbl !== undefined) return `${flag}${key}"${replacement}"`;
+        if (sgl !== undefined) return `${flag}${key}'${replacement}'`;
+        return `${flag}${key}${replacement}`;
+      },
+    );
+    if (maskedSeg !== segment) {
+      out += text.slice(cursor, segStart) + maskedSeg;
+      cursor = segEnd;
+      KUBECTL_START.lastIndex = segEnd;
+    }
+  }
+  return cursor > 0 ? out + text.slice(cursor) : text;
+}
+
 export function redactCommandSecrets(text, bump = () => {}, replacement = marker('secret')) {
   let out = redactFlagSecrets(String(text ?? ''), bump, replacement);
   out = redactPositionalSecrets(out, bump, { positional: true, stdin: false, replacement });
+  out = redactKubectlSecretLiterals(out, bump, replacement);
   return redactSqlPasswords(out, bump, replacement);
 }
 
@@ -1871,6 +1932,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       cur = redactCurlCookies(cur, bump);
       cur = redactFlagSecrets(cur, bump);
       cur = redactPositionalSecrets(cur, bump);
+      cur = redactKubectlSecretLiterals(cur, bump, marker('secret'));
       cur = redactSqlPasswords(cur, bump, marker('secret'));
       // A cloud secret store's `--value`: only where the subcommand writes one.
       if (WRITES_SECRET_VALUE.test(cur)) {
