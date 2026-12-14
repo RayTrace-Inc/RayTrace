@@ -312,6 +312,7 @@ function isSegmentTestRunner(words, depth = 0) {
     if (['exec', 'dlx', 'x'].includes(sub)) {
       return plain.length > 1 && isSegmentTestRunner(args.slice(plain[1].index), depth);
     }
+    if (prog !== 'npm' && TEST_SCRIPT.test(sub)) return true;
     return prog !== 'npm' && isSegmentTestRunner(args.slice(plain[0].index), depth);
   }
   if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew', 'rake'].includes(prog)) {
