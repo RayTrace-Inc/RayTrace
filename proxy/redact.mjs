@@ -780,6 +780,12 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)))) continue; // '-'
     const flag = FLAGS.find((f) => text.startsWith(f, i));
     if (!flag) continue;
+    // Long flags (--user, --proxy-user) must end at whitespace or '=' so
+    // --user-agent=... / --proxy-user-agent=... are not treated as credentials.
+    if (flag.startsWith('--')) {
+      const after = i + flag.length < n ? text.charCodeAt(i + flag.length) : -1;
+      if (after !== -1 && !CODE_SPACE(after) && after !== 61) continue;
+    }
     // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
