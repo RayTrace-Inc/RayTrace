@@ -83,7 +83,7 @@ function findPriorCall(items, index, callId) {
 export function evidenceFor(payload, exchangeId) {
   const items = Array.isArray(payload?.input) ? payload.input : Array.isArray(payload?.messages) ? payload.messages : null;
   if (!items) return [];
-  const makeResult = (index, callId, content, blockIndex = null) => {
+  const makeResult = (index, callId, content, blockIndex = null, result = null) => {
     const call = findPriorCall(items, index, callId);
     return {
       id: blockIndex == null ? `${exchangeId}:${index}` : `${exchangeId}:${index}:${blockIndex}`,
@@ -98,7 +98,9 @@ export function evidenceFor(payload, exchangeId) {
       later_items: items.length - index - 1,
       call_id: callId || null,
       action: call ? describeCall(call.arguments) : null,
-      succeeded: !/Script failed|command not found|Traceback|^Error:/im.test(content),
+      succeeded: result?.is_error === true || result?.status === 'failed' ? false
+        : ['in_progress', 'cancelled', 'omitted'].includes(result?.status) || result?.omitted === true ? null
+          : !/Script failed|command not found|Traceback|^Error:/im.test(content),
       source_call: call ? { name: call.name, arguments: clip(call.arguments, 600) } : null,
     };
   };
@@ -106,14 +108,14 @@ export function evidenceFor(payload, exchangeId) {
     const isChatResult = item?.role === 'tool' && Boolean(item?.tool_call_id);
     if (resultTypes.has(item?.type) || isChatResult) {
       const content = plainOutput(isChatResult ? item.content : (item.output ?? item.content));
-      return [makeResult(index, item.call_id || item.tool_use_id || item.tool_call_id || null, content)];
+      return [makeResult(index, item.call_id || item.tool_use_id || item.tool_call_id || null, content, null, item)];
     }
     if (!((item?.type === 'message' || !item?.type) && item?.role)) return [];
     const results = [];
     if (item.role === 'user' && Array.isArray(item.content)) {
       item.content.forEach((part, blockIndex) => {
         if (resultTypes.has(part?.type) || part?.type === 'tool_result') {
-          results.push(makeResult(index, part.tool_use_id || part.call_id || null, plainOutput(part.content ?? part.output), blockIndex));
+          results.push(makeResult(index, part.tool_use_id || part.call_id || null, plainOutput(part.content ?? part.output), blockIndex, part));
         }
       });
     }

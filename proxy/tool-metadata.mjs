@@ -61,6 +61,7 @@ const RUNNER_EXIT_CODE = /^(?:Process exited with code|Exit code:) (-?\d+)\s*$/m
  * running, whose wall time is how long Codex waited, not how long it ran. */
 export function toolResultFacts(item) {
   const facts = { exitCode: null, wallMs: null };
+  if (item?.status === 'in_progress' || item?.status === 'cancelled' || item?.status === 'omitted' || item?.omitted === true) return facts;
   const output = item?.output ?? item?.content;
   const opencode = opencodeShellResult(output);
   if (opencode) {
@@ -130,6 +131,7 @@ export function toolResultFacts(item) {
 export function reportedSuccess(item) {
   if (!item || typeof item !== 'object') return null;
   if (item.is_error === true || item.status === 'failed') return false;
+  if (item.status === 'in_progress' || item.status === 'cancelled' || item.status === 'omitted' || item.omitted === true) return null;
   const facts = toolResultFacts(item);
   if (typeof facts.exitCode === 'number') return facts.exitCode === 0;
   if (facts.impliedSuccess) return true;
@@ -143,6 +145,9 @@ export function reportedSuccess(item) {
 export function toolResultStatus(item) {
   const output = item.output ?? item.content;
   if (item.is_error === true || item.status === 'failed') return 'Failed';
+  if (item.status === 'omitted' || item.omitted === true) return 'Output omitted';
+  if (item.status === 'cancelled') return 'Cancelled';
+  if (item.status === 'in_progress') return 'Still running';
   if (opencodeToolError(output)) return 'Failed';
   const opencode = opencodeShellResult(output);
   if (opencode) return opencode.failed ? 'Failed' : 'Successful';
@@ -162,9 +167,6 @@ export function toolResultStatus(item) {
   }
   if (/^Script failed\b/.test(text)) return 'Failed';
   if (/^Script completed\b/.test(text)) return 'Successful';
-  if (item.status === 'omitted' || item.omitted === true) return 'Output omitted';
-  if (item.status === 'cancelled') return 'Cancelled';
-  if (item.status === 'in_progress') return 'Still running';
   if (output == null || output === '') return 'No output';
   return 'Result received';
 }
