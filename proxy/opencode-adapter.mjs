@@ -60,13 +60,18 @@ function toolArguments(call) {
 function normalizeMessages(row) {
   const request = row.request?.payload ?? {}, response = row.response?.payload ?? {};
   const frames = Array.isArray(response.events) ? response.events : [response];
-  const tools = new Map(), callOrder = [];
-  let text = '', started = null, usage = { ...response.usage }, stopReason = response.stop_reason ?? null, hasStreamError = false;
-  const takeBlock = (block) => {
-    if (block?.type === 'text') text += block.text ?? '';
-    if (block?.type !== 'tool_use') return;
-    if (!tools.has(block.id)) callOrder.push(block.id);
-    tools.set(block.id, { id: block.id, name: block.name, input: block.input, partial: '' });
+  const tools = new Map(), blocks = [], byIndex = new Map();
+  let started = null, usage = { ...response.usage }, stopReason = response.stop_reason ?? null, hasStreamError = false;
+  const takeBlock = (block, index) => {
+    if (block?.type === 'text') {
+      const item = { type: 'text', text: block.text ?? '' };
+      blocks.push(item);
+      if (index !== undefined) byIndex.set(index, item);
+    } else if (block?.type === 'tool_use') {
+      let call = tools.get(block.id);
+      if (!call) { call = { type: 'tool_use', id: block.id, name: block.name, input: block.input, partial: '' }; tools.set(block.id, call); blocks.push(call); }
+      if (index !== undefined) byIndex.set(index, call);
+    }
   };
   for (const frame of frames) {
     if (frame?.type === 'message_start') {
@@ -79,21 +84,19 @@ function normalizeMessages(row) {
     } else if (frame?.type === 'error') {
       hasStreamError = true;
     } else if (frame?.type === 'content_block_start') {
-      takeBlock(frame.content_block);
-      const call = frame.content_block?.type === 'tool_use' ? tools.get(frame.content_block.id) : null;
-      if (call && frame.index !== undefined) call.index = frame.index;
+      takeBlock(frame.content_block, frame.index);
     } else if (frame?.type === 'content_block_delta') {
-      const call = callOrder.map((id) => tools.get(id)).find((item) => item.index === frame.index);
-      if (frame.delta?.type === 'text_delta') text += frame.delta.text ?? '';
-      else if (frame.delta?.type === 'input_json_delta' && call) call.partial += frame.delta.partial_json ?? '';
-    } else if (Array.isArray(frame?.content)) frame.content.forEach(takeBlock);
-    else if (typeof frame?.completion === 'string') text += frame.completion;
+      const block = byIndex.get(frame.index);
+      if (frame.delta?.type === 'text_delta' && block?.type === 'text') block.text += frame.delta.text ?? '';
+      else if (frame.delta?.type === 'input_json_delta' && block?.type === 'tool_use') block.partial += frame.delta.partial_json ?? '';
+    } else if (Array.isArray(frame?.content)) frame.content.forEach((block) => takeBlock(block));
+    else if (typeof frame?.completion === 'string') takeBlock({ type: 'text', text: frame.completion });
   }
   const output = [];
-  if (text) output.push({ type: 'message', role: 'assistant', content: text });
-  for (const id of callOrder) {
-    const call = tools.get(id);
-    output.push({ type: 'function_call', call_id: id, name: call.name, arguments: toolArguments(call), status: 'completed' });
+  for (const block of blocks) {
+    if (block.type === 'text') {
+      if (block.text) output.push({ type: 'message', role: 'assistant', content: block.text });
+    } else output.push({ type: 'function_call', call_id: block.id, name: block.name, arguments: toolArguments(block), status: 'completed' });
   }
   const model = request.model ?? started?.model ?? response.model;
   const computed = !row.metrics ? requestMetrics({ ...row, provider: row.provider || 'anthropic', response: { ...row.response, payload: { ...response, model, usage } } }) : null;
