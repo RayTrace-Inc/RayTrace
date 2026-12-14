@@ -14,7 +14,7 @@ import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { safeOneLine as oneLine } from './text-safe.mjs';
-import { DEFAULT_RULES, PROVIDER_TOKENS, lastCommandSegmentStart, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
+import { DEFAULT_RULES, PROVIDER_TOKENS, isContainerUserFlag, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -478,16 +478,14 @@ function redactSecretsSingleLine(input) {
     let masked = line;
     if (AUTH_COMMAND.test(line)) {
       masked = masked.replace(BASIC_AUTH, (full, prefix, offset) => {
-        const seg = `${masked.slice(lastCommandSegmentStart(masked, offset), offset).trimStart()} `;
-        if (!AUTH_COMMAND.test(seg)) return full;
+        const lineStart = masked.lastIndexOf('\n', offset) + 1;
+        if (isContainerUserFlag(masked.slice(lineStart, offset))) return full;
         count += 1;
         return `${prefix}[REDACTED]`;
       });
     }
     if (CURL_AUTH_COMMAND.test(line)) {
-      masked = masked.replace(CURL_PROXY_AUTH, (full, prefix, offset) => {
-        const seg = `${masked.slice(lastCommandSegmentStart(masked, offset), offset).trimStart()} `;
-        if (!CURL_AUTH_COMMAND.test(seg)) return full;
+      masked = masked.replace(CURL_PROXY_AUTH, (_, prefix) => {
         count += 1;
         return `${prefix}[REDACTED]`;
       });

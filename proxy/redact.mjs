@@ -690,25 +690,13 @@ function closesQuoteAt(text, at, end, isQuote, quote) {
   return quote ? next === quote : isQuote(next);
 }
 
-/** Returns the index in `text` right after the last unquoted shell command
- * separator (`;`, `&`, `|`, `\n`) before `at`, so per-command auth flag checks
- * do not leak across chained commands like `curl ... && docker run -u 1000:1000`. */
-export function lastCommandSegmentStart(text, at) {
-  const lineStart = text.lastIndexOf('\n', at) + 1;
-  let segStart = lineStart;
-  let quote = null;
-  for (let p = lineStart; p < at; p += 1) {
-    const ch = text[p];
-    if (quote) {
-      if (ch === '\\' && quote === '"' && p + 1 < at) { p += 1; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '\\' && p + 1 < at) { p += 1; continue; }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
-    if (ch === ';' || ch === '&' || ch === '|') segStart = p + 1;
-  }
-  return segStart;
+const DOCKER_USER_FLAG_RE = /(?:^|[|;&\n]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+)*(?:docker|podman|nerdctl|buildah)\s+(?:exec|run)\b[^|;&\n]*$/;
+
+/** Whether `-u` at the end of `before` belongs to `docker`/`podman` `run`/`exec`
+ * (UID:GID) rather than an inner `curl`/`wget`/`etcdctl` command. */
+export function isContainerUserFlag(before) {
+  return DOCKER_USER_FLAG_RE.test(before)
+    && !/(?:^|[|;&\s"'`\/\\])(?:curl|wget|etcdctl)(?:\.exe)?\s*$/.test(before);
 }
 
 function redactBasicAuth(text, bump) {
@@ -819,9 +807,11 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
     const commandStart = lastCommandSegmentStart(text, i);
+    const before = text.slice(commandStart, i).trimStart();
     const isCertFlag = CERT_FLAGS.has(flag);
     const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
-    if (!programPattern.test(text.slice(commandStart, i).trimStart())) continue;
+    if (!programPattern.test(before)) continue;
+    if ((flag === '-u' || flag === '--user') && isContainerUserFlag(before)) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }

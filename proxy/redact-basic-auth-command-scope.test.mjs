@@ -33,3 +33,17 @@ test('curl -u credentials after a chained command or with quoted semicolons stay
   assert.equal(redact(quotedSemi).text.includes('s3cr3t'), false);
   assert.equal(redactSecrets(quotedSemi).text.includes('s3cr3t'), false);
 });
+
+test('curl -u after redirects, URL &, headers with ;, parens, |, or $() stays masked', () => {
+  for (const cmd of [
+    'curl -s 2>&1 -u admin:s3cr3t99 http://x',
+    'curl http://x/?a=1&b=2 -u admin:s3cr3t99',
+    'curl -H Content-Type: application/json; charset=utf-8 -u admin:s3cr3t99 http://x',
+    'curl -A Mozilla/5.0 (X11; Linux) -u admin:s3cr3t99 http://x',
+    'curl -d a|b -u admin:s3cr3t99 http://x',
+    'curl $(echo a; echo b) -u admin:s3cr3t99',
+  ]) {
+    assert.equal(redact(cmd).text.includes('s3cr3t99'), false, `proxy leaked: ${cmd}`);
+    assert.equal(redactSecrets(cmd).text.includes('s3cr3t99'), false, `report leaked: ${cmd}`);
+  }
+});
