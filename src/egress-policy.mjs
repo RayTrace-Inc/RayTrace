@@ -13,7 +13,9 @@ function stripComment(line) {
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (quote) {
-      if (ch === quote && line[i - 1] !== '\\') quote = null;
+      if (quote === '"' && ch === '\\') { i += 1; continue; }
+      if (quote === "'" && ch === "'" && line[i + 1] === "'") { i += 1; continue; }
+      if (ch === quote) quote = null;
       continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
