@@ -126,6 +126,12 @@ export function fold(events) {
   const lineage = new Map();
   const remember = (pid, ppid) => { if (!lineage.has(pid) && ppid != null) lineage.set(pid, ppid); };
   const commands = [];
+  const historyByPid = new Map();
+  const recordHistory = (pid, entry) => {
+    let list = historyByPid.get(pid);
+    if (!list) { list = []; historyByPid.set(pid, list); }
+    list.push(entry);
+  };
   // What the harness started, and everything started under that: a hook's
   // git commands are the hook's work, not the agent's. (A probe like getconf
   // folds alone: what ran under it was the agent's pipeline.)
@@ -135,21 +141,37 @@ export function fold(events) {
     for (let at = pid; at != null && !seen.has(at); at = lineage.get(at) ?? null) { if (harness.has(at)) return true; seen.add(at); }
     return false;
   };
+  const retirePid = (pid) => {
+    byPid.delete(pid);
+    harness.delete(pid);
+  };
 
+  let orderIndex = 0;
   for (const event of ordered) {
+    orderIndex += 1;
     const pid = Number(event.pid);
     const eventPpid = Number.isFinite(Number(event.ppid)) ? Number(event.ppid) : null;
-    remember(pid, eventPpid);
+    const startNs = typeof event.process_start_ns === 'string' ? event.process_start_ns : null;
     if (event.kind === 'process_exit') {
+      remember(pid, eventPpid);
       folded.exits += 1;
       const owner = byPid.get(pid);
-      if (owner) {
+      if (owner && (!startNs || !owner.process_start_ns || owner.process_start_ns === startNs)) {
         owner.exit_code = typeof event.exit_code === 'number' ? event.exit_code : null;
         owner.signal = typeof event.signal === 'number' && event.signal > 0 ? event.signal : null;
         owner.ended_ns = event.timestamp_ns ?? null;
+        owner._endedOrder = orderIndex;
+        retirePid(pid);
+      } else if (harness.has(pid)) {
+        retirePid(pid);
       }
       continue;
     }
+    const existing = byPid.get(pid);
+    const newProcess = Boolean(existing && startNs && existing.process_start_ns && existing.process_start_ns !== startNs);
+    if (newProcess) retirePid(pid);
+    if (newProcess && eventPpid != null) lineage.set(pid, eventPpid);
+    else remember(pid, eventPpid);
     if (event.kind === 'exec_failed') {
       // A program that never started (missing, or not executable). Shown as
       // its own line, under the command whose process tried it: a shell that
@@ -162,9 +184,10 @@ export function fold(events) {
         started_ns: event.timestamp_ns ?? null, process_start_ns: typeof event.process_start_ns === 'string' ? event.process_start_ns : null,
         ended_ns: event.timestamp_ns ?? null, exit_code: null, signal: null, parent_event_id: owner ? owner.event_id : null,
         exec_failed: true, errno: typeof event.errno === 'number' ? event.errno : null,
+        _order: orderIndex, _endedOrder: null,
       };
       // The forked child that only tried this: its exit closes this line.
-      if (!owner) byPid.set(pid, entry);
+      if (!owner) { byPid.set(pid, entry); recordHistory(pid, entry); }
       commands.push(entry);
       continue;
     }
@@ -198,8 +221,11 @@ export function fold(events) {
       // Set by the caller once parents are known; a child of a command the
       // agent ran is shown nested under it rather than as its own step.
       parent_event_id: null,
+      _order: orderIndex,
+      _endedOrder: null,
     };
     byPid.set(pid, entry);
+    recordHistory(pid, entry);
     commands.push(entry);
   }
 
@@ -208,16 +234,32 @@ export function fold(events) {
   // upward rather than taking a single hop, so a folded parent hands its
   // children to the nearest ancestor that survived. A process whose parent ran
   // outside this window is genuinely unattributed and stays at the top level.
+  const findParent = (ancestorPid, child) => {
+    const list = historyByPid.get(ancestorPid);
+    if (!list?.length) return null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const candidate = list[i];
+      if (candidate === child) continue;
+      if (candidate._order > child._order) continue;
+      if (candidate._endedOrder != null && candidate._endedOrder < child._order) continue;
+      return candidate;
+    }
+    return null;
+  };
   for (const entry of commands) {
     if (entry.parent_event_id != null) continue;   // a failed exec already under the command that tried it
     let ancestor = entry.ppid;
     const seen = new Set([entry.pid]);
     while (ancestor != null && !seen.has(ancestor)) {
-      const parent = byPid.get(ancestor);
-      if (parent && parent !== entry) { entry.parent_event_id = parent.event_id; break; }
+      const parent = findParent(ancestor, entry);
+      if (parent) { entry.parent_event_id = parent.event_id; break; }
       seen.add(ancestor);
       ancestor = lineage.has(ancestor) ? lineage.get(ancestor) : null;
     }
+  }
+  for (const entry of commands) {
+    delete entry._order;
+    delete entry._endedOrder;
   }
 
   // `sh -c "node -e X"` forks a `node -e X`. Two processes, one action -- the
