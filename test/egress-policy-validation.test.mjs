@@ -20,7 +20,8 @@ test('parseEgressPolicy rejects unsupported versions and unterminated or trailin
     /unexpected text after quoted value/i,
   );
 
-  const valid = parseEgressPolicy('version: 1\nmode: audit\ndefault: allow\nrules:\n  - domain: "evil.test"\n    action: deny\n    reason: "blocked"\n');
+  const valid = parseEgressPolicy("version: 1\nmode: audit\ndefault: allow\nrules:\n  - domain: \"evil.test\"\n    action: deny\n    reason: 'agent''s telemetry'\n");
   assert.equal(valid.version, 1);
   assert.equal(valid.rules[0].domain, 'evil.test');
+  assert.equal(valid.rules[0].reason, "agent's telemetry");
 });

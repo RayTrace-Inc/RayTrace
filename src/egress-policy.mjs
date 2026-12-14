@@ -31,6 +31,7 @@ function parseScalar(raw, lineNo = null) {
     for (let i = 1; i < s.length; i += 1) {
       if (quote === '"' && s[i] === '\\') { i += 1; continue; }
       if (s[i] !== quote) continue;
+      if (quote === "'" && s[i + 1] === "'") { i += 1; continue; }
       if (i !== s.length - 1) {
         throw new Error(`${lineNo ? `egress policy line ${lineNo}: ` : ''}unexpected text after quoted value`);
       }
@@ -40,7 +41,8 @@ function parseScalar(raw, lineNo = null) {
     if (!closed) {
       throw new Error(`${lineNo ? `egress policy line ${lineNo}: ` : ''}unterminated quoted value`);
     }
-    return s.slice(1, -1);
+    const inner = s.slice(1, -1);
+    return quote === "'" ? inner.replace(/''/g, "'") : inner;
   }
   if (/^\d+$/.test(s)) return Number(s);
   if (s === 'true') return true;
