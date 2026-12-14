@@ -365,12 +365,14 @@ function hasDryRunFlag(prog, args) {
   for (const arg of args) {
     if (typeof arg !== 'string' || !arg.startsWith('-') || arg === '-' || arg === '--') continue;
     const eq = arg.indexOf('=');
-    const name = (eq >= 0 ? arg.slice(0, eq) : arg).toLowerCase();
+    const rawName = eq >= 0 ? arg.slice(0, eq) : arg;
+    const name = rawName.toLowerCase();
     // `--dry-run=false` asks for the real thing, so the command did run.
     if (eq >= 0 && /^(?:false|0|no)$/i.test(arg.slice(eq + 1))) continue;
     if (DRY_RUN_FLAGS.has(name)) return true;
     // Only make and go give `-n` the meaning "print, do not run".
-    if (['make', 'gmake', 'go'].includes(prog) && /^-[a-z]*n[a-z]*$/.test(name)) return true;
+    if (prog === 'go' && rawName === '-n') return true;
+    if ((prog === 'make' || prog === 'gmake') && /^-[BdeikLnpqrRsStvw]*n[BdeikLnpqrRsStvw]*$/.test(rawName)) return true;
     // apt-get's short form of --simulate.
     if (['apt', 'apt-get'].includes(prog) && name === '-s') return true;
   }
