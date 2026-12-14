@@ -365,7 +365,7 @@ function redactAssignments(text, bump) {
     // separator (`;`, `&`, `|`, `)`, `<`, `>`) after the quote means the same.
     const opensValue = j < n && isQuote(text.charCodeAt(j))
       && j + 1 < n && !isSpace(text.charCodeAt(j + 1), text, j + 1)
-      && !/^[;&|)<>]/.test(text.charAt(j + 1));
+      && !/^[;&|)<>,]/.test(text.charAt(j + 1));
     const openQuote = opensValue ? text.charCodeAt(j) : 0;
     if (openQuote) j += 1;
     else j = qStart;
@@ -506,7 +506,10 @@ function redactSpacedFlags(text, bump) {
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
     const slashes = j - qStart;
-    const openQuote = j < n && isQuote(text.charCodeAt(j)) ? text.charCodeAt(j) : 0;
+    const opensValue = j < n && isQuote(text.charCodeAt(j))
+      && j + 1 < n && !isSpace(text.charCodeAt(j + 1), text, j + 1)
+      && !/^[;&|)<>,]/.test(text.charAt(j + 1));
+    const openQuote = opensValue ? text.charCodeAt(j) : 0;
     const quoted = Boolean(openQuote);
     if (openQuote) j += 1;
     else j = qStart;

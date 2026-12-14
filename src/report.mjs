@@ -87,7 +87,7 @@ const SECRETS = [
 // closing quote of the shell word -- treating it as an opening one swallowed the
 // rest of the command, and hiding an `rm -rf` or an upload is worse than the gap
 // being fixed. The lookahead also covers `;&|)<>`, the shell separators.
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?=[^\s;&|)<>])([^"\r\n]{8,})(?:"|$)|'(?=[^\s;&|)<>])([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?=[^\s;&|)<>,])([^"\r\n]{8,})(?:"|$)|'(?=[^\s;&|)<>,])([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -105,19 +105,19 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // quoted branch reads to the closing quote; the unquoted branch stops at a
 // space. `\\*["']` matches a quote with the run in front of it, so the value
 // starts at the quote at either escaping depth.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"((?![$./~-])[^"\r\n]{8,})\\*"?|\\*\'((?![$./~-])[^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"(?![$./~\s;&|)<>-])([^"\r\n]{8,})\\*"?|\\*\'(?![$./~\s;&|)<>-])([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
-const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:\\*"((?![$./~-])[^"\r\n]{8,})\\*"?|\\*\'((?![$./~-])[^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
+const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:\\*"(?![$./~\s;&|)<>-])([^"\r\n]{8,})\\*"?|\\*\'(?![$./~\s;&|)<>-])([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
 const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bmysql(?:dump|admin)?\b|\bmariadb\b|\bsshpass\b/i;
 // `-pSECRET` glued to the flag: mysql, mariadb and sshpass only.
 // The value may itself be quoted (`-p'a b c'`). This is a regular expression
 // with the same groups `maskQuoted` already reads for the spaced rows -- the
 // double- and single-quoted alternatives first, then the bare one -- so the
 // quote is put back in the replacement instead of being dropped.
-const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:\\*"((?![$./~-])[^"\r\n]{8,})\\*"?|\\*'((?![$./~-])[^'\r\n]{8,})\\*'?|((?!\[REDACTED|\s)[^\s"'&\\]{8,}))/gi;
+const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:\\*"(?![$./~\s;&|)<>-])([^"\r\n]{8,})\\*"?|\\*'(?![$./~\s;&|)<>-])([^'\r\n]{8,})\\*'?|((?!\[REDACTED|\s)[^\s"'&\\]{8,}))/gi;
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
-const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+)(?:\\*"((?![$./~-])[^"\r\n]{8,})\\*"?|\\*'((?![$./~-])[^'\r\n]{8,})\\*'?|((?!\[REDACTED|\$)[^\s"'&\\]{8,}))/gi;
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+)(?:\\*"(?![$./~\s;&|)<>-])([^"\r\n]{8,})\\*"?|\\*'(?![$./~\s;&|)<>-])([^'\r\n]{8,})\\*'?|((?!\[REDACTED|\$)[^\s"'&\\]{8,}))/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,

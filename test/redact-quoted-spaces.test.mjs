@@ -151,3 +151,19 @@ test('a path or variable is readable in every flag form', () => {
     assert.equal(out, command, `masked a non-secret: ${command} -> ${out}`);
   }
 });
+
+test('closing quotes before spaces, pipes, and commas keep trailing rm/echo visible in both redactors', () => {
+  for (const command of [
+    'grep -rn " --token " src && rm -rf build',
+    'grep -rn " --password " . | xargs rm -f',
+    'console.log("token:", token); fs.rmSync("x")',
+    'grep " --token " src && echo "done"',
+  ]) {
+    const proxyOut = redact(command).text;
+    const reportOut = redactSecrets(command).text;
+    assert.equal(proxyOut.includes('rm') || proxyOut.includes('echo'), true, `proxy hid command: ${proxyOut}`);
+    assert.equal(reportOut.includes('rm') || reportOut.includes('echo'), true, `report hid command: ${reportOut}`);
+    assert.equal(proxyOut, command, `proxy altered: ${command} -> ${proxyOut}`);
+    assert.equal(reportOut, command, `report altered: ${command} -> ${reportOut}`);
+  }
+});
