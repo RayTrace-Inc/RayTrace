@@ -325,6 +325,13 @@ function normalizeRule(raw, index) {
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new FilePolicyError(`Unknown rule key "${key}" in rule #${index + 1}.`);
   }
+  if (Object.hasOwn(raw, 'pattern') && Object.hasOwn(raw, 'glob')) {
+    const normalize = (value) => typeof value === 'string' ? value.trim().replace(/\/$/, '/**') : null;
+    const first = normalize(raw.pattern), second = normalize(raw.glob);
+    if (!first || !second || first !== second) {
+      throw new FilePolicyError(`Rule #${index + 1} sets conflicting "pattern" and "glob" values.`);
+    }
+  }
   const pattern = raw.pattern ?? raw.glob;
   if (typeof pattern !== 'string' || !pattern.trim()) {
     throw new FilePolicyError(`Rule #${index + 1} needs a non-empty "pattern".`);
