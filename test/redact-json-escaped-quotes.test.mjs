@@ -43,3 +43,9 @@ test('JSON-escaped shell references stay readable', () => {
   assert.equal(redact(serialized).text, serialized);
   assert.equal(redactSecrets(serialized).text, serialized);
 });
+
+test('Windows domain user with backslash in http -a and ab -A still masks password', () => {
+  const cmd = 'http -a CORP\\\\jsmith:Zq8Lm2Nx4Rt6 https://intra.example.com/api';
+  assert.equal(redactSecrets(cmd).text, 'http -a CORP\\\\jsmith:[REDACTED] https://intra.example.com/api');
+  assert.equal(redact(cmd).text.includes('Zq8Lm2Nx4Rt6'), false);
+});
