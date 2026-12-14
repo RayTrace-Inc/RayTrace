@@ -508,6 +508,71 @@ function redactSpacedFlags(text, bump) {
  * usernames like `git@` or `oauth2@` stay readable. Scanned linearly so long
  * runs without `@` or `:` cannot backtrack.
  */
+/**
+ * The index just past a run of backslashes that starts at `at`, and whether that
+ * run escapes what follows.
+ *
+ * One backslash escapes the next character. An even run (`\\`) is a literal
+ * backslash that escapes nothing, so the character after it is live. Reading a
+ * run as "escaped" no matter how long it is made `\\"` look like a quoted
+ * value's opening quote when the layer that produced it had already escaped the
+ * backslash -- a shell wrapper (`bash -c "..."`) or a tool call whose
+ * `arguments` are a JSON string of a JSON string. Both redactors then read a
+ * value that was not there and left the secret in place.
+ */
+function backslashRun(text, at, end) {
+  let k = at;
+  while (k < end && text.charCodeAt(k) === 92) k += 1;
+  return { next: k, escapes: (k - at) % 2 === 1 };
+}
+
+/** Whether `at` opens a quote, counting the escaping backslashes in front of it. */
+function opensQuoteAt(text, at, end, isQuote) {
+  if (at >= end) return 0;
+  const c = text.charCodeAt(at);
+  if (isQuote(c)) return 1;
+  if (c !== 92) return 0;
+  const run = backslashRun(text, at, end);
+  // Either escaping is an opening quote as far as *reading a value* goes: `\"`
+  // is an escaped quote, `\\"` is a literal backslash and then a live quote.
+  // Both mean "the value starts at a quote", and the caller only wants to know
+  // how many characters to step over to reach it. The length is returned, so a
+  // two-backslash run reports 3 (`\\` then the quote).
+  if (run.next >= end || !isQuote(text.charCodeAt(run.next))) return 0;
+  return run.next - at + 1;
+}
+
+/**
+ * Whether `at` starts a *live* quote: a quote, or an even run of backslashes
+ * followed by one. `\"` is a literal backslash and a quote that follows it does
+ * open a value; `\"` (an odd run) is an escaped quote, which is the quote's own
+ * character and belongs to the text around it.
+ *
+ * `glued` asks this, not `opensQuoteAt`: a value that starts on an escaped
+ * quote is still a spaced value, and treating it as glued is what the `-p`
+ * rows rejected before the vaule was ever read.
+ */
+function startsLiveQuote(text, at, end, isQuote) {
+  if (at >= end) return false;
+  const c = text.charCodeAt(at);
+  if (isQuote(c)) return true;
+  if (c !== 92) return false;
+  const run = backslashRun(text, at, end);
+  return !run.escapes && run.next < end && isQuote(text.charCodeAt(run.next));
+}
+
+/** Whether the quote at `at` is the one that closes a value opened at `quote`. */
+function closesQuoteAt(text, at, end, isQuote, quote) {
+  if (at >= end) return false;
+  const c = text.charCodeAt(at);
+  if (quote ? c === quote : isQuote(c)) return true;
+  if (c !== 92) return false;
+  const run = backslashRun(text, at, end);
+  if (!run.escapes || run.next >= end) return false;
+  const next = text.charCodeAt(run.next);
+  return quote ? next === quote : isQuote(next);
+}
+
 function redactBasicAuth(text, bump) {
   if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
@@ -533,21 +598,8 @@ function redactBasicAuth(text, bump) {
   let out = '';
   let outCursor = 0;
 
-const quoteStepAt = (text, at) => {
-  const c = text.charCodeAt(at);
-  if (CODE_QUOTE(c)) return 1;
-  if (c === 92 && at + 1 < text.length && CODE_QUOTE(text.charCodeAt(at + 1))) return 2;
-  return 0;
-};
-const isClosingQuoteAt = (text, at, quote) => {
-  const c = text.charCodeAt(at);
-  if (quote ? c === quote : CODE_QUOTE(c)) return true;
-  if (c === 92 && at + 1 < text.length) {
-    const next = text.charCodeAt(at + 1);
-    return quote ? next === quote : CODE_QUOTE(next);
-  }
-  return false;
-};
+const quoteStepAt = (text, at) => opensQuoteAt(text, at, text.length, CODE_QUOTE);
+const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.length, CODE_QUOTE, quote);
 
   const startOf = (start, end) => {
     if (start >= end) return -1;
@@ -840,9 +892,9 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       flushWord(i);
       continue;
     }
-    if (c === 92 && i + 1 < n && CODE_QUOTE(text.charCodeAt(i + 1))) {
+    if (c === 92 && opensQuoteAt(text, i, n, CODE_QUOTE)) {
       flushWord(i);
-      i += 1;
+      i += opensQuoteAt(text, i, n, CODE_QUOTE) - 1;
       continue;
     }
     // '-' at the head of a word is a flag; inside one it is part of the name.
@@ -865,12 +917,15 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // An exact flag is the whole word: `-k` is not the start of `-keyform`.
       if (rule.exact && valueStart < n) {
         const next = text.charCodeAt(valueStart);
-        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || (next === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1))) || next === 61)) continue;
+        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || opensQuoteAt(text, valueStart, n, CODE_QUOTE) || next === 61)) continue;
       }
       if (text.charAt(valueStart) === '=') valueStart += 1;
-      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart))
-        && !CODE_QUOTE(text.charCodeAt(valueStart))
-        && !(text.charCodeAt(valueStart) === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1)));
+      // A value that starts with a space is spaced; anything else is glued. A
+      // quote -- escaped or not -- is not a space, so an escaped opening quote
+      // is glued and the spaced path below reads it. Asking `opensQuoteAt` here
+      // made `-p \\"x\\"` look spaced while `valueStart` still sat on the
+      // backslash, which is how the value came out one character long.
+      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart));
       // mysql takes the password glued; the spaced form is a port.
       if (rule.glued && !glued) continue;
       if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
@@ -882,8 +937,9 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
         // semicolons, so only its closing quote (or the line end) ends it.
         let openQuote = 0;
         const hq = text.charCodeAt(valueStart);
+        const hstep = opensQuoteAt(text, valueStart, n, CODE_QUOTE);
         if (CODE_QUOTE(hq)) { openQuote = hq; valueStart += 1; }
-        else if (hq === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1))) { openQuote = text.charCodeAt(valueStart + 1); valueStart += 2; }
+        else if (hstep) { openQuote = text.charCodeAt(valueStart + hstep - 1); valueStart += hstep; }
         const header = rule.header.exec(text.slice(valueStart, valueStart + 32));
         if (!header) continue;
         valueStart += header[0].length;
@@ -892,7 +948,7 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
         let valueEnd = valueStart;
         while (valueEnd < n) {
           const hc = text.charCodeAt(valueEnd);
-          const atClose = hc === 92 && valueEnd + 1 < n && (openQuote ? text.charCodeAt(valueEnd + 1) === openQuote : CODE_QUOTE(text.charCodeAt(valueEnd + 1)));
+          const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, openQuote);
           if (openQuote ? (hc === openQuote || atClose) : (CODE_SPACE(hc) || CODE_QUOTE(hc) || atClose)) break;
           if (hc === 10 || hc === 13) break;
           valueEnd += 1;
@@ -913,12 +969,13 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // `--passphrase="correct horse battery"` in the text.
       let quote = 0;
       const vq = text.charCodeAt(valueStart);
+      const vstep = opensQuoteAt(text, valueStart, n, CODE_QUOTE);
       if (CODE_QUOTE(vq)) { quote = vq; valueStart += 1; }
-      else if (vq === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1))) { quote = text.charCodeAt(valueStart + 1); valueStart += 2; }
+      else if (vstep) { quote = text.charCodeAt(valueStart + vstep - 1); valueStart += vstep; }
       let valueEnd = valueStart;
       while (valueEnd < n) {
         const vc = text.charCodeAt(valueEnd);
-        const atClose = vc === 92 && valueEnd + 1 < n && (quote ? text.charCodeAt(valueEnd + 1) === quote : CODE_QUOTE(text.charCodeAt(valueEnd + 1)));
+        const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, quote);
         if (rule.quoted && quote) {
           if (vc === quote || atClose || vc === 10 || vc === 13) break;
         } else if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
