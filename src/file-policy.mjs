@@ -1122,6 +1122,11 @@ function clauseOperation(tokens) {
     if (args.some((t) => /^-(?:exec|execdir|ok|okdir)$/.test(t))) return 'access';
     return 'read';
   }
+  if (base === 'git') {
+    const sub = args.find((t, i) => !t.startsWith('-') && args[i - 1] !== '-C' && args[i - 1] !== '-c');
+    if (sub === 'rm' && !args.includes('--cached')) return 'delete';
+    if (sub === 'clean' && !args.some((t) => t === '-n' || t === '--dry-run' || /^-[A-Za-z]*n/.test(t))) return 'delete';
+  }
   if (READ_COMMANDS.has(base)) return 'read';
   if (EXEC_WRAPPERS.has(base) && !args.some((t) => /^-[a-z]*c$/i.test(t))) return 'execute';
   if (cmd.startsWith('./') || cmd.startsWith('../') || cmd.startsWith('/')) return 'execute';
@@ -1292,19 +1297,25 @@ export function extractCommandTargets(command) {
       finishEarlyClause();
       continue;
     }
-
+    const rawArgs = args;
     const baseOp = clauseOperation(rawTokens);
     const expanded = expandShellTokensMeta(clause);
     const positional = [];
+    const isPositionalCopy = base === 'cp' || base === 'mv' || base === 'install' || base === 'rsync' || base === 'ln';
+    const rsyncDryRun = base === 'rsync' && expanded.some((t) => !t.quoted && (t.text === '--dry-run' || /^-[A-Za-z]*n/.test(t.text)));
+    const tarCreate = base === 'tar' && (expanded.some((t) => /^--create$/.test(t.text) || /^-[A-Za-z]*c/.test(t.text)) || /^[A-Za-z]*c[A-Za-z]*$/.test(rawArgs[0] ?? ''));
+    const tarExtract = base === 'tar' && (expanded.some((t) => /^--(?:extract|get)$/.test(t.text) || /^-[A-Za-z]*x/.test(t.text)) || /^[A-Za-z]*x[A-Za-z]*$/.test(rawArgs[0] ?? ''));
     let pendingRedirectOp = null;
     let skipNextHeredocDelim = false;
     let prevFlag = null;
     let sedScriptPending = base === 'sed';
     let seenCommand = false;
-    let cpMvTargetDir = null;
+    let tarKeyFlagsPending = base === 'tar';
+    let targetDir = null;
 
     for (const tokenObj of expanded) {
       const token = tokenObj.text;
+      if (!tokenObj.quoted && token.startsWith('#')) break;
       if (skipNextHeredocDelim) { skipNextHeredocDelim = false; prevFlag = null; continue; }
       if (!tokenObj.quoted && /^(?:\d*)<<-?$/.test(token)) { skipNextHeredocDelim = true; prevFlag = null; continue; }
       if (!tokenObj.quoted && /^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
@@ -1312,19 +1323,21 @@ export function extractCommandTargets(command) {
       const tokenRedirect = pendingRedirectOp;
       pendingRedirectOp = null;
 
-      if ((base === 'cp' || base === 'mv') && !tokenRedirect) {
+      if (isPositionalCopy && !tokenRedirect) {
         if (!seenCommand && token === base) { seenCommand = true; prevFlag = null; continue; }
-        if (token.startsWith('--target-directory=')) {
-          cpMvTargetDir = token.slice('--target-directory='.length).trim();
+        if (base !== 'rsync' && token.startsWith('--target-directory=')) {
+          targetDir = token.slice('--target-directory='.length).trim();
           prevFlag = null;
           continue;
         }
-        if (prevFlag === '-t' || prevFlag === '--target-directory') {
-          cpMvTargetDir = token;
+        if (base !== 'rsync' && (prevFlag === '-t' || prevFlag === '--target-directory')) {
+          targetDir = token;
           prevFlag = null;
           continue;
         }
-        if (prevFlag === '-S' || prevFlag === '--suffix') {
+        if ((base === 'install' && /^(?:-m|-o|-g|-S)$/.test(prevFlag ?? ''))
+          || ((base === 'cp' || base === 'mv') && (prevFlag === '-S' || prevFlag === '--suffix'))
+          || (base === 'rsync' && /^(?:-e|--exclude|--include|--filter|--rsh)$/.test(prevFlag ?? ''))) {
           prevFlag = null;
           continue;
         }
@@ -1357,6 +1370,15 @@ export function extractCommandTargets(command) {
         continue;
       }
 
+      if (tarKeyFlagsPending && seenCommand && !tokenRedirect && !tokenObj.quoted && !token.startsWith('-')) {
+        tarKeyFlagsPending = false;
+        if (/^[A-Za-z]+$/.test(token) && /[cxtrukf]/.test(token)) {
+          prevFlag = `-${token}`;
+          continue;
+        }
+      }
+      if (seenCommand && base === 'tar' && token.startsWith('-')) tarKeyFlagsPending = false;
+
       if (!tokenRedirect && prevFlag && COMMAND_VALUED_FLAGS[base]?.has(prevFlag)) {
         prevFlag = null;
         continue;
@@ -1364,48 +1386,71 @@ export function extractCommandTargets(command) {
 
       let curlOp = null;
       if (base === 'curl' || base === 'wget') {
-        if (/^(?:-o|-O|--output|--output-document)(?:=|$)/.test(prevFlag ?? '') || /^(?:--output|--output-document)=/.test(effectiveToken)) curlOp = 'write';
+        if (/^(?:-o|-O|--output|--output-document|-P|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
+          || /^(?:--output|--output-document|--directory-prefix)=/.test(effectiveToken)) curlOp = 'write';
         else if (/^(?:-T|--upload-file|--data(?:-binary|-raw|-urlencode)?|-d|-F)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.includes('@')) curlOp = 'read';
+      } else if (base === 'dd') {
+        if (effectiveToken.startsWith('of=')) curlOp = 'write';
+        else if (effectiveToken.startsWith('if=')) curlOp = 'read';
+      } else if (base === 'tar') {
+        if (/^(?:-C|--directory)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.startsWith('--directory=')) {
+          curlOp = tarExtract ? 'write' : 'read';
+        } else if (prevFlag && /f$/.test(prevFlag) && prevFlag.startsWith('-')) {
+          curlOp = tarCreate ? 'write' : 'read';
+        }
+      } else if (base === 'unzip') {
+        if (/^(?:-d|--extract)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.startsWith('--directory=')) curlOp = 'write';
+        else curlOp = 'read';
       }
       prevFlag = null;
 
       if (!tokenObj.quoted && effectiveToken.startsWith('<<')) continue;
-      const isCpMv = base === 'cp' || base === 'mv';
       const pieces = tokenObj.quoted ? [{ text: effectiveToken, redirectOp: null }] : splitRedirectPieces(effectiveToken);
       for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
         const allowBare = !INLINE_CODE_RUNNERS.has(base)
-          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed' || isCpMv)));
+          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed' || isPositionalCopy)));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-          const isDirDot = isCpMv && !pieceOp && !curlOp && (cleaned === '.' || cleaned === '..');
-          if (!isDirDot && !pathCandidate(cleaned, { allowBare })) continue;
-          if (!pieceOp && !curlOp && isCpMv) {
-            positional.push(cleaned);
-            continue;
+          if (!pieceOp && !curlOp && isPositionalCopy) {
+            if (cleaned === '.' || cleaned === '..' || pathCandidate(cleaned, { allowBare }) || (!tokenObj.quoted && !/^\d+$/.test(cleaned) && !cleaned.startsWith('-') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(cleaned) && !cleaned.includes('://'))) {
+              positional.push(cleaned);
+              continue;
+            }
           }
+          if (!pathCandidate(cleaned, { allowBare })) continue;
           const op = pieceOp ?? curlOp ?? baseOp;
           pushPath(targets, cleaned, op, seen, true, clauseCwd);
         }
       }
     }
 
-    if ((cpMvTargetDir || positional.length > 0) && (base === 'cp' || base === 'mv')) {
-      if (cpMvTargetDir) {
+    if ((targetDir || positional.length > 0) && isPositionalCopy) {
+      if (targetDir) {
         for (const src of positional) {
           if (src === '.' || src === '..') continue;
-          pushPath(targets, src, base === 'mv' ? 'delete' : 'read', seen, true, clauseCwd);
+          if (pathCandidate(src, { allowBare: true })) {
+            pushPath(targets, src, base === 'mv' ? 'delete' : 'read', seen, true, clauseCwd);
+          }
         }
-        if (pathCandidate(cpMvTargetDir, { allowBare: true })) {
-          pushPath(targets, cpMvTargetDir, 'write', seen, true, clauseCwd);
+        if (pathCandidate(targetDir, { allowBare: true })) {
+          pushPath(targets, targetDir, rsyncDryRun ? 'access' : 'write', seen, true, clauseCwd);
+        }
+      } else if (base === 'install' && expanded.some((t) => t.text === '-d' || t.text === '--directory')) {
+        for (const dir of positional) {
+          if (dir !== '.' && dir !== '..' && pathCandidate(dir, { allowBare: true })) {
+            pushPath(targets, dir, 'write', seen, true, clauseCwd);
+          }
         }
       } else {
         for (let idx = 0; idx < positional.length; idx += 1) {
           const entry = positional[idx];
           if (entry === '.' || entry === '..') continue;
           const isDest = positional.length >= 2 && idx === positional.length - 1;
-          const op = isDest ? 'write' : (base === 'mv' ? 'delete' : 'read');
-          pushPath(targets, entry, op, seen, true, clauseCwd);
+          const op = isDest ? (rsyncDryRun ? 'access' : 'write') : (base === 'mv' ? 'delete' : 'read');
+          if (pathCandidate(entry, { allowBare: true }) || isDest) {
+            pushPath(targets, entry, op, seen, true, clauseCwd);
+          }
         }
       }
     }
