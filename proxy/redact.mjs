@@ -1254,8 +1254,12 @@ const POSITIONAL_SECRETS = [
     if (w[0] === 'config' && w[1] === 'add-authtoken' && w[2] && !w[2].startsWith('$')) return [2];
     return [];
   } },
-  // `redis-cli AUTH PASSWORD` and ACL `redis-cli AUTH USERNAME PASSWORD`.
+  // `redis-cli AUTH PASSWORD`, ACL `redis-cli AUTH USERNAME PASSWORD`, and
+  // `redis-cli CONFIG SET requirepass|masterauth PASSWORD`.
   { programs: /^redis-cli$/, takesValue: /^(?:-h|-p|-s|-a|-n|-r|-i|-u|-d|-D|--user|--pass|--tls-ca-cert|--tls-cert|--tls-key|--cacertdir)$/, find: (w) => {
+    if (/^config$/i.test(w[0] ?? '') && /^set$/i.test(w[1] ?? '') && /^(?:requirepass|masterauth)$/i.test(w[2] ?? '')) {
+      return w[3] && !w[3].startsWith('$') ? [3] : [];
+    }
     if (!/^auth$/i.test(w[0] ?? '')) return [];
     const idx = w.length >= 3 ? 2 : 1;
     return w[idx] && !w[idx].startsWith('$') ? [idx] : [];
@@ -1638,9 +1642,25 @@ export function redactStdinSecrets(text, bump = () => {}, replacement = marker('
  * The pull-request report keeps its own pattern list (src/report.mjs) and runs
  * these too, so a command whose secret the trace masks is masked there as well.
  */
+const SQL_PASSWORD_CLAUSE = /(\b(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)\b[^\r\n;]{1,120}?\bPASSWORD|\bIDENTIFIED\s+BY)\s+')(?!\[REDACTED|\$)([^'\r\n]{6,})(')/gi;
+const SQL_PASSWORD_FN = /(\bPASSWORD\s*\(\s*')(?!\[REDACTED|\$)([^'\r\n]{6,})('\s*\))/gi;
+
+function redactSqlPasswords(text, bump, replacement) {
+  let out = text.replace(SQL_PASSWORD_CLAUSE, (_, prefix, _secret, suffix) => {
+    bump('secret');
+    return `${prefix}${replacement}${suffix}`;
+  });
+  out = out.replace(SQL_PASSWORD_FN, (_, prefix, _secret, suffix) => {
+    bump('secret');
+    return `${prefix}${replacement}${suffix}`;
+  });
+  return out;
+}
+
 export function redactCommandSecrets(text, bump = () => {}, replacement = marker('secret')) {
-  const out = redactFlagSecrets(String(text ?? ''), bump, replacement);
-  return redactPositionalSecrets(out, bump, { positional: true, stdin: false, replacement });
+  let out = redactFlagSecrets(String(text ?? ''), bump, replacement);
+  out = redactPositionalSecrets(out, bump, { positional: true, stdin: false, replacement });
+  return redactSqlPasswords(out, bump, replacement);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1844,6 +1864,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       cur = redactCurlCookies(cur, bump);
       cur = redactFlagSecrets(cur, bump);
       cur = redactPositionalSecrets(cur, bump);
+      cur = redactSqlPasswords(cur, bump, marker('secret'));
       // A cloud secret store's `--value`: only where the subcommand writes one.
       if (WRITES_SECRET_VALUE.test(cur)) {
         cur = cur.replace(SECRET_VALUE_FLAG, () => { bump('secret'); return marker('secret'); });
