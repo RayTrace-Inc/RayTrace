@@ -176,6 +176,8 @@ export const DEFAULT_RULES = [
   { type: 'axiom_token', pattern: /\bxa[ap]t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
   { type: 'vercel_token', pattern: /\bvcp_[A-Za-z0-9]{48,}\b/g },
   { type: 'vercel_integration_token', pattern: /\bvc[ki]_[A-Za-z0-9]{48,}\b/g },
+  { type: 'brevo_api_key', pattern: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}\b/g },
+  { type: 'cerebras_api_key', pattern: /(?<![A-Za-z0-9_-])csk-[A-Za-z0-9]{48}\b/g },
   { type: 'aws_bedrock_key', pattern: /\bABSK[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=_-])/g },
   { type: 'jfrog_reference_token', pattern: /\bcmVmdGtuOjAxOj[A-Za-z0-9+/=_-]{40,}(?![A-Za-z0-9+/=_-])/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
