@@ -26,3 +26,9 @@ test('single quotes still treat backslashes literally', () => {
   const out = describeCommand("echo 'path\\'; rm -rf /");
   assert.equal(out.includes('deleted'), true);
 });
+
+test('non-escapable backslashes inside double quotes are preserved', () => {
+  assert.equal(describeCommand('grep -rn "\\bTODO\\b" src/'), 'searched for "\\bTODO\\b" in src/');
+  assert.equal(describeCommand('printf "a\\tb\\n"'), 'printed "a\\tb\\n"');
+  assert.equal(describeCommand('cat "C:\\Users\\me\\a.txt"'), 'read C:\\Users\\me\\a.txt');
+});

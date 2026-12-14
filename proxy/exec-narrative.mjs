@@ -327,7 +327,14 @@ function shellWords(text) {
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
     if (quote) {
-      if (quote === '"' && char === '\\' && i + 1 < text.length) { word += text[i + 1]; i += 1; continue; }
+      if (quote === '"' && char === '\\' && i + 1 < text.length) {
+        const next = text[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
+          word += next;
+          i += 1;
+          continue;
+        }
+      }
       if (char === quote) quote = null; else word += char;
       continue;
     }
