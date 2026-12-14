@@ -1387,7 +1387,7 @@ export function extractCommandTargets(command) {
       let curlOp = null;
       if (base === 'curl' || base === 'wget') {
         const shortWrite = (base === 'curl' && /^-[A-Za-z]*o$/.test(prevFlag ?? ''))
-          || (base === 'wget' && /^-[A-Za-z]*[OP]$/.test(prevFlag ?? ''));
+          || (base === 'wget' && /^-[A-Za-z]*[oOP]$/.test(prevFlag ?? ''));
         const shortRead = base === 'curl' && /^-[A-Za-z]*[TdF]$/.test(prevFlag ?? '');
         if (shortWrite || /^(?:--output|--output-document|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
           || /^(?:--output|--output-document|--directory-prefix)=/.test(effectiveToken)) curlOp = 'write';
