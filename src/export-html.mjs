@@ -118,12 +118,15 @@ export function timelineEventDetails(ev, raw) {
     || raw.type === 'function_call_output'
     || raw.type === 'custom_tool_call_output'
     || raw.role === 'tool'
-    || raw.output !== undefined,
+    || raw.output !== undefined
+    || raw.functionResponse !== undefined,
   );
-  const isTool = Boolean(isResult || ev?.title?.startsWith('Tool call') || TOOL_EVENT_TYPES.has(raw.type));
-  const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? (isTool ? raw.id : null) ?? null;
-  const resultBody = isResult ? (raw.output ?? raw.content) : undefined;
-  const argBody = raw.arguments ?? raw.input ?? raw.function?.arguments;
+  const isTool = Boolean(isResult || ev?.title?.startsWith('Tool call') || TOOL_EVENT_TYPES.has(raw.type) || raw.functionCall !== undefined);
+  const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.functionCall?.id ?? raw.functionResponse?.id ?? (isTool ? raw.id : null) ?? null;
+  const resultBody = isResult
+    ? (raw.output ?? raw.content ?? raw.result ?? raw.functionResponse?.response?.output ?? raw.functionResponse?.response?.content ?? raw.functionResponse?.response?.result ?? raw.functionResponse?.response)
+    : undefined;
+  const argBody = raw.arguments ?? raw.input ?? raw.function?.arguments ?? raw.functionCall?.args;
   return { callId, isResult, resultBody, argBody };
 }
 
