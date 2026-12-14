@@ -124,7 +124,7 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // quoted branch reads to the closing quote; the unquoted branch stops at a
 // space. `\\*["']` matches a quote with the run in front of it, so the value
 // starts at the quote at either escaping depth.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*\'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}[\w-]{0,40}?(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*\'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
 const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*\'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
@@ -176,6 +176,11 @@ const CURL_AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|tim
 // original text was lost. `\b` alone is not enough there -- `getAuthorization`
 // ends in a word boundary -- hence the lookbehind.
 const AUTH_HEADER = /((?<![\w])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+(?!\[REDACTED|\$))[A-Za-z0-9._~+/=:-]{8,}/gi;
+// A custom header whose name ends in a credential word: `X-Webhook-Secret`,
+// `X-Service-Token`, `X-Session-Key`. The prefix is bounded so a long header
+// name stays linear. `x-api-key` is the one name that already ends in `-key`
+// and it keeps its own rule above; the same value shape is accepted here.
+const X_HEADER_SECRET = /((?<![\w-])x-[\w-]{0,40}-(?:key|token|secret)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?![\[$])([A-Za-z0-9._~+/=-]{8,})/gi;
 // A Cookie header's value is a `; `-separated list of pairs: mask the whole
 // value. Set-Cookie keeps its first pair masked and its attributes readable.
 const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{1,})/gi;
@@ -402,6 +407,11 @@ function redactSecretsSingleLine(input) {
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(X_HEADER_SECRET, (match, prefix, value) => {
+    if (!value || /^\[REDACTED/i.test(value) || ENV_REF.test(value) || PLACEHOLDER_VAL.test(value)) return match;
+    count += 1;
+    return `${prefix}[REDACTED]`;
+  });
   // A bare token after httpie's `-a`, where TOOL_BASIC_AUTH's mandatory `user:`
   // prefix does not apply.
   if (TOOL_AUTH_CONTEXT.test(out)) {

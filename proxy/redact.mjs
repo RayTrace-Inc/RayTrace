@@ -242,6 +242,11 @@ export const DEFAULT_RULES = [
     group: 2,
   },
   { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
+  // A custom header whose name ends in a credential word: `X-Webhook-Secret`,
+  // `X-Service-Token`, `X-Session-Key`. The prefix is bounded so a long header
+  // name stays linear, and the value has to look generated so an ordinary
+  // `X-Request-Key: abc` stays readable.
+  { type: 'secret', pattern: /((?<![\w-])x-[\w-]{0,40}-(?:key|token|secret)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?![\[$])([A-Za-z0-9._~+/=-]{8,})/gi, group: 2, test: (value) => looksLikeSecretValue(value) },
   // A bearer token outside an Authorization header: `TOKEN="Bearer …"`,
   // `-H "Bearer …"`, a client's error message. Only a generated-looking value,
   // so prose like "Bearer authentication" stays.
