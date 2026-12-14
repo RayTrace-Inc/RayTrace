@@ -78,10 +78,18 @@ function stripCommandWrapper(executedCommand) {
 
 function proposedCommandText(candidateArgs) {
   if (candidateArgs == null) return '';
-  if (typeof candidateArgs === 'string') return candidateArgs.toLowerCase().trim();
+  if (typeof candidateArgs === 'string') {
+    try {
+      const parsed = JSON.parse(candidateArgs);
+      if (parsed && typeof parsed === 'object') return proposedCommandText(parsed);
+    } catch { /* plain command text */ }
+    return candidateArgs.toLowerCase().trim();
+  }
   if (typeof candidateArgs === 'object' && !Array.isArray(candidateArgs)) {
     if (candidateArgs.command != null) return flattenText(candidateArgs.command).trim();
     if (candidateArgs.cmd != null) return flattenText(candidateArgs.cmd).trim();
+    if (candidateArgs.script != null) return flattenText(candidateArgs.script).trim();
+    return '';
   }
   return flattenText(candidateArgs).trim();
 }
@@ -94,10 +102,9 @@ function proposedCommandText(candidateArgs) {
  * `python3 -` cannot steal a much longer proposed command. */
 export function similarity(executedCommand, candidateArgs) {
   const command = stripCommandWrapper(executedCommand);
-  const candidateText = flattenText(candidateArgs);
-  if (!command || !candidateText) return 0;
-  const proposed = proposedCommandText(candidateArgs) || candidateText;
-  const lcs = longestCommonSubstringLength(command, candidateText);
+  const proposed = proposedCommandText(candidateArgs);
+  if (!command || !proposed) return 0;
+  const lcs = longestCommonSubstringLength(command, proposed);
   if (command.length < TINY_EXECUTED_LEN && lcs < command.length) {
     return lcs / (command.length + proposed.length);
   }
