@@ -435,8 +435,8 @@ function runStats(db, parsed, range) {
 
 function facet(db, parsed, range, field, column, limit) {
   const scoped = scopedWhere(parsed, range, { exclude: field });
-  return db.prepare(`SELECT ${column} AS k, COUNT(*) AS n ${scoped.from} WHERE ${scoped.where} GROUP BY k ORDER BY n DESC LIMIT ${limit}`)
-    .all(...scoped.params).filter((row) => row.k !== null && row.k !== '').map((row) => ({ value: String(row.k), count: row.n }));
+  return db.prepare(`SELECT ${column} AS k, COUNT(*) AS n ${scoped.from} WHERE (${scoped.where}) AND ${column} IS NOT NULL AND CAST(${column} AS TEXT) != '' GROUP BY k ORDER BY n DESC LIMIT ${limit}`)
+    .all(...scoped.params).map((row) => ({ value: String(row.k), count: row.n }));
 }
 
 /** Materialize the matching rowids once (temp table, per connection).
@@ -456,8 +456,9 @@ function materialize(db, parsed, range) {
 
 function facetFromMatches(db, column, limit) {
   return db.prepare(`SELECT ${column} AS k, COUNT(*) AS n FROM _raytace_m m JOIN search_events se ON se.rowid = m.rid
+      WHERE ${column} IS NOT NULL AND CAST(${column} AS TEXT) != ''
       GROUP BY k ORDER BY n DESC LIMIT ${limit}`)
-    .all().filter((row) => row.k !== null && row.k !== '').map((row) => ({ value: String(row.k), count: row.n }));
+    .all().map((row) => ({ value: String(row.k), count: row.n }));
 }
 
 function boundedInteger(value, fallback, minimum, maximum) {
