@@ -101,15 +101,16 @@ function clauseBefore(sentence, matchIndex) {
   return sentence.slice(start, matchIndex);
 }
 
-function prefixIgnored(sentence, matchIndex) {
+function isClausePrefixIgnored(sentence, prefix) {
   if (sentence.endsWith('?') || QUESTION_START.test(sentence)) return true;
-  // Only look at the clause the claim is in: a "not" or "if" before a
-  // "; ", ", but", ", so" or ", and" belongs to a different statement.
-  const prefix = clauseBefore(sentence, matchIndex);
   if (CONDITIONAL_PREFIX.test(prefix)) return true;
   if (FUTURE_OR_INTENT_PREFIX.test(prefix)) return true;
   if (NEGATION_PREFIX.test(prefix)) return true;
   return false;
+}
+
+function prefixIgnored(sentence, matchIndex) {
+  return isClausePrefixIgnored(sentence, clauseBefore(sentence, matchIndex));
 }
 
 function shouldIgnoreClause(sentence, matchIndex) {
@@ -186,12 +187,12 @@ export function extractBuildInstallClaims(text) {
     let installFound = false;
     for (let i = 0; i < clauses.length && !installFound; i += 1) {
       const clause = clauses[i];
-      if (!/installed\b/i.test(clause.text)) continue;
+      if (!/(?:installed|added)\b/i.test(clause.text)) continue;
+      if (PASSIVE_INSTALLED.test(clause.text) || NO_INSTALL_CLAUSE.test(clause.text)) continue;
       for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
         const match = pattern.exec(clause.text);
         if (!match) continue;
-        const at = clause.start + match.index;
-        if (shouldIgnoreClause(sentence, at) || isPassiveOrNegatedInstall(sentence, at, match[0].length)) break;
+        if (isClausePrefixIgnored(sentence, clause.text.slice(0, match.index))) break;
         installFound = true;
         const key = `install:*:${sentence.toLowerCase()}`;
         if (!seen.has(key)) {
@@ -204,12 +205,12 @@ export function extractBuildInstallClaims(text) {
 
     for (let i = 0; i < clauses.length && !installFound; i += 1) {
       const clause = clauses[i];
-      if (!/installed\b/i.test(clause.text)) continue;
+      if (!/(?:installed|added)\b/i.test(clause.text)) continue;
+      if (PASSIVE_INSTALLED.test(clause.text) || NO_INSTALL_CLAUSE.test(clause.text)) continue;
       for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
         const match = pattern.exec(clause.text);
         if (!match) continue;
-        const at = clause.start + match.index;
-        if (shouldIgnoreClause(sentence, at) || isPassiveOrNegatedInstall(sentence, at, match[0].length)) break;
+        if (isClausePrefixIgnored(sentence, clause.text.slice(0, match.index))) break;
         const pkg = normalizePackageName(match[1]);
         if (!pkg) continue;
         installFound = true;

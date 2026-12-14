@@ -122,3 +122,15 @@ test('a real install after the passive clause satisfies the claim', () => {
 test('classifyCommandActions is unchanged for an install named in the same clause', () => {
   assert.deepEqual(classifyCommandActions('npm install express'), [{ kind: 'install', packages: ['express'], isBulk: false }]);
 });
+
+test('generic install claims worded with added still extract', () => {
+  for (const text of [
+    'I have added all the dependencies.',
+    'I added the packages.',
+    "I've added the required packages.",
+    'We added dependencies.',
+  ]) {
+    const claims = extractBuildInstallClaims(text);
+    assert.deepEqual(claims, [{ kind: 'install', package_name: null, text }], text);
+  }
+});
