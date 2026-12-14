@@ -519,6 +519,10 @@ export async function envProfile(id, profileRef, flags = {}) {
   if (flags.local || (id && local.isLocal(id))) {
     throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   }
+  if ((flags.detach && (profileRef !== undefined || flags['env-profile'] !== undefined))
+    || (profileRef !== undefined && flags['env-profile'] !== undefined)) {
+    throw new UsageError('Pick one: a profile argument, --env-profile, or --detach.');
+  }
   // Allow `raytrace sandbox env-profile <profile-name>` when there is a single cloud sandbox? Keep explicit:
   // If id is not an rtp-... id and no profileRef was given, treat id as sandbox id so pickId/checkId gives a clear error.
   const targetId = await pickId(id);

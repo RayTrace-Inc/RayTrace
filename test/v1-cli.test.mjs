@@ -303,3 +303,25 @@ test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, an
     assert.match(outText, /env prod/);
   }
 });
+
+test('sandbox env-profile rejects competing selections before changing anything', async (t) => {
+  const writes = [];
+  const server = createServer((req, res) => {
+    writes.push(req.method);
+    res.setHeader('content-type', 'application/json');
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const run = (...args) => runCli(t, ['sandbox', 'env-profile', PARENT_ID, ...args], { url });
+  for (const args of [['prod', '--detach'], ['--env-profile', 'prod', '--detach'], ['prod', '--env-profile', 'dev']]) {
+    const result = await run(...args);
+    assert.equal(result.code, 2, result.stdout + result.stderr);
+    assert.match(result.stderr, /pick one/i);
+  }
+  assert.deepEqual(writes, []);
+  assert.equal((await run('--detach')).code, 0);
+  assert.equal((await run('prod')).code, 0);
+  assert.deepEqual(writes, ['PUT', 'PUT']);
+});
