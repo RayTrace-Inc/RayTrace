@@ -53,3 +53,32 @@ test('sed script is not reported as a file path and echo text stays clean', () =
   });
   assert.equal(echoClean.length, 0);
 });
+
+test('heredoc bodies, quoted > comparisons, and option values do not become fake targets', () => {
+  const allowApp = parseFilePolicy("version: 1\nuse_defaults: false\ndefault_action: deny\nrules:\n  - pattern: app.py\n    action: allow\n  - pattern: app.js\n    action: allow\n  - pattern: app.bin\n    action: allow\n");
+
+  const heredoc = "cat > app.py <<'EOF'\nif retries > self.limit:\n    pass\nEOF";
+  assert.deepEqual(
+    evaluateCallFileViolations({ command: heredoc, filePolicy: allowApp, workspaceRoot: '/work/proj' }),
+    [],
+  );
+
+  const arrowHeredoc = "cat > app.py <<EOF\nitems.map(x=>x.id)\nEOF";
+  assert.deepEqual(
+    evaluateCallFileViolations({ command: arrowHeredoc, filePolicy: allowApp, workspaceRoot: '/work/proj' }),
+    [],
+  );
+
+  for (const cmd of [
+    'node -e "if (a > cfg.max) process.exit(1)"',
+    'echo "upgrade to >= v2.1 now"',
+    "stat -c '%y.%s' app.js",
+    'head -c 1.5K app.bin',
+  ]) {
+    assert.deepEqual(
+      evaluateCallFileViolations({ command: cmd, filePolicy: allowApp, workspaceRoot: '/work/proj' }),
+      [],
+      `unexpected violation for: ${cmd}`,
+    );
+  }
+});

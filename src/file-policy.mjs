@@ -881,11 +881,12 @@ export function extractToolFileTargets(toolName, args) {
   return targets;
 }
 
-function shellTokens(command) {
+function shellTokensMeta(command) {
   const tokens = [];
   let current = '';
   let quote = null;
   let escaped = false;
+  let quoted = false;
   for (const char of String(command ?? '')) {
     if (escaped) { current += char; escaped = false; continue; }
     if (quote === '"') {
@@ -899,15 +900,19 @@ function shellTokens(command) {
       current += char;
       continue;
     }
-    if (char === '"' || char === "'") { quote = char; continue; }
+    if (char === '"' || char === "'") { quote = char; quoted = true; continue; }
     if (/\s/.test(char) || ';|&()'.includes(char)) {
-      if (current) { tokens.push(current); current = ''; }
+      if (current) { tokens.push({ text: current, quoted }); current = ''; quoted = false; }
       continue;
     }
     current += char;
   }
-  if (current) tokens.push(current);
+  if (current) tokens.push({ text: current, quoted });
   return tokens;
+}
+
+function shellTokens(command) {
+  return shellTokensMeta(command).map((t) => t.text);
 }
 
 const COMMANDS = new Set([
@@ -943,15 +948,17 @@ function isWrappedShellCommand(token, prevToken) {
   return COMMANDS.has(firstWord) || /;|&&|\|\||\||\b(?:bash|sh|zsh|dash|ksh)\b/.test(token);
 }
 
-function expandShellTokens(command, depth = 0) {
-  const tokens = shellTokens(command);
-  if (depth >= 4) return tokens;
+const INLINE_CODE_RUNNERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'ruby', 'perl', 'php', 'awk']);
+
+function expandShellTokensMeta(command, depth = 0, base = null) {
+  const tokens = shellTokensMeta(command);
+  if (depth >= 4 || (depth === 0 && INLINE_CODE_RUNNERS.has(base))) return tokens;
   const expanded = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
-    const prev = index > 0 ? tokens[index - 1] : null;
-    if (isWrappedShellCommand(token, prev)) {
-      expanded.push(...expandShellTokens(token, depth + 1));
+    const prev = index > 0 ? tokens[index - 1].text : null;
+    if (isWrappedShellCommand(token.text, prev)) {
+      expanded.push(...expandShellTokensMeta(token.text, depth + 1, base));
     } else {
       expanded.push(token);
     }
@@ -974,7 +981,29 @@ const READ_COMMANDS = new Set([
 const EXEC_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl']);
 const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs']);
 
+function stripHeredocs(command) {
+  const lines = String(command ?? '').split(/\r?\n/);
+  const kept = [];
+  let endTag = null;
+  let stripTabs = false;
+  for (const line of lines) {
+    if (endTag !== null) {
+      const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === endTag) endTag = null;
+      continue;
+    }
+    kept.push(line);
+    const m = line.match(/<<(-?)\s*(?:['"\\]*)([A-Za-z_][A-Za-z0-9_-]*)['"]?(?:\s|$)/);
+    if (m && !line.includes('<<<')) {
+      stripTabs = m[1] === '-';
+      endTag = m[2];
+    }
+  }
+  return kept.join('\n');
+}
+
 function splitShellClauses(command) {
+  command = stripHeredocs(command);
   const clauses = [];
   let current = '';
   let quote = null;
@@ -1058,6 +1087,11 @@ function splitRedirectPieces(token) {
   return out;
 }
 
+const BARE_VALUED_FLAGS = new Set([
+  '-c', '--format', '--printf', '-n', '--lines', '--bytes',
+  '-e', '-f', '-s', '--suffix', '-m', '--mode',
+]);
+
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
 export function extractCommandTargets(command) {
@@ -1072,20 +1106,24 @@ export function extractCommandTargets(command) {
     const rawTokens = shellTokens(clause);
     const { base } = clauseBaseCommand(rawTokens);
     const baseOp = clauseOperation(rawTokens);
-    const expanded = expandShellTokens(clause);
+    const expanded = expandShellTokensMeta(clause, 0, base);
     const positional = [];
     let pendingRedirectOp = null;
+    let skipNextHeredocDelim = false;
     let prevFlag = null;
     let sedScriptPending = base === 'sed';
     let seenCommand = false;
 
-    for (const token of expanded) {
-      if (/^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
-      if (/^(?:\d*)<$/.test(token)) { pendingRedirectOp = 'read'; prevFlag = null; continue; }
+    for (const tokenObj of expanded) {
+      const token = tokenObj.text;
+      if (skipNextHeredocDelim) { skipNextHeredocDelim = false; prevFlag = null; continue; }
+      if (!tokenObj.quoted && /^(?:\d*)<<-?$/.test(token)) { skipNextHeredocDelim = true; prevFlag = null; continue; }
+      if (!tokenObj.quoted && /^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
+      if (!tokenObj.quoted && /^(?:\d*)<$/.test(token)) { pendingRedirectOp = 'read'; prevFlag = null; continue; }
       const tokenRedirect = pendingRedirectOp;
       pendingRedirectOp = null;
 
-      if (token.startsWith('-') && !token.includes('=')) {
+      if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
         if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
         prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
         continue;
@@ -1103,6 +1141,11 @@ export function extractCommandTargets(command) {
         continue;
       }
 
+      if (!tokenRedirect && prevFlag && BARE_VALUED_FLAGS.has(prevFlag) && (BARE_FILE_COMMANDS.has(base) || base === 'sed')) {
+        prevFlag = null;
+        continue;
+      }
+
       let curlOp = null;
       if (base === 'curl' || base === 'wget') {
         if (/^(?:-o|-O|--output|--output-document)(?:=|$)/.test(prevFlag ?? '') || /^(?:--output|--output-document)=/.test(token)) curlOp = 'write';
@@ -1110,9 +1153,11 @@ export function extractCommandTargets(command) {
       }
       prevFlag = null;
 
-      for (const piece of splitRedirectPieces(token)) {
+      if (!tokenObj.quoted && token.startsWith('<<')) continue;
+      const pieces = tokenObj.quoted ? [{ text: token, redirectOp: null }] : splitRedirectPieces(token);
+      for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
-        const allowBare = Boolean(pieceOp) || (!curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed'));
+        const allowBare = (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed')));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
           if (!pathCandidate(cleaned, { allowBare })) continue;
