@@ -200,7 +200,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     LEFT JOIN runtime_processes p ON p.id = ev.process_id
     WHERE a.tool_call_id = ? AND a.status = 'accepted' AND a.method != 'inherited'
     ORDER BY CASE WHEN a.confidence = 'exact' OR a.method = 'marker' THEN 0 ELSE 1 END, a.created_at_ms DESC LIMIT 1`);
-  const selectSnapshotPaths = q('SELECT changes_json FROM workspace_snapshots WHERE call_id = ? ORDER BY taken_at_ms DESC LIMIT 1');
+  const selectSnapshotPaths = q(`SELECT changes_json FROM workspace_snapshots
+    WHERE call_id = ? AND (session_id IN (?, ?) OR agent_session_id IN (?, ?))
+    ORDER BY taken_at_ms DESC LIMIT 1`);
 
   function indexCall(callPk) {
     const row = selectCallForIndex.get(callPk);
@@ -220,7 +222,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const sig = failed ? failureSignature({ errorText: resultText || errorText, exitCode, toolName: row.tool_name }) : null;
     const files = pathsFromText(commandTextOf(args), extractFilePaths(args));
     if (row.external_call_id) {
-      const snap = fromJson(selectSnapshotPaths.get(row.external_call_id)?.changes_json ?? null);
+      const sessA = row.external_session_id ?? '';
+      const sessB = row.session_id ?? '';
+      const snap = fromJson(selectSnapshotPaths.get(row.external_call_id, sessA, sessB, sessA, sessB)?.changes_json ?? null);
       for (const change of snap?.changes ?? []) if (change?.path) files.add(change.path);
     }
     const observedMs = Number.isFinite(proc?.first_seen_ms) && Number.isFinite(proc?.exited_at_ms) ? proc.exited_at_ms - proc.first_seen_ms : null;
