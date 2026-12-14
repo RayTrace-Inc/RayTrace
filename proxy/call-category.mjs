@@ -544,7 +544,7 @@ function inPlaceEdits(program, args) {
       const name = firstPlain(afterPlain(args, pkgFlags), pkgFlags);
       return (name && (scriptCategory(name) ?? (SCRIPT_PATH.test(name) ? 'run' : null))) || VAGUE;
     }
-    if (['exec', 'dlx', 'x'].includes(pkgSub)) { const rest = afterPlain(args, pkgFlags); return rest.length ? programCategory(rest) : VAGUE; }
+    if (['exec', 'dlx', 'x'].includes(pkgSub)) { const rest = stripLeadingFlags(afterSubcommand(args, pkgFlags), pkgFlags); return rest.length ? programCategory(rest) : VAGUE; }
     if (INSTALL_VERBS.has(pkgSub)) return 'build';
     // npm's own verbs. Without these every one was VAGUE, which surfaces as
     // `category: null` and puts the line to Jev, so the Tool column showed a
