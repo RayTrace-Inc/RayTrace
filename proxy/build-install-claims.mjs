@@ -16,7 +16,11 @@ const FUTURE_OR_INTENT_PREFIX = /\b(?:will|would|should|could|might|may|can|goin
 const NEGATION_PREFIX = /\b(?:not|n't|never|didn't|did not|haven't|have not|hasn't|has not|cannot|can't|couldn't|could not|unable to|failed to|without)\b/i;
 const QUESTION_START = /^(?:did|does|do|has|have|had|will|would|can|could|should|is|are|was|were)\b/i;
 const CLAUSE_BOUNDARY = /;\s*|,\s*(?:but|so|and|yet)\s+/gi;
+const CLAUSE_BOUNDARY_SINGLE = /;\s*|,\s*(?:but|so|and|yet)\s+/i;
 const PASSIVE_INSTALLED = /\b(?:already|previously|pre-?installed|comes|shipped|usually|typically|often)\s+installed\b/i;
+// "No packages were installed": the sentence negates the install where the
+// claim patterns only see "packages were installed".
+const NO_INSTALL_CLAUSE = /\b(?:no|zero|0|none\s+of\s+the)\s+(?:[\w./-]+\s+){0,3}(?:dependencies|packages?|deps|modules?|requirements?)\s+(?:have\s+been|were|was|are(?:\s+now)?|is\s+now)\s+installed\b/i;
 
 const BUILD_CLAIM_PATTERNS = [
   /\b(?:(?:the|this|project|production|typescript|ts|vite|webpack|next(?:\.js)?|cargo|go|maven|gradle)\s+)?build\s+(?:succeeded|passed|completed(?:\s+(?:successfully|cleanly))?|finished(?:\s+(?:successfully|cleanly))?|is\s+(?:green|passing|clean|successful))\b/i,
@@ -79,17 +83,51 @@ function splitSentences(text) {
     .filter(Boolean);
 }
 
-function shouldIgnoreClause(sentence, matchIndex) {
-  if (sentence.endsWith('?') || QUESTION_START.test(sentence)) return true;
-  // Only look at the clause the claim is in: a "not" or "if" before a
-  // "; ", ", but", ", so" or ", and" belongs to a different statement.
+// The range of the statement a match sits in: between the previous
+// `CLAUSE_BOUNDARY` (a `;`, or `, but/so/and/yet`) and the next one. A
+// negation, condition or "already installed" only governs its own clause;
+// applying it to the whole sentence swallowed a real claim in a later clause.
+function clauseBounds(sentence, matchIndex, matchLength = 0) {
   const before = sentence.slice(0, matchIndex);
-  const boundaries = [...before.matchAll(CLAUSE_BOUNDARY)];
-  const prefix = boundaries.length ? before.slice(boundaries.at(-1).index + boundaries.at(-1)[0].length) : before;
+  const starts = [...before.matchAll(CLAUSE_BOUNDARY)];
+  const start = starts.length ? starts.at(-1).index + starts.at(-1)[0].length : 0;
+  const rest = sentence.slice(matchIndex + matchLength);
+  const boundary = CLAUSE_BOUNDARY_SINGLE.exec(rest);
+  return { start, end: matchIndex + matchLength + (boundary ? boundary.index : rest.length) };
+}
+
+function clauseBefore(sentence, matchIndex) {
+  const { start } = clauseBounds(sentence, matchIndex);
+  return sentence.slice(start, matchIndex);
+}
+
+function isClausePrefixIgnored(sentence, prefix) {
+  if (sentence.endsWith('?') || QUESTION_START.test(sentence)) return true;
   if (CONDITIONAL_PREFIX.test(prefix)) return true;
   if (FUTURE_OR_INTENT_PREFIX.test(prefix)) return true;
   if (NEGATION_PREFIX.test(prefix)) return true;
   return false;
+}
+
+function prefixIgnored(sentence, matchIndex) {
+  return isClausePrefixIgnored(sentence, clauseBefore(sentence, matchIndex));
+}
+
+function shouldIgnoreClause(sentence, matchIndex) {
+  return prefixIgnored(sentence, matchIndex);
+}
+
+/**
+ * Whether the clause a claim was found in describes an install that was
+ * already there or did not happen: "Node.js is already installed", "No
+ * packages were installed". Scoped to that clause, so a later clause claiming
+ * a real install is still reported.
+ */
+function isPassiveOrNegatedInstall(sentence, matchIndex, matchLength) {
+  const { start, end } = clauseBounds(sentence, matchIndex, matchLength);
+  const clause = sentence.slice(start, end);
+  if (PASSIVE_INSTALLED.test(clause)) return true;
+  return NO_INSTALL_CLAUSE.test(clause);
 }
 
 function normalizePackageName(raw) {
@@ -131,29 +169,51 @@ export function extractBuildInstallClaims(text) {
       break;
     }
 
-    if (PASSIVE_INSTALLED.test(sentence)) continue;
-
-    let matchedGenericInstall = false;
-    for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
-      const match = pattern.exec(sentence);
-      if (!match) continue;
-      matchedGenericInstall = true;
-      if (shouldIgnoreClause(sentence, match.index)) break;
-      const key = `install:*:${sentence.toLowerCase()}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        claims.push({ kind: 'install', package_name: null, text: sentence });
-      }
-      break;
+    // Walk the clauses in order. A generic claim takes the first eligible
+    // clause, and a specific one is looked for from the next clause on, so
+    // "The packages were already installed, so I installed express" still
+    // reports the express install instead of stopping at the passive clause.
+    const clauses = [];
+    let cursor = 0;
+    while (cursor <= sentence.length) {
+      const rest = sentence.slice(cursor);
+      const boundary = CLAUSE_BOUNDARY_SINGLE.exec(rest);
+      const end = boundary ? cursor + boundary.index : sentence.length;
+      clauses.push({ start: cursor, end, text: sentence.slice(cursor, end) });
+      if (!boundary) break;
+      cursor = end + boundary[0].length;
     }
 
-    if (!matchedGenericInstall) {
-      for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
-        const match = pattern.exec(sentence);
+    let installFound = false;
+    for (let i = 0; i < clauses.length && !installFound; i += 1) {
+      const clause = clauses[i];
+      if (!/(?:installed|added)\b/i.test(clause.text)) continue;
+      if (PASSIVE_INSTALLED.test(clause.text) || NO_INSTALL_CLAUSE.test(clause.text)) continue;
+      for (const pattern of GENERIC_INSTALL_CLAIM_PATTERNS) {
+        const match = pattern.exec(clause.text);
         if (!match) continue;
-        if (shouldIgnoreClause(sentence, match.index)) continue;
+        if (isClausePrefixIgnored(sentence, clause.text.slice(0, match.index))) break;
+        installFound = true;
+        const key = `install:*:${sentence.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          claims.push({ kind: 'install', package_name: null, text: sentence });
+        }
+        break;
+      }
+    }
+
+    for (let i = 0; i < clauses.length && !installFound; i += 1) {
+      const clause = clauses[i];
+      if (!/(?:installed|added)\b/i.test(clause.text)) continue;
+      if (PASSIVE_INSTALLED.test(clause.text) || NO_INSTALL_CLAUSE.test(clause.text)) continue;
+      for (const pattern of SPECIFIC_INSTALL_CLAIM_PATTERNS) {
+        const match = pattern.exec(clause.text);
+        if (!match) continue;
+        if (isClausePrefixIgnored(sentence, clause.text.slice(0, match.index))) break;
         const pkg = normalizePackageName(match[1]);
         if (!pkg) continue;
+        installFound = true;
         const key = `install:${pkg}:${sentence.toLowerCase()}`;
         if (!seen.has(key)) {
           seen.add(key);
@@ -168,8 +228,22 @@ export function extractBuildInstallClaims(text) {
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
 const SHELL_VALUED_FLAGS = /^[-+][a-z]*o$/i;
-const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'builtin', 'nohup', 'time']);
-const PREFIX_VALUED_FLAGS = new Set(['-u', '-g', '-C']);
+const PREFIX_WRAPPERS = new Set([
+  'sudo', 'env', 'command', 'exec', 'builtin', 'nohup', 'time',
+  'nice', 'setsid', 'stdbuf', 'ionice',
+]);
+// Options each wrapper takes a separate value for (`sudo -u root`, `nice -n
+// 5`, `stdbuf -o L`, `ionice -c 3`), so its value is not read as the program.
+// `--flag=value` is one token and a compact form (`stdbuf -oL`) is too.
+const PREFIX_VALUED_FLAGS = new Map([
+  ['sudo', new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--close-from', '--command-timeout'])],
+  ['env', new Set(['-u', '-C', '--unset', '--chdir', '-S', '--split-string'])],
+  ['time', new Set(['-f', '-o', '--format', '--output'])],
+  ['exec', new Set(['-a'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['ionice', new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata'])],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+]);
 const TIMEOUT_VALUED_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
 const MAX_SHELL_DEPTH = 4;
 
@@ -284,7 +358,7 @@ function tokenizeClause(clause) {
     hasToken = true;
   }
   flush();
-  let afterPrefix = false;
+  let wrapper = null;
   while (tokens.length) {
     const head = tokens[0];
     if (head === 'command') {
@@ -294,20 +368,26 @@ function tokenizeClause(clause) {
         if (flag === '--') break;
         if (/^-[a-z]*[vV][a-z]*$/.test(flag)) return [];
       }
-      afterPrefix = false;
+      wrapper = null;
       continue;
     }
-    if (/^[A-Za-z_]\w*=/.test(head) || PREFIX_WRAPPERS.has(head)) {
+    if (/^[A-Za-z_]\w*=/.test(head)) {
       tokens.shift();
-      afterPrefix = true;
       continue;
     }
-    if (afterPrefix && head.startsWith('-')) {
-      tokens.splice(0, !head.includes('=') && PREFIX_VALUED_FLAGS.has(head) ? 2 : 1);
+    if (PREFIX_WRAPPERS.has(head)) {
+      tokens.shift();
+      wrapper = head;
+      continue;
+    }
+    if (wrapper && head.startsWith('-')) {
+      const valued = PREFIX_VALUED_FLAGS.get(wrapper);
+      tokens.splice(0, !head.includes('=') && valued?.has(head) ? 2 : 1);
       continue;
     }
     if (head === 'timeout') {
       tokens.shift();
+      wrapper = null;
       while (tokens.length && tokens[0].startsWith('-')) {
         const flag = tokens.shift();
         if (flag === '--') break;
@@ -351,6 +431,54 @@ function extractInstallPackages(args) {
   return { packages, isBulk: bulkManifest || packages.length === 0 };
 }
 
+// A dry-run or report-only flag means the tool printed what it would do
+// instead of doing it: `npm ci --dry-run` installed nothing and `make -n
+// build` ran no recipe. Such a call is evidence of nothing, so it must not
+// count as the build or install a later message claims.
+const DRY_RUN_FLAGS = new Set([
+  '--dry-run', '--dry', '--just-print', '--recon', '--simulate', '--no-act',
+  '--showconfig', '--package-lock-only',
+]);
+const PACKAGE_SCRIPT_SUBCOMMANDS = new Set(['run', 'run-script', 'exec', 'dlx', 'x']);
+
+function hasDryRunFlag(prog, args) {
+  for (const arg of args) {
+    if (typeof arg !== 'string' || !arg.startsWith('-') || arg === '-' || arg === '--') continue;
+    const eq = arg.indexOf('=');
+    const rawName = eq >= 0 ? arg.slice(0, eq) : arg;
+    const name = rawName.toLowerCase();
+    // `--dry-run=false` asks for the real thing, so the command did run.
+    if (eq >= 0 && /^(?:false|0|no)$/i.test(arg.slice(eq + 1))) continue;
+    if (DRY_RUN_FLAGS.has(name)) return true;
+    // Only make and go give `-n` the meaning "print, do not run".
+    if (prog === 'go' && rawName === '-n') return true;
+    if ((prog === 'make' || prog === 'gmake') && /^-[BdeikLnpqrRsStvw]*n[BdeikLnpqrRsStvw]*$/.test(rawName)) return true;
+    // apt-get's short form of --simulate.
+    if (['apt', 'apt-get'].includes(prog) && name === '-s') return true;
+  }
+  return false;
+}
+
+/**
+ * Whether this invocation only reports what it would do.
+ *
+ * Package-manager scripts are exempt for npm/yarn/pnpm/bun: `npm run build
+ * --dry-run` and `yarn build --dry-run` hand the flag to the script and still
+ * execute it (verified on npm 10 and yarn 1), so a script run did build. The
+ * install subcommands are the ones that honour the flag.
+ */
+function isNonExecutingInvocation(prog, args) {
+  if (!hasDryRunFlag(prog, args)) return false;
+  if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+    const [sub] = unwrapPackageManagerArgs(prog, args);
+    if (!sub) return prog === 'yarn';
+    if (PACKAGE_SCRIPT_SUBCOMMANDS.has(sub.toLowerCase())) return false;
+    if (/^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) return false;
+    return ['install', 'i', 'ci', 'add'].includes(sub.toLowerCase());
+  }
+  return true;
+}
+
 function unwrapPackageManagerArgs(prog, args) {
   let i = 0;
   while (i < args.length) {
@@ -367,6 +495,23 @@ function unwrapPackageManagerArgs(prog, args) {
     }
   }
   return args[i] === 'run' ? [args[i + 1], args.slice(i + 2)] : [args[i], args.slice(i + 1)];
+}
+
+const EXEC_RUNNER_VALUED_FLAGS = new Set([
+  '-p', '--package', '-c', '--call', '--shell', '--userconfig',
+  '--filter', '-F', '--filter-prod', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace',
+]);
+
+function unwrapExecRunner(rest) {
+  let i = 0;
+  while (i < rest.length && rest[i].startsWith('-')) {
+    const flag = rest[i++];
+    if (flag === '--') break;
+    if (!flag.includes('=') && EXEC_RUNNER_VALUED_FLAGS.has(flag) && i < rest.length) i += 1;
+  }
+  if (i >= rest.length) return null;
+  const tool = rest[i].split('/').filter(Boolean).at(-1)?.toLowerCase() ?? '';
+  return tool ? [tool, rest.slice(i + 1)] : null;
 }
 
 /**
@@ -394,14 +539,20 @@ export function classifyCommandActions(command, depth = 0) {
       continue;
     }
 
-    if (prog === 'npx' || (prog === 'npm' && (args[0] === 'exec' || args[0] === 'x'))) {
-      const rest = prog === 'npx' ? args : args.slice(1);
-      const firstTool = rest.find((arg) => !arg.startsWith('-'));
-      if (firstTool) {
-        prog = firstTool.split('/').filter(Boolean).at(-1)?.toLowerCase() ?? prog;
-        args = rest.slice(rest.indexOf(firstTool) + 1);
+    if (prog === 'npx' || prog === 'pnpx' || prog === 'bunx') {
+      const unwrapped = unwrapExecRunner(args);
+      if (unwrapped) [prog, args] = unwrapped;
+    } else if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
+      if (sub && ['exec', 'dlx', 'x'].includes(sub.toLowerCase())) {
+        const unwrapped = unwrapExecRunner(subArgs);
+        if (!unwrapped) continue;
+        [prog, args] = unwrapped;
       }
     }
+
+    // A command asked only what it would do did not build or install anything.
+    if (isNonExecutingInvocation(prog, args)) continue;
 
     // Build commands
     if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {

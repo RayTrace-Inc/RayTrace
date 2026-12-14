@@ -231,6 +231,13 @@ export const DEFAULT_RULES = [
     group: 2,
   },
   { type: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
+  // Digest authentication uses comma-separated parameters, not one token.
+  // Its response hash is a credential even when earlier fields are readable.
+  {
+    type: 'digest_authorization',
+    pattern: /((?<![\w-])(?:Proxy-)?Authorization(?:\\*["'])?\s{0,64}[:=]\s{0,64}(?:\\*["'])?Digest\s{1,64}[^\r\n]{0,4096}?\bresponse\s{0,64}=\s{0,64}(?:\\*["'])?)([a-f0-9]{32,128})(?![a-z0-9])/gi,
+    group: 2,
+  },
   {
     type: 'authorization',
     // `Authorization: <scheme> credentials`. The scheme is a vendor's word:
@@ -790,7 +797,12 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
 
     // curl -u/--user/--proxy-user user:password, at the start of a word.
     if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)))) continue; // '-'
-    const flag = FLAGS.find((f) => text.startsWith(f, i));
+    const flag = FLAGS.find((f) => {
+      if (!text.startsWith(f, i)) return false;
+      if (!f.startsWith('--')) return true;
+      const next = text.charCodeAt(i + f.length);
+      return next === 61 || CODE_SPACE(next) || CODE_QUOTE(next);
+    });
     if (!flag) continue;
     // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
     // `docker exec -u root:root` name a user and a group, not a password, and

@@ -326,7 +326,18 @@ function shellWords(text) {
   let word = ''; let quote = null; let started = false;
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
-    if (quote) { if (char === quote) quote = null; else word += char; continue; }
+    if (quote) {
+      if (quote === '"' && char === '\\' && i + 1 < text.length) {
+        const next = text[i + 1];
+        if (next === '"' || next === '\\' || next === '$' || next === '`' || next === '\n') {
+          word += next;
+          i += 1;
+          continue;
+        }
+      }
+      if (char === quote) quote = null; else word += char;
+      continue;
+    }
     if (char === '"' || char === "'") { quote = char; started = true; continue; }
     if (char === '\\' && i + 1 < text.length) { word += text[i + 1]; i += 1; started = true; continue; }
     if (/\s/.test(char)) { if (started || word) { words.push(word); word = ''; started = false; } continue; }
@@ -343,7 +354,11 @@ function splitShell(text, lonePipe = false) {
   let part = ''; let quote = null;
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
-    if (quote) { part += char; if (char === quote) quote = null; continue; }
+    if (quote) {
+      if (quote === '"' && char === '\\' && i + 1 < text.length) { part += char + text[i + 1]; i += 1; continue; }
+      part += char; if (char === quote) quote = null;
+      continue;
+    }
     if (char === '"' || char === "'") { quote = char; part += char; continue; }
     if (char === '\\' && i + 1 < text.length) { part += char + text[i + 1]; i += 1; continue; }
     const pair = text.slice(i, i + 2);
@@ -576,7 +591,11 @@ function stripRedirections(clause) {
   let out = ''; let quote = null;
   for (let i = 0; i < clause.length; i += 1) {
     const char = clause[i];
-    if (quote) { out += char; if (char === quote) quote = null; continue; }
+    if (quote) {
+      if (quote === '"' && char === '\\' && i + 1 < clause.length) { out += char + clause[i + 1]; i += 1; continue; }
+      out += char; if (char === quote) quote = null;
+      continue;
+    }
     // A backslash outside single quotes escapes the next character, so the `'`
     // in `don\'t` is text and does not open a quoted run. Inside single
     // quotes a backslash is literal, so that branch above keeps it that way.

@@ -107,6 +107,11 @@ export function toolResultFacts(item) {
     if (typeof metadata.duration_seconds === 'number') facts.wallMs = Math.round(metadata.duration_seconds * 1000);
     return facts;
   }
+  const directCode = item?.exit_code ?? (output && typeof output === 'object' && !Array.isArray(output) ? output.exit_code : undefined);
+  if (typeof directCode === 'number') {
+    facts.exitCode = directCode;
+    return facts;
+  }
   // Claude Code's Bash tool: a failed command's result is an error that
   // begins "Exit code N"; a command that worked says nothing about its code.
   // Only an error is read for the code: the same words can be a command's own output.
@@ -134,10 +139,10 @@ export function reportedSuccess(item) {
   if (item.status === 'in_progress' || item.status === 'cancelled' || item.status === 'omitted' || item.omitted === true) return null;
   const facts = toolResultFacts(item);
   if (typeof facts.exitCode === 'number') return facts.exitCode === 0;
-  if (facts.impliedSuccess) return true;
   const status = toolResultStatus(item);
   if (status === 'Successful') return true;
   if (status === 'Failed') return false;
+  if (facts.impliedSuccess) return true;
   return null;
 }
 

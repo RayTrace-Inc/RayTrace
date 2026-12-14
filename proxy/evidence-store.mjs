@@ -159,10 +159,12 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     VALUES (?,?,?,?,?,?,?)`);
   const insertToolCall = q(`INSERT INTO agent_tool_calls (id, exchange_id, external_call_id, output_index, tool_name, arguments_sha, proposed_at_ms)
     VALUES (?,?,?,?,?,?,?)`);
-  // The call a result answers: same session, proposed no later than the
-  // request carrying the result, not already answered.
+  // A final result can replace a nonfinal result, but never a settled one.
   const selectAnsweredCall = q(`SELECT c.id FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id
-    WHERE c.external_call_id = ? AND e.session_id = ? AND c.reported_result_sha IS NULL AND e.started_at_ms <= ?
+    WHERE c.external_call_id = ? AND e.session_id = ? AND e.started_at_ms <= ?
+      AND (c.reported_result_sha IS NULL OR (? AND EXISTS (SELECT 1 FROM agent_payloads p
+        WHERE p.sha = c.reported_result_sha AND json_extract(p.content, '$.status') = 'in_progress'
+          AND COALESCE(json_extract(p.content, '$.is_error'), 0) != 1)))
     ORDER BY e.started_at_ms DESC LIMIT 1`);
   const setReportedResult = q('UPDATE agent_tool_calls SET reported_result_sha = ? WHERE id = ?');
 
@@ -200,7 +202,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     LEFT JOIN runtime_processes p ON p.id = ev.process_id
     WHERE a.tool_call_id = ? AND a.status = 'accepted' AND a.method != 'inherited'
     ORDER BY CASE WHEN a.confidence = 'exact' OR a.method = 'marker' THEN 0 ELSE 1 END, a.created_at_ms DESC LIMIT 1`);
-  const selectSnapshotPaths = q('SELECT changes_json FROM workspace_snapshots WHERE call_id = ? ORDER BY taken_at_ms DESC LIMIT 1');
+  const selectSnapshotPaths = q(`SELECT changes_json FROM workspace_snapshots
+    WHERE call_id = ? AND (session_id IN (?, ?) OR agent_session_id IN (?, ?))
+    ORDER BY taken_at_ms DESC LIMIT 1`);
 
   function indexCall(callPk) {
     const row = selectCallForIndex.get(callPk);
@@ -220,7 +224,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const sig = failed ? failureSignature({ errorText: resultText || errorText, exitCode, toolName: row.tool_name }) : null;
     const files = pathsFromText(commandTextOf(args), extractFilePaths(args));
     if (row.external_call_id) {
-      const snap = fromJson(selectSnapshotPaths.get(row.external_call_id)?.changes_json ?? null);
+      const sessA = row.external_session_id ?? '';
+      const sessB = row.session_id ?? '';
+      const snap = fromJson(selectSnapshotPaths.get(row.external_call_id, sessA, sessB, sessA, sessB)?.changes_json ?? null);
       for (const change of snap?.changes ?? []) if (change?.path) files.add(change.path);
     }
     const observedMs = Number.isFinite(proc?.first_seen_ms) && Number.isFinite(proc?.exited_at_ms) ? proc.exited_at_ms - proc.first_seen_ms : null;
@@ -472,11 +478,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         if (nestedResults.length) {
           for (const part of nestedResults) {
             const nestedId = part.tool_use_id || part.call_id;
-            const call = selectAnsweredCall.get(nestedId, sessionId, startedMs);
+            const call = selectAnsweredCall.get(nestedId, sessionId, startedMs, part.status !== 'in_progress' || part.is_error === true ? 1 : 0);
             if (call) { setReportedResult.run(putPayload(part), call.id); answeredCalls.push(call.id); }
           }
         } else if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
-          const call = selectAnsweredCall.get(resultId, sessionId, startedMs);
+          const call = selectAnsweredCall.get(resultId, sessionId, startedMs, item.status !== 'in_progress' || item.is_error === true ? 1 : 0);
           if (call) { setReportedResult.run(payloadSha, call.id); answeredCalls.push(call.id); }
         }
       }
@@ -534,18 +540,20 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   }
   const latestSession = q(`SELECT e.session_id FROM agent_exchanges e JOIN agent_sessions s ON s.id = e.session_id
     WHERE e.turn_id IS NOT NULL AND ${ROUTES} ORDER BY s.started_at_ms DESC, e.started_at_ms DESC LIMIT 1`);
+  // Exchange IDs are opaque, not timestamps. For equal millisecond times,
+  // preserve capture order so an answer cannot sort before its tool call.
   const turnExchangesQuery = (scoped) => q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
-    WHERE ${ROUTES} ${scoped ? 'AND e.session_id = ?' : ''} ORDER BY e.started_at_ms DESC LIMIT ?`);
+    WHERE ${ROUTES} ${scoped ? 'AND e.session_id = ?' : ''} ORDER BY e.started_at_ms DESC, e.rowid DESC LIMIT ?`);
   const recentAll = turnExchangesQuery(false);
   const recentBySession = turnExchangesQuery(true);
   const recentByExternalId = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
-    WHERE ${ROUTES} AND s.external_session_id = ? ORDER BY e.started_at_ms DESC LIMIT ?`);
+    WHERE ${ROUTES} AND s.external_session_id = ? ORDER BY e.started_at_ms DESC, e.rowid DESC LIMIT ?`);
   const exchangesForTurn = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
     WHERE ${ROUTES} AND e.turn_id = COALESCE((SELECT id FROM agent_turns WHERE id = ?),
-      (SELECT turn_id FROM agent_exchanges WHERE id = ?)) ORDER BY e.started_at_ms ASC, e.id ASC LIMIT ?`);
+      (SELECT turn_id FROM agent_exchanges WHERE id = ?)) ORDER BY e.started_at_ms ASC, e.rowid ASC LIMIT ?`);
   const selectExchange = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id LEFT JOIN agent_turns t ON t.id = e.turn_id WHERE e.id = ?`);
 
@@ -1090,8 +1098,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       if (!externalCallId || !resultItem || (!exchangeId && !sessionId)) return null;
       let sql = `SELECT c.id FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
-        WHERE c.external_call_id = ? AND c.reported_result_sha IS NULL`;
-      const params = [externalCallId];
+        WHERE c.external_call_id = ? AND (c.reported_result_sha IS NULL OR (? AND EXISTS
+          (SELECT 1 FROM agent_payloads p WHERE p.sha = c.reported_result_sha
+            AND json_extract(p.content, '$.status') = 'in_progress'
+            AND COALESCE(json_extract(p.content, '$.is_error'), 0) != 1)))`;
+      const params = [externalCallId, resultItem.status !== 'in_progress' || resultItem.is_error === true ? 1 : 0];
       if (exchangeId) {
         sql += ' AND c.exchange_id = ?';
         params.push(exchangeId);

@@ -151,8 +151,8 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@
 // backslashes the value started on a character the pattern could not consume and
 // the password stayed in the report. `\\*["\']` now matches a quote together with
 // the run in front of it, so the value can start at the quote at either depth.
-const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|--user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
-const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U|--proxy-user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u(?:\s*=\s*|\s*)|--user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U(?:\s*=\s*|\s*)|--proxy-user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
 // curl and wget may be reached through an absolute path (`/usr/bin/curl`), a
 // `.exe` suffix or quotes, and through a short list of words that only wrap a
 // command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -211,7 +211,7 @@ const SMB_PASSWORD = /((?:^|[\s(])(?:smbclient|rpcclient|smbcacls|smbget|smbtree
 const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:config\s+)?set\b[^\n;&|]*?(?:_authToken|\._auth)\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
 const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh(?:\s+-(?:R|r)\s+\S+|\s+--repo(?:=\S+|\s+\S+))?\s+(?:secret|variable)\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
 const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
-const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(?=@)/gi;
+const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // `gpg --passphrase VALUE`, `ssh-keygen -N VALUE` (the passphrase of the key it
 // writes), and `htpasswd -b FILE USER VALUE`, where the password is an operand
 // rather than a flag's value. A `--passphrase-file`, an empty `-N ""` and a
@@ -282,11 +282,10 @@ const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|-
 const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
-// The trace redactor's credential-file rules (#564): a `.netrc` password, a
-// Docker config.json `auth`, a Maven/NuGet XML password. Taken from
-// proxy/redact.mjs itself so the report can't drift from the trace again (#723).
+// Reuse the trace redactor's credential-file and (proxy) Digest response rules so
+// report output and stored traces mask the same values.
 const CREDENTIAL_FILE_RULES = DEFAULT_RULES
-  .filter((rule) => ['netrc_password', 'pgpass_password', 'docker_auth', 'xml_password'].includes(rule.type) && rule.group)
+  .filter((rule) => ['netrc_password', 'pgpass_password', 'docker_auth', 'xml_password', 'digest_authorization', 'private_key'].includes(rule.type) && rule.group)
   .map((rule) => ({ ...rule, pattern: new RegExp(rule.pattern.source, rule.pattern.flags.includes('d') ? rule.pattern.flags : `${rule.pattern.flags}d`) }));
 
 /** Masks a rule's capture group, the way the trace redactor applies it. */

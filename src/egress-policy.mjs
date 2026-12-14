@@ -13,7 +13,9 @@ function stripComment(line) {
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (quote) {
-      if (ch === quote && line[i - 1] !== '\\') quote = null;
+      if (quote === '"' && ch === '\\') { i += 1; continue; }
+      if (quote === "'" && ch === "'" && line[i + 1] === "'") { i += 1; continue; }
+      if (ch === quote) quote = null;
       continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
@@ -145,6 +147,11 @@ function validateRule(rule, lineNo) {
   const action = String(rule.action ?? '').trim().toLowerCase();
   if (!ACTIONS.has(action)) throw new Error(`egress policy line ${lineNo}: rule action must be "allow" or "deny"`);
   const hasDomain = rule.domain !== undefined && String(rule.domain).trim() !== '';
+  for (const key of ['cidr', 'ip']) {
+    if (rule[key] !== undefined && !String(rule[key] ?? '').trim()) {
+      throw new Error(`egress policy line ${lineNo}: invalid IPv4/CIDR in "${key}"`);
+    }
+  }
   const rawCidr = rule.cidr ?? rule.ip;
   const hasCidr = rawCidr !== undefined && String(rawCidr).trim() !== '';
   // Same hazard as `port`/`ports`: `cidr` and `ip` are two spellings of one
