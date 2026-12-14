@@ -724,6 +724,14 @@ const FLAG_SECRETS = [
   // `ssh-keygen -N NEW_PASSPHRASE`: the passphrase of the key it writes. `""`
   // is "no passphrase" and stays readable, like a `$VAR` reference.
   { flag: '-N', programs: /^ssh-keygen$/, exact: true, quoted: true },
+  // `curl --pass PASS` puts the certificate passphrase on its own operand.
+  // `quoted: true` because the passphrase may hold spaces: without it
+  // `--pass "correct horse battery"` kept `horse battery` readable.
+  { flag: '--pass', programs: /^curl$/, exact: true, quoted: true },
+  // `aws secretsmanager update-secret --secret-string PASS`. `file://…` and
+  // `s3://…` are references to where the value is, not the value.
+  { flag: '--secret-string', programs: /^aws$/, exact: true, reference: /^[a-z][a-z0-9+.-]*:\/\//i },
+  { flag: '--secret-binary', programs: /^aws$/, exact: true, reference: /^[a-z][a-z0-9+.-]*:\/\//i },
   // `gh secret set NAME --body VALUE`; `secret` must be gh's subcommand, so an
   // issue titled "secret" keeps its `--body`.
   { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
@@ -974,8 +982,10 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       if (valueEnd - valueStart < 6) continue;
       const value = text.slice(valueStart, valueEnd);
       // A reference is not the secret -- `"$GPG_PASS"` is a reference too --
-      // and masking twice would nest markers.
+      // and masking twice would nest markers. A rule that knows its own
+      // reference form (`aws --secret-string file://…`) says so with `reference`.
       if (value[0] === '$' || value.startsWith('$') || value.startsWith('[REDACTED')) continue;
+      if (rule.reference && rule.reference.test(value)) continue;
       found.push([valueStart, valueEnd]);
       i = valueEnd - 1;
       masked = true;
@@ -1005,7 +1015,7 @@ const RCLONE_SECRET_KEY = /^(?:pass|password|token|secret_access_key|client_secr
 // --secret-string`. The subcommand is what makes the value a secret, so a read
 // (`get-parameter`, `secret show`, `--with-decryption`) stays readable.
 const WRITES_SECRET_VALUE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|secretsmanager\s+(?:create|put)-secret)\b/;
-const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*(?:\\?["'])?)(?!\[REDACTED:|\$|@)(?:(?<=\\")(?:[^"\\\r\n]|\\(?!")){6,}(?=\\")|(?:[^\s"'&\\]|\\(?!")){6,})/g;
+const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*(?:\\?["'])?)(?!\[REDACTED:|\$|@|[a-z][a-z0-9+.-]*:\/\/)(?:(?<=\\")(?:[^"\\\r\n]|\\(?!")){6,}(?=\\")|(?:[^\s"'&\\]|\\(?!")){6,})/g;
 
 /**
  * Where a command's positional words hold a secret. Each handler gets the

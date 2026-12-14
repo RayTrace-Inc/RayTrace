@@ -207,7 +207,7 @@ const CLOUD_SECRET_WRITE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|sec
 // A quoted value reads to its closing quote, so `--value "correct horse
 // battery"` is masked whole and not just to the first space; an unquoted one
 // stops at the next space, a flag, a redirect or the next command.
-const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)(?:\\"((?:[^"\\\r\n]|\\(?!["'])){6,})\\"|"(?:([^"\r\n]{6,}))"|'([^'\r\n]{6,})'|((?!\[REDACTED|--|\$|@)(?:[^\s"'&;|<>\\]|\\(?!["'])){6,}))/gi;
+const CLOUD_SECRET_VALUE = /((?<=^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*)(?:\\"((?:[^"\\\r\n]|\\(?!["'])){6,})\\"|"(?:([^"\r\n]{6,}))"|'([^'\r\n]{6,})'|((?!\[REDACTED|--|\$|@|[a-z][a-z0-9+.-]*:\/\/)(?:[^\s"'&;|<>\\]|\\(?!["'])){6,}))/gi;
 // `dotnet user-secrets set KEY VALUE`: the key names a setting, not a secret,
 // so the value after it is missed by the name-based rule.
 // The key is exactly one word and the value is the next, so a `--project`
