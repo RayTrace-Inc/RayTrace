@@ -76,6 +76,7 @@ export function formatTraceJson(trace) {
       requests: (trace.requests ?? []).map((r) => ({
         id: r.id,
         model: r.model,
+        ...(r.response_model ? { response_model: r.response_model } : {}),
         started_at: r.startedAt,
         completed_at: r.completedAt,
         cost: r.cost ?? null,

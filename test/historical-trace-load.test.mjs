@@ -64,6 +64,7 @@ test('RT-BUG-015: Dashboard resolves historical traces beyond the newest 100 on 
 
 test('RT-BUG-072: GET /raytace/recap/<id> resolves completed runs older than the 100-turn history window', async () => {
   const { mkdtempSync, rmSync } = await import('node:fs');
+  const { once } = await import('node:events');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { spawn } = await import('node:child_process');
@@ -141,7 +142,13 @@ test('RT-BUG-072: GET /raytace/recap/<id> resolves completed runs older than the
     assert.equal(noCallsRes.available, false);
     assert.equal(missingRes.available, false);
   } finally {
-    child?.kill('SIGTERM');
-    rmSync(dir, { recursive: true, force: true });
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit').catch(() => {});
+      child.kill('SIGTERM');
+      const timer = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 3000);
+      await exited;
+      clearTimeout(timer);
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

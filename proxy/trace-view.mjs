@@ -51,13 +51,14 @@ export function executionFields(real) {
 }
 /** File tools that write from the agent's own process, so they have no exec and
  * never get a runtime target. Their call carries the path instead. */
-const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|apply_patch|create_file|edit_file|write_file)$/i;
+const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|str_replace_based_edit_tool|text_editor|apply_patch|patch|create_file|edit_file|write_file|replace)$/i;
 
 /**
  * Categories in which a named file tool changed a file. `write` and `edit` do;
  * `read`/`search` do not, and neither does an unplaced call.
  */
 const WRITE_CATEGORIES = new Set(['write', 'edit']);
+const isNativeWriteTool = (name, category) => NATIVE_WRITE_TOOLS.test(String(name ?? '')) && category !== 'read';
 
 /**
  * The path a native file-write tool call wrote, or null.
@@ -362,7 +363,6 @@ export async function readTraces(db, {
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
     const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
     const policyHomeDir = activeHomeDir ?? (isSandboxTrace ? '/home/node' : undefined);
-    const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/i;
     const factVerification = (origin, real) => {
       if (real && real.outcome !== 'not_executed') {
         return {
@@ -411,8 +411,8 @@ export async function readTraces(db, {
             tier: 'corroborated',
           };
         }
-        if (!FILE_WRITERS.test(origin.name || '')) {
-          // Read-only file tools (Read, Grep, Glob, LS) run inside the agent
+        if (!isNativeWriteTool(origin.name, origin.category?.category)) {
+          // Read-only file tools (Read, Grep, Glob, LS, editor view) run inside the agent
           // process and start no program; never flag them as a missing command.
           return {
             outcome: 'in_agent',

@@ -45,6 +45,44 @@ const MARKER = /\[REDACTED:[a-z0-9_]+\]/i;
  * matches context around it (a header name, an assignment); otherwise the
  * whole match is the secret.
  */
+/**
+ * Fixed-prefix provider tokens (#728). One list for both redactors: the trace
+ * masks each as `[REDACTED:<type>]` and `raytrace report` reuses the patterns.
+ * Short generic prefixes (`key-`, `fc-`, `ico-`, `SK`, `xai-`, `pat.`) must start
+ * a word of their own: `\b` also matches after a hyphen, which would take the
+ * hash in a cache name like `cache-key-<md5>`.
+ */
+export const PROVIDER_TOKENS = [
+  ['docker_hub_token', /\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,}(?![A-Za-z0-9_-])/g],
+  // GitLab tokens other than `glpat-`: runner, deploy, CI job, trigger, feed, mail, SCIM, OAuth app secret.
+  ['gitlab_token', /\bgl(?:rt|rtr|dt|cbt|ptt|ft|imt|soat|oas)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['posthog_key', /\bphx_[A-Za-z0-9_]{43}\b/g],
+  ['sonarqube_token', /\bsq[pua]_[a-f0-9]{40}\b/g],
+  ['buildkite_token', /\bbkua_[a-f0-9]{40}\b/g],
+  ['rubygems_key', /\brubygems_[a-f0-9]{48}\b/g],
+  ['flyio_token', /\bfo1_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g],
+  ['flyio_token', /\bfm(?:1[ar]|2)_[A-Za-z0-9+/]{100,}={0,3}/g],
+  ['langsmith_key', /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}\b/g],
+  ['notion_token', /\bntn_[A-Za-z0-9]{40,}\b/g],
+  ['grafana_cloud_token', /\bglc_[A-Za-z0-9+/]{32,400}={0,2}(?![A-Za-z0-9+/=])/g],
+  ['dynatrace_token', /\bdt0c01\.[A-Z0-9]{24}\.[A-Z0-9]{64}\b/g],
+  ['readme_key', /\brdme_[a-z0-9]{70}\b/g],
+  ['prefect_key', /\bpnu_[A-Za-z0-9]{36}\b/g],
+  ['infracost_key', /(?<![A-Za-z0-9_-])ico-[A-Za-z0-9]{32}\b/g],
+  ['scalingo_token', /\btk-us-[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])/g],
+  ['frameio_token', /\bfio-u-[A-Za-z0-9_=-]{64}(?![A-Za-z0-9_=-])/g],
+  ['flutterwave_key', /\bFLWSECK(?:_TEST)?-[a-f0-9]{32}-X\b/g],
+  ['cloudflare_origin_ca_key', /\bv1\.0-[a-f0-9]{24}-[a-f0-9]{146}\b/g],
+  ['twilio_api_key', /(?<![A-Za-z0-9_-])SK[0-9a-fA-F]{32}\b/g],
+  ['typeform_token', /\btfp_[A-Za-z0-9_.=-]{59}(?![A-Za-z0-9_.=-])/g],
+  ['harness_token', /(?<![A-Za-z0-9_-])(?:pat|sat)\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}\b/g],
+  ['circleci_token', /\bCCIPAT_[A-Za-z0-9]{22}_[a-f0-9]{40}\b/g],
+  ['e2b_api_key', /\be2b_[A-Za-z0-9]{40}\b/g],
+  ['firecrawl_key', /(?<![A-Za-z0-9_-])fc-[a-f0-9]{32}\b/g],
+  ['xai_api_key', /(?<![A-Za-z0-9_-])xai-[A-Za-z0-9]{80}\b/g],
+  ['mailgun_key', /(?<![A-Za-z0-9_-])key-[a-f0-9]{32}\b/g],
+];
+
 export const DEFAULT_RULES = [
   {
     type: 'private_key',
@@ -154,6 +192,7 @@ export const DEFAULT_RULES = [
   { type: 'age_secret_key', pattern: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/g },
   { type: 'square_token', pattern: /\bsq0(?:atp|csp)-[A-Za-z0-9_-]{22,}\b/g },
   { type: 'mapbox_token', pattern: /\bsk\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g },
+  ...PROVIDER_TOKENS.map(([type, pattern]) => ({ type, pattern })),
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   {
     type: 'aws_secret_access_key',
@@ -470,6 +509,7 @@ function redactSpacedFlags(text, bump) {
  * runs without `@` or `:` cannot backtrack.
  */
 function redactBasicAuth(text, bump) {
+  if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
   const CODE_AT = 64;
@@ -481,7 +521,7 @@ function redactBasicAuth(text, bump) {
   const CODE_DOLLAR = 36;
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
-  const FLAGS = ['-u', '--user', '--proxy-user'];
+  const FLAGS = ['-u', '-U', '--user', '--proxy-user'];
   // curl and wget may be reached through an absolute path (`/usr/bin/curl`),
   // a `.exe` suffix or quotes, and through a short list of words that only wrap
   // a command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -493,10 +533,30 @@ function redactBasicAuth(text, bump) {
   let out = '';
   let outCursor = 0;
 
+const quoteStepAt = (text, at) => {
+  const c = text.charCodeAt(at);
+  if (CODE_QUOTE(c)) return 1;
+  if (c === 92 && at + 1 < text.length && CODE_QUOTE(text.charCodeAt(at + 1))) return 2;
+  return 0;
+};
+const isClosingQuoteAt = (text, at, quote) => {
+  const c = text.charCodeAt(at);
+  if (quote ? c === quote : CODE_QUOTE(c)) return true;
+  if (c === 92 && at + 1 < text.length) {
+    const next = text.charCodeAt(at + 1);
+    return quote ? next === quote : CODE_QUOTE(next);
+  }
+  return false;
+};
+
   const startOf = (start, end) => {
     if (start >= end) return -1;
     let k = start;
-    while (k < end && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    while (k < end) {
+      const step = quoteStepAt(text, k);
+      if (!step) break;
+      k += step;
+    }
     if (k >= end || text.charCodeAt(k) === CODE_DOLLAR || text.charCodeAt(k) === CODE_BRACKET) return -1;
     return k;
   };
@@ -506,7 +566,7 @@ function redactBasicAuth(text, bump) {
     let k = start;
     while (k < n) {
       const c = text.charCodeAt(k);
-      if (CODE_SPACE(c) || CODE_QUOTE(c) || c === CODE_AT || c === CODE_BRACKET) break;
+      if (CODE_SPACE(c) || isClosingQuoteAt(text, k, 0) || c === CODE_AT || c === CODE_BRACKET) break;
       k += 1;
     }
     return k;
@@ -565,12 +625,16 @@ function redactBasicAuth(text, bump) {
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
     const valueAt = k;
-    while (k < n && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    while (k < n) {
+      const step = quoteStepAt(text, k);
+      if (!step) break;
+      k += step;
+    }
     const quoted = k > valueAt;
     let colon = -1;
     for (let j = k; j < n; j += 1) {
       const v = text.charCodeAt(j);
-      if (CODE_SPACE(v) || CODE_QUOTE(v)) break;
+      if (CODE_SPACE(v) || isClosingQuoteAt(text, j, 0)) break;
       if (v === CODE_COLON) { colon = j; break; }
     }
     if (colon < 0) continue;
@@ -776,6 +840,11 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       flushWord(i);
       continue;
     }
+    if (c === 92 && i + 1 < n && CODE_QUOTE(text.charCodeAt(i + 1))) {
+      flushWord(i);
+      i += 1;
+      continue;
+    }
     // '-' at the head of a word is a flag; inside one it is part of the name.
     if (c !== 45 || wordStart >= 0) {
       if (wordStart < 0) wordStart = i;
@@ -796,10 +865,12 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // An exact flag is the whole word: `-k` is not the start of `-keyform`.
       if (rule.exact && valueStart < n) {
         const next = text.charCodeAt(valueStart);
-        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || next === 61)) continue;
+        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || (next === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1))) || next === 61)) continue;
       }
       if (text.charAt(valueStart) === '=') valueStart += 1;
-      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart)) && !CODE_QUOTE(text.charCodeAt(valueStart));
+      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart))
+        && !CODE_QUOTE(text.charCodeAt(valueStart))
+        && !(text.charCodeAt(valueStart) === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1)));
       // mysql takes the password glued; the spaced form is a port.
       if (rule.glued && !glued) continue;
       if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
@@ -809,8 +880,10 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       if (rule.header) {
         // Remember the opening quote: a cookie string holds spaces and
         // semicolons, so only its closing quote (or the line end) ends it.
-        const openQuote = CODE_QUOTE(text.charCodeAt(valueStart)) ? text.charCodeAt(valueStart) : 0;
-        if (openQuote) valueStart += 1;
+        let openQuote = 0;
+        const hq = text.charCodeAt(valueStart);
+        if (CODE_QUOTE(hq)) { openQuote = hq; valueStart += 1; }
+        else if (hq === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1))) { openQuote = text.charCodeAt(valueStart + 1); valueStart += 2; }
         const header = rule.header.exec(text.slice(valueStart, valueStart + 32));
         if (!header) continue;
         valueStart += header[0].length;
@@ -819,7 +892,8 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
         let valueEnd = valueStart;
         while (valueEnd < n) {
           const hc = text.charCodeAt(valueEnd);
-          if (openQuote ? hc === openQuote : (CODE_SPACE(hc) || CODE_QUOTE(hc))) break;
+          const atClose = hc === 92 && valueEnd + 1 < n && (openQuote ? text.charCodeAt(valueEnd + 1) === openQuote : CODE_QUOTE(text.charCodeAt(valueEnd + 1)));
+          if (openQuote ? (hc === openQuote || atClose) : (CODE_SPACE(hc) || CODE_QUOTE(hc) || atClose)) break;
           if (hc === 10 || hc === 13) break;
           valueEnd += 1;
         }
@@ -837,14 +911,17 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // A `quoted` rule reads to the closing quote, because its value may hold
       // spaces: stopping at the first space left the rest of
       // `--passphrase="correct horse battery"` in the text.
-      const quote = CODE_QUOTE(text.charCodeAt(valueStart)) ? text.charCodeAt(valueStart) : 0;
-      if (quote) valueStart += 1;
+      let quote = 0;
+      const vq = text.charCodeAt(valueStart);
+      if (CODE_QUOTE(vq)) { quote = vq; valueStart += 1; }
+      else if (vq === 92 && valueStart + 1 < n && CODE_QUOTE(text.charCodeAt(valueStart + 1))) { quote = text.charCodeAt(valueStart + 1); valueStart += 2; }
       let valueEnd = valueStart;
       while (valueEnd < n) {
         const vc = text.charCodeAt(valueEnd);
+        const atClose = vc === 92 && valueEnd + 1 < n && (quote ? text.charCodeAt(valueEnd + 1) === quote : CODE_QUOTE(text.charCodeAt(valueEnd + 1)));
         if (rule.quoted && quote) {
-          if (vc === quote || vc === 10 || vc === 13) break;
-        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
+          if (vc === quote || atClose || vc === 10 || vc === 13) break;
+        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
         valueEnd += 1;
       }
       if (!quote) valueEnd = trimTrailingShellSeparators(text, valueStart, valueEnd);
@@ -889,7 +966,7 @@ const RCLONE_SECRET_KEY = /^(?:pass|password|token|secret_access_key|client_secr
 // --secret-string`. The subcommand is what makes the value a secret, so a read
 // (`get-parameter`, `secret show`, `--with-decryption`) stays readable.
 const WRITES_SECRET_VALUE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|secretsmanager\s+(?:create|put)-secret)\b/;
-const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*["']?)(?!\[REDACTED:|\$|@)[^\s"'&]{6,}/g;
+const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*(?:\\?["'])?)(?!\[REDACTED:|\$|@)(?:(?<=\\")(?:[^"\\\r\n]|\\(?!")){6,}(?=\\")|(?:[^\s"'&\\]|\\(?!")){6,})/g;
 
 /**
  * Where a command's positional words hold a secret. Each handler gets the

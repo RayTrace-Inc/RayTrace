@@ -183,7 +183,9 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
     } finally { store.close(); }
   }
   const labelByTrace = new Map((labels ?? []).map((label) => [label.traceId, label]));
-  const selected = cleanTraceId ? traces.filter((t) => t.id === cleanTraceId) : traces;
+  // The store already scopes a lookup to the resolved turn, whose ID may
+  // differ from the requested exchange ID. Only preloaded traces need scoping.
+  const selected = cleanTraceId && deps.traces ? traces.filter((t) => t.id === cleanTraceId) : traces;
   if (cleanTraceId && !selected.length) throw new Error(`Trace not found: ${cleanTraceId}`);
   const filtered = selected.filter((t) => (sinceMs === null || (Number.isFinite(Date.parse(t.startedAt ?? '')) && Date.parse(t.startedAt) >= sinceMs))
     && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter)
