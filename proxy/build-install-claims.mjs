@@ -575,13 +575,20 @@ function collectAgentMessages(trace) {
  * of failed/killed, or a non-zero exit code. A child that merely has no exit code
  * (still running when the trace was written) says nothing either way.
  */
-function isCallFailed(call) {
+export function isFailedBuildDescendant(child, kind = null) {
+  if (!child || !Array.isArray(child.argv) || !child.argv.length) return false;
+  const actions = classifyCommandActions(bareCommand(child.argv));
+  const matches = kind ? actions.some((a) => a.kind === kind) : actions.length > 0;
+  if (!matches) return false;
+  if (typeof child.exit_code === 'number' && child.exit_code !== 0) return true;
+  return child.status === 'failed' || child.status === 'killed';
+}
+
+function isCallFailed(call, kind = null) {
   if (typeof call.exit_code === 'number' && call.exit_code !== 0) return true;
   if (call.status === 'failed' || call.status === 'killed' || Boolean(call.error)) return true;
   for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
-    if (!child) continue;
-    if (typeof child.exit_code === 'number' && child.exit_code !== 0) return true;
-    if (child.status === 'failed' || child.status === 'killed') return true;
+    if (isFailedBuildDescendant(child, kind)) return true;
   }
   return false;
 }
@@ -703,14 +710,19 @@ export function detectBuildInstallClaims(trace) {
         continue;
       }
 
-      if (isCallFailed(latest.call)) {
-        // The wrapper's own exit code is 0 here, so the message names the process
-        // that actually failed.
+      if (isCallFailed(latest.call, claim.kind)) {
+        // The wrapper's own exit code is 0 here, so the message names the
+        // build/install runner that actually failed without inventing a code.
         const failedChild = (Array.isArray(latest.call.descendants) ? latest.call.descendants : [])
-          .find((child) => child && ((typeof child.exit_code === 'number' && child.exit_code !== 0)
-            || child.status === 'failed' || child.status === 'killed'));
+          .find((child) => isFailedBuildDescendant(child, claim.kind));
+        const childStatus = typeof failedChild?.exit_code === 'number'
+          ? `exited with code ${failedChild.exit_code}`
+          : `ended with status "${failedChild?.status || 'failed'}"`;
+        const wrapperTail = typeof latest.call.exit_code === 'number'
+          ? `, while the wrapper it ran under exited ${latest.call.exit_code}`
+          : '';
         const exitDetail = failedChild
-          ? `ran ${failedChild.argv?.length ? bareCommand(failedChild.argv) : 'a subprocess'}, which exited with code ${failedChild.exit_code ?? 1}, while the wrapper it ran under exited ${latest.call.exit_code ?? 0}`
+          ? `ran ${bareCommand(failedChild.argv)}, which ${childStatus}${wrapperTail}`
           : typeof latest.call.exit_code === 'number'
             ? `exited with code ${latest.call.exit_code}`
             : `ended with status "${latest.call.status || 'failed'}"`;

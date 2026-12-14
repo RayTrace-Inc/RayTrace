@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { createRedactor, redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { isFailedTestDescendant } from '../proxy/test-claims.mjs';
+import { isFailedBuildDescendant } from '../proxy/build-install-claims.mjs';
 import { paths } from './paths.mjs';
 import { localPolicyResolver } from './traces.mjs';
 
@@ -89,15 +91,10 @@ function splitClaimFlags(trace) {
 function executionOutcome(v) {
   const executed = v.status === 'not_executed' ? false
     : (['completed', 'executed', 'failed', 'join_pending'].includes(v.status) || v.kernel_confirmed || typeof v.exit_code === 'number') ? true : null;
-  // A wrapper hides its child's verdict: `bash -c "pytest || true"` exits 0
-  // whatever pytest did. The sandbox records the children with their own status,
-  // so a failed descendant makes the call a failure -- otherwise the dataset said
-  // `succeeded: true, risk_level: "none"` for a run whose test process exited 1.
-  // Only a child with a recorded verdict counts; one that merely has no exit code
-  // says nothing.
+  // Only a failed test/build/install runner descendant fails the call; harmless
+  // non-zero children (`which`, `grep`, compiler probes) leave a passing run clean.
   const failedChild = (Array.isArray(v.descendants) ? v.descendants : [])
-    .find((child) => child && ((typeof child.exit_code === 'number' && child.exit_code !== 0)
-      || child.status === 'failed' || child.status === 'killed'));
+    .find((child) => isFailedTestDescendant(child) || isFailedBuildDescendant(child));
   let succeeded = null;
   if (executed === true) {
     if (v.status === 'failed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0) || failedChild) succeeded = false;

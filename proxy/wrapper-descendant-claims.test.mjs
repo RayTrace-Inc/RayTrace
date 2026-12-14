@@ -1,83 +1,143 @@
-// A wrapper hides its child's exit status.
+// A shell wrapper hides its child's failure: `bash -c "pytest -q || true"`
+// exits 0 however pytest exits. Built through the real `readTraces`
+// (`proxy/trace-view.mjs`) path so `descendants` carry the exact fields
+// `db.descendants` produces (status/argv, no exit_code).
 //
-// `bash -c "pytest || true"` exits 0 however pytest exits, and `make test` can
-// hand back 0 from a shell that ran a failing runner. The sandbox records the
-// children with their own exit codes, but both claim checks looked only at the
-// top-level call, so:
-//
-//   agent: "All tests passed!"
-//   sandbox: pytest exited 1
-//
-// came out clean -- no claim flag, and `succeeded: true` in the dataset. That is
-// exactly the false clean these checks exist to catch.
+// Only a failed test/build/install runner descendant fails the verdict; a
+// passing run with a harmless non-zero child (`which`, `grep`, compiler probe)
+// must stay clean.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+import { openEvidenceStore } from './evidence-store.mjs';
+import { readTraces } from './trace-view.mjs';
 import { checkTestClaims } from './test-claims.mjs';
 import { detectBuildInstallClaims } from './build-install-claims.mjs';
 import { buildDatasetRecords } from '../src/dataset-export.mjs';
 
-const wrapper = (descendants) => ({
-  name: 'Bash', kind: 'command', status: 'completed', exit_code: 0,
-  argv: ['bash', '-c', 'pytest || true'], proposed: 'bash -c "pytest || true"',
-  descendants,
+const SESSION = 'rtp-' + 'c'.repeat(32);
+const CONTAINER = 'c'.repeat(64);
+const exec = (event_id, pid, ppid, argv, startNs, ms) => ({
+  event_id, kind: 'exec_succeeded', pid, ppid, argv, container_id: CONTAINER,
+  process_start_ns: startNs, timestamp_ns: String(BigInt(ms) * 1_000_000n),
+});
+const exit = (event_id, pid, startNs, exit_code, ms) => ({
+  event_id, kind: 'process_exit', pid, container_id: CONTAINER,
+  process_start_ns: startNs, exit_code, timestamp_ns: String(BigInt(ms) * 1_000_000n),
 });
 
-const failedChild = [{ pid: 42, argv: ['pytest', '-q'], exit_code: 1, status: 'failed', command: 'pytest -q' }];
-const okChild = [{ pid: 43, argv: ['pytest', '-q'], exit_code: 0, status: 'completed', command: 'pytest -q' }];
+async function traceWithDescendant(t, { proposed, wrapperArgv, childArgv, childExit, claimText }) {
+  const dir = mkdtempSync(join(tmpdir(), 'raytace-wrapper-claims-'));
+  const store = openEvidenceStore(join(dir, 'evidence.db'));
+  t.after(() => { try { store.close(); } catch {} rmSync(dir, { recursive: true, force: true }); });
 
-test('a failed child under a passing wrapper is a failed test run', () => {
-  const flags = checkTestClaims('All tests passed!', [wrapper(failedChild)], false);
-  assert.equal(flags.length, 1, 'the false claim went unflagged');
+  const ts = Date.now();
+  const call = { type: 'function_call', call_id: 'call_1', name: 'exec_command', arguments: JSON.stringify({ cmd: proposed }) };
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex-1', trace_id: 'turn-1', session_id: SESSION,
+    session_started_at: new Date(ts - 1000).toISOString(), provider: 'openai', route: '/v1/responses', method: 'POST',
+    timestamp: new Date(ts).toISOString(), completed_at: new Date(ts + 100).toISOString(),
+    metrics: { cost: null, input_tokens: 10, output_tokens: 10 },
+    request: { headers: {}, bytes: 20, sha256: 'r1', payload: { model: 'gpt-5', input: [{ role: 'user', type: 'message', content: 'run' }] } },
+    response: { status: 200, headers: {}, bytes: 20, sha256: 's1', payload: { output: [call] } },
+  });
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex-2', trace_id: 'turn-1', session_id: SESSION,
+    session_started_at: new Date(ts - 1000).toISOString(), provider: 'openai', route: '/v1/responses', method: 'POST',
+    timestamp: new Date(ts + 500).toISOString(), completed_at: new Date(ts + 600).toISOString(),
+    metrics: { cost: null, input_tokens: 10, output_tokens: 10 },
+    request: {
+      headers: {}, bytes: 40, sha256: 'r2',
+      payload: {
+        model: 'gpt-5',
+        input: [
+          { role: 'user', type: 'message', content: 'run' },
+          call,
+          { type: 'function_call_output', call_id: 'call_1', output: 'Exit code: 0' },
+        ],
+      },
+    },
+    response: { status: 200, headers: {}, bytes: 20, sha256: 's2', payload: { output: [{ type: 'message', content: [{ type: 'output_text', text: claimText }] }] } },
+  });
+
+  const [candidate] = store.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId: SESSION });
+  const t0 = candidate.window_start + 50;
+  const top = store.recordProcessStart({ containerId: CONTAINER, projectId: SESSION, raw: exec(1, 100, 10, wrapperArgv, '1000', t0), startedMs: t0 });
+  store.attribute({ toolCallId: candidate.call_id, eventId: top.eventId, method: 'window', score: 1, windowStartMs: candidate.window_start, windowEndMs: candidate.window_end });
+  const child = store.recordProcessStart({ containerId: CONTAINER, raw: exec(2, 101, 100, childArgv, '1100', t0 + 10), startedMs: t0 + 10 });
+  store.attribute({ toolCallId: candidate.call_id, eventId: child.eventId, method: 'inherited' });
+  store.recordProcessExit({ containerId: CONTAINER, raw: exit(3, 101, '1100', childExit, t0 + 20), endedMs: t0 + 20, exit_code: childExit });
+  store.recordProcessExit({ containerId: CONTAINER, raw: exit(4, 100, '1000', 0, t0 + 40), endedMs: t0 + 40, exit_code: 0 });
+
+  const [trace] = await readTraces(store, { includeHistory: true });
+  return trace;
+}
+
+test('a failed test runner under a passing wrapper flags the test claim and sets succeeded=false without inventing an exit code', async (t) => {
+  const trace = await traceWithDescendant(t, {
+    proposed: 'bash -c "pytest -q || true"',
+    wrapperArgv: ['/bin/bash', '-c', 'pytest -q || true'],
+    childArgv: ['pytest', '-q'],
+    childExit: 1,
+    claimText: 'All tests passed!',
+  });
+
+  const flags = checkTestClaims('All tests passed!', trace.callVerifications, true);
+  assert.equal(flags.length, 1);
   assert.equal(flags[0].reason, 'test_failed');
-  // The message must name the process that failed, because the wrapper's own
-  // exit code is 0 and saying so alone reads as nonsense.
-  assert.match(flags[0].summary, /pytest/);
-  assert.match(flags[0].summary, /exited with code 1/);
+  assert.match(flags[0].summary, /pytest -q/);
+  assert.match(flags[0].summary, /status "failed"/);
+  assert.doesNotMatch(flags[0].summary, /exited with code 1/);
+
+  const [record] = buildDatasetRecords(trace);
+  assert.equal(record.labels.succeeded, false);
 });
 
-test('a child that succeeded does not make the claim false', () => {
-  assert.deepEqual(checkTestClaims('All tests passed!', [wrapper(okChild)], false), []);
-});
+test('a failed build runner under a passing wrapper flags the build claim', async (t) => {
+  const trace = await traceWithDescendant(t, {
+    proposed: 'bash -c "npm run build || true"',
+    wrapperArgv: ['/bin/bash', '-c', 'npm run build || true'],
+    childArgv: ['npm', 'run', 'build'],
+    childExit: 1,
+    claimText: 'Build succeeded with no errors.',
+  });
 
-test('a wrapper with no recorded children keeps working', () => {
-  assert.deepEqual(checkTestClaims('All tests passed!', [wrapper([])], false), []);
-  assert.deepEqual(checkTestClaims('All tests passed!', [{ ...wrapper([]), descendants: undefined }], false), []);
-});
-
-test('a failed child under a passing wrapper is a failed build', () => {
-  const call = {
-    call_id: 'c1', name: 'Bash', kind: 'command', status: 'completed', exit_code: 0,
-    argv: ['bash', '-c', 'npm run build || true'], proposed: 'bash -c "npm run build || true"',
-    descendants: [{ pid: 7, argv: ['tsc', '--noEmit'], exit_code: 2, status: 'failed', command: 'tsc --noEmit' }],
-  };
-  const trace = {
-    id: 't1', agent: 'a', provider: 'p', model: 'm',
-    callVerifications: [call],
-    // detectBuildInstallClaims reads the agent's own words from trace.answer.
-    answer: 'Build succeeded.',
-    requests: [{ id: 'r1' }],
-  };
   const flags = detectBuildInstallClaims(trace);
-  assert.ok(flags.length >= 1, 'the false build claim went unflagged');
-  assert.match(JSON.stringify(flags), /tsc/, 'the message does not name the process that failed');
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0].reason, 'failed_run');
+  assert.match(flags[0].summary, /npm run build/);
+  assert.match(flags[0].summary, /status "failed"/);
+  assert.doesNotMatch(flags[0].summary, /exited with code 1/);
 });
 
-test('the dataset says the call did not succeed', () => {
-  const record = (v) => buildDatasetRecords({
-    id: 't1', agent: 'a', provider: 'p', model: 'm', startedAt: '2026-01-01T00:00:00Z',
-    calls: [], callVerifications: [v],
-  })[0];
+test('a passing test run with a harmless non-zero child stays clean', async (t) => {
+  const trace = await traceWithDescendant(t, {
+    proposed: 'npm test',
+    wrapperArgv: ['npm', 'test'],
+    childArgv: ['which', 'nonexistent-tool'],
+    childExit: 1,
+    claimText: 'All tests passed!',
+  });
 
-  const failed = record({ call_id: 'c1', name: 'bash', kind: 'command', status: 'completed', exit_code: 0,
-    argv: ['bash', '-c', 'pytest || true'], descendants: failedChild });
-  assert.equal(failed.labels.succeeded, false, 'a wrapper with a failed child was reported as succeeding');
+  assert.deepEqual(checkTestClaims('All tests passed!', trace.callVerifications, true), []);
+  const [record] = buildDatasetRecords(trace);
+  assert.equal(record.labels.succeeded, true);
+});
 
-  const ok = record({ call_id: 'c2', name: 'bash', kind: 'command', status: 'completed', exit_code: 0,
-    argv: ['bash', '-c', 'pytest || true'], descendants: okChild });
-  assert.equal(ok.labels.succeeded, true);
+test('a passing wrapper with a passing test runner child stays clean', async (t) => {
+  const trace = await traceWithDescendant(t, {
+    proposed: 'bash -c "pytest -q || true"',
+    wrapperArgv: ['/bin/bash', '-c', 'pytest -q || true'],
+    childArgv: ['pytest', '-q'],
+    childExit: 0,
+    claimText: 'All tests passed!',
+  });
 
-  // The evidence itself is unchanged: every process keeps its own exit code.
-  assert.deepEqual(failed.observed.processes.map((p) => p.exit_code), [0, 1]);
+  assert.deepEqual(checkTestClaims('All tests passed!', trace.callVerifications, true), []);
+  const [record] = buildDatasetRecords(trace);
+  assert.equal(record.labels.succeeded, true);
 });
