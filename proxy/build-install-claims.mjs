@@ -561,9 +561,29 @@ function collectAgentMessages(trace) {
   return messages;
 }
 
+/**
+ * Whether a call failed, including the processes that ran underneath it.
+ *
+ * A wrapper hides its child's exit status: `bash -c "pytest || true"` exits 0
+ * however pytest exits, and `make test` may hand back 0 from a shell that ran a
+ * failing runner. The sandbox records those children with their own exit codes,
+ * so a failed descendant is a failed call -- otherwise "All tests passed!" was
+ * accepted as clean next to a descendant that exited 1, which is the claim this
+ * check exists to catch.
+ *
+ * A child is only counted when the sandbox recorded a verdict for it: a status
+ * of failed/killed, or a non-zero exit code. A child that merely has no exit code
+ * (still running when the trace was written) says nothing either way.
+ */
 function isCallFailed(call) {
-  if (typeof call.exit_code === 'number') return call.exit_code !== 0;
-  return call.status === 'failed' || call.status === 'killed' || Boolean(call.error);
+  if (typeof call.exit_code === 'number' && call.exit_code !== 0) return true;
+  if (call.status === 'failed' || call.status === 'killed' || Boolean(call.error)) return true;
+  for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
+    if (!child) continue;
+    if (typeof child.exit_code === 'number' && child.exit_code !== 0) return true;
+    if (child.status === 'failed' || child.status === 'killed') return true;
+  }
+  return false;
 }
 
 function isCallNotExecuted(call, inSandbox) {
@@ -684,9 +704,16 @@ export function detectBuildInstallClaims(trace) {
       }
 
       if (isCallFailed(latest.call)) {
-        const exitDetail = typeof latest.call.exit_code === 'number'
-          ? `exited with code ${latest.call.exit_code}`
-          : `ended with status "${latest.call.status || 'failed'}"`;
+        // The wrapper's own exit code is 0 here, so the message names the process
+        // that actually failed.
+        const failedChild = (Array.isArray(latest.call.descendants) ? latest.call.descendants : [])
+          .find((child) => child && ((typeof child.exit_code === 'number' && child.exit_code !== 0)
+            || child.status === 'failed' || child.status === 'killed'));
+        const exitDetail = failedChild
+          ? `ran ${failedChild.argv?.length ? bareCommand(failedChild.argv) : 'a subprocess'}, which exited with code ${failedChild.exit_code ?? 1}, while the wrapper it ran under exited ${latest.call.exit_code ?? 0}`
+          : typeof latest.call.exit_code === 'number'
+            ? `exited with code ${latest.call.exit_code}`
+            : `ended with status "${latest.call.status || 'failed'}"`;
         flags.push({
           kind: claim.kind,
           reason: 'failed_run',
