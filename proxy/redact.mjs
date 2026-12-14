@@ -171,6 +171,7 @@ export const DEFAULT_RULES = [
   { type: 'tavily_api_key', pattern: /\btvly-[A-Za-z0-9-]{20,}\b/g },
   { type: 'tailscale_key', pattern: /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g },
   { type: 'resend_api_key', pattern: /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g },
+  { type: 'onepassword_token', pattern: /\bops_eyJ[A-Za-z0-9+/]{100,}={0,3}(?![A-Za-z0-9+/=_-])/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
   { type: 'launchdarkly_sdk_key', pattern: /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },

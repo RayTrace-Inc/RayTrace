@@ -71,6 +71,7 @@ const SECRETS = [
   /\btvly-[A-Za-z0-9-]{20,}\b/g, // Tavily API key
   /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g, // Tailscale auth/API key
   /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g, // Resend API key
+  /\bops_eyJ[A-Za-z0-9+/]{100,}={0,3}(?![A-Za-z0-9+/=_-])/g, // 1Password service account token
   /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, // PyPI upload token
   /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g, // LaunchDarkly SDK key
   /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, // HashiCorp Vault token
