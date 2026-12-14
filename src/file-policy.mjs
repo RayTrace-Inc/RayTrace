@@ -950,15 +950,15 @@ function isWrappedShellCommand(token, prevToken) {
 
 const INLINE_CODE_RUNNERS = new Set(['node', 'deno', 'bun', 'python', 'python3', 'ruby', 'perl', 'php', 'awk']);
 
-function expandShellTokensMeta(command, depth = 0, base = null) {
+function expandShellTokensMeta(command, depth = 0) {
   const tokens = shellTokensMeta(command);
-  if (depth >= 4 || (depth === 0 && INLINE_CODE_RUNNERS.has(base))) return tokens;
+  if (depth >= 4) return tokens;
   const expanded = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     const prev = index > 0 ? tokens[index - 1].text : null;
     if (isWrappedShellCommand(token.text, prev)) {
-      expanded.push(...expandShellTokensMeta(token.text, depth + 1, base));
+      expanded.push(...expandShellTokensMeta(token.text, depth + 1));
     } else {
       expanded.push(token);
     }
@@ -1106,7 +1106,7 @@ export function extractCommandTargets(command) {
     const rawTokens = shellTokens(clause);
     const { base } = clauseBaseCommand(rawTokens);
     const baseOp = clauseOperation(rawTokens);
-    const expanded = expandShellTokensMeta(clause, 0, base);
+    const expanded = expandShellTokensMeta(clause);
     const positional = [];
     let pendingRedirectOp = null;
     let skipNextHeredocDelim = false;
@@ -1157,7 +1157,8 @@ export function extractCommandTargets(command) {
       const pieces = tokenObj.quoted ? [{ text: token, redirectOp: null }] : splitRedirectPieces(token);
       for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
-        const allowBare = (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed')));
+        const allowBare = !INLINE_CODE_RUNNERS.has(base)
+          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed')));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
           if (!pathCandidate(cleaned, { allowBare })) continue;
