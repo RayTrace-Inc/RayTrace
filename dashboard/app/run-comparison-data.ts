@@ -1,5 +1,6 @@
 import type { RequestMetric } from './request-metrics';
 import type { ContextItem, CaptureHealth, CallVerification } from './types';
+import { isStructuredToolError } from './trace-utils.ts';
 export type ComparisonRequest = {exchangeId:string;model:string|null;settings:unknown;instructions:unknown;tools:unknown;context:ContextItem[]};
 export type ComparisonTrace = { promptRaw?:string; sandboxId?:string; endedAt?:string; captureComplete?:boolean; captureHealth?:CaptureHealth; comparisonRequests?:ComparisonRequest[]; callVerifications?:CallVerification[]; id: string; title: string; model: string; provider: string; startedAt: string; requests?: RequestMetric[]; events: { title: string; raw: string; exchange_id?: string; output_index?:number }[]; evidence: ContextItem[] };
 export type Action = { name: string; args: string; exchangeId?:string; outputIndex?:number; callId?:string; result?:string; reportedExit?:number|null; reportedFailure?:boolean|null; observedExit?:number|null; ambiguous?:boolean };
@@ -18,7 +19,7 @@ export function actions(trace: ComparisonTrace): Action[] {
     const verification=trace.callVerifications?.find(v=>v.exchange_id===identity.exchangeId && v.output_index===identity.outputIndex);
     const result=results.length===1 ? parse(results[0].raw) : null;
     return { name: raw.name ?? raw.function?.name ?? e.title.slice(11), args: stable(args), ...identity,
-      ...(result?{result:resultText(result.output??result.content),reportedExit:reportedExit(result),reportedFailure:typeof result.is_error==='boolean'?result.is_error:result.status==='failed'?true:null}:{}),
+      ...(result?{result:resultText(result.output??result.content),reportedExit:reportedExit(result),reportedFailure:typeof result.is_error==='boolean'?result.is_error:(result.status==='failed'||isStructuredToolError(result.output??result.content))?true:null}:{}),
       ...(verification?{observedExit:verification.exit_code??null}:{}),...(results.length>1?{ambiguous:true}:{}) };
   });
 }

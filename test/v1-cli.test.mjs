@@ -325,3 +325,13 @@ test('sandbox env-profile rejects competing selections before changing anything'
   assert.equal((await run('prod')).code, 0);
   assert.deepEqual(writes, ['PUT', 'PUT']);
 });
+
+test('blank sandbox sources never fall back to packaging the current checkout', async (t) => {
+  for (const flag of ['--from', '--from-master']) {
+    for (const value of ['', '   ']) {
+      const result = await runCli(t, ['sandbox', 'create', flag, value]);
+      assert.equal(result.code, 2, result.stderr);
+      assert.ok(result.stderr.includes(flag), result.stderr);
+    }
+  }
+});

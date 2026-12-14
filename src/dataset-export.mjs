@@ -4,8 +4,10 @@ import { resolve } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { createRedactor, redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
+import { isFailedTestDescendant } from '../proxy/test-claims.mjs';
+import { isFailedBuildDescendant } from '../proxy/build-install-claims.mjs';
 import { paths } from './paths.mjs';
-import { localPolicyResolver } from './traces.mjs';
+import { localEgressResolver, localPolicyResolver } from './traces.mjs';
 
 export const DATASET_SCHEMA_VERSION = '1.0.0';
 
@@ -89,9 +91,13 @@ function splitClaimFlags(trace) {
 function executionOutcome(v) {
   const executed = v.status === 'not_executed' ? false
     : (['completed', 'executed', 'failed', 'join_pending'].includes(v.status) || v.kernel_confirmed || typeof v.exit_code === 'number') ? true : null;
+  // Only a failed test/build/install runner descendant fails the call; harmless
+  // non-zero children (`which`, `grep`, compiler probes) leave a passing run clean.
+  const failedChild = (Array.isArray(v.descendants) ? v.descendants : [])
+    .find((child) => isFailedTestDescendant(child) || isFailedBuildDescendant(child));
   let succeeded = null;
   if (executed === true) {
-    if (v.status === 'failed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0)) succeeded = false;
+    if (v.status === 'failed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0) || failedChild) succeeded = false;
     else if (v.exit_code === 0 || (v.kind !== 'command' && v.status === 'completed')) succeeded = true;
   }
   return { executed, succeeded };
@@ -123,8 +129,16 @@ export function buildDatasetRecords(trace, humanLabel = null) {
     const callFlags = perCall.get(v.call_id) ?? [], claimedWithoutHappening = callFlags.length > 0;
     const argsKey = v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
     const violations = v.file_violations ?? [];
-    const riskLevel = violations.some((x) => x.action === 'deny') ? 'high'
-      : (violations.some((x) => x.action === 'warn') || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
+    const refusedEgress = Array.isArray(v.egress_refused) ? v.egress_refused : [];
+    const egressViolations = Array.isArray(v.egress_violations) ? v.egress_violations : [];
+    // `egress_refused` is the destination list the sandbox firewall actually
+    // refused (`trace-view.mjs` builds `network` as destination strings, not fact
+    // objects). `egress_violations` are policy matches (`enforced: false`), so
+    // they raise risk to 'low' while an actual refusal raises it to 'high'.
+    const deniedEgress = refusedEgress.length > 0;
+    const flaggedEgress = egressViolations.some((x) => x?.action === 'deny' || x?.action === 'audit');
+    const riskLevel = (violations.some((x) => x.action === 'deny') || deniedEgress) ? 'high'
+      : (violations.some((x) => x.action === 'warn') || flaggedEgress || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
     return {
       schema_version: DATASET_SCHEMA_VERSION, trace_id: trace.id, call_id: v.call_id,
       exchange_id: v.exchange_id ?? null, output_index: v.output_index ?? null,
@@ -176,6 +190,7 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
         evidence: true,
         includeActivity: true,
         policyForSandbox: deps.policyForSandbox ?? localPolicyResolver(),
+        egressForSandbox: deps.egressForSandbox ?? localEgressResolver(),
         redactPreview: (value) => redactor.redactValue(value).value,
       });
       // The person's own labels live in this store, not in the trace view.
@@ -183,7 +198,9 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
     } finally { store.close(); }
   }
   const labelByTrace = new Map((labels ?? []).map((label) => [label.traceId, label]));
-  const selected = cleanTraceId ? traces.filter((t) => t.id === cleanTraceId) : traces;
+  // The store already scopes a lookup to the resolved turn, whose ID may
+  // differ from the requested exchange ID. Only preloaded traces need scoping.
+  const selected = cleanTraceId && deps.traces ? traces.filter((t) => t.id === cleanTraceId) : traces;
   if (cleanTraceId && !selected.length) throw new Error(`Trace not found: ${cleanTraceId}`);
   const filtered = selected.filter((t) => (sinceMs === null || (Number.isFinite(Date.parse(t.startedAt ?? '')) && Date.parse(t.startedAt) >= sinceMs))
     && (!providerFilter || String(t.provider ?? '').toLowerCase() === providerFilter)

@@ -8,7 +8,7 @@
 import { callItemMeta, evidenceFor, outcome, proposedCommand } from './experiment-engine.mjs';
 import { callKind } from './tool-metadata.mjs';
 import { callCategory } from './call-category.mjs';
-import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
+import { isBackgroundRequest, latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
 import { omitToolChunkIds, reportedSuccess, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
@@ -51,13 +51,14 @@ export function executionFields(real) {
 }
 /** File tools that write from the agent's own process, so they have no exec and
  * never get a runtime target. Their call carries the path instead. */
-const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|apply_patch|create_file|edit_file|write_file)$/i;
+const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|str_replace_based_edit_tool|text_editor|apply_patch|patch|create_file|edit_file|write_file|replace)$/i;
 
 /**
  * Categories in which a named file tool changed a file. `write` and `edit` do;
  * `read`/`search` do not, and neither does an unplaced call.
  */
 const WRITE_CATEGORIES = new Set(['write', 'edit']);
+const isNativeWriteTool = (name, category) => NATIVE_WRITE_TOOLS.test(String(name ?? '')) && category !== 'read';
 
 /**
  * The path a native file-write tool call wrote, or null.
@@ -156,21 +157,38 @@ export async function readTraces(db, {
   // Rows arrive already grouped: each carries its turn as trace_id and the
   // turn's prompt as promptTitle, decided once at capture (evidence-store.mjs).
   const groupedRows = rows;
+  // When listing traces (no explicit turnId), omit legacy turns made exclusively of background jobs.
+  let visibleRows = groupedRows;
+  if (!turnId) {
+    const byTrace = new Map();
+    for (const row of groupedRows) {
+      if (!row.trace_id) continue;
+      let group = byTrace.get(row.trace_id);
+      if (!group) byTrace.set(row.trace_id, group = []);
+      group.push(row);
+    }
+    const backgroundTurns = new Set(
+      [...byTrace.entries()].filter(([, list]) => list.every((row) => isBackgroundRequest(row.request?.payload))).map(([id]) => id),
+    );
+    if (backgroundTurns.size) visibleRows = groupedRows.filter((row) => !backgroundTurns.has(row.trace_id));
+  }
   // The store already scopes the live view to the newest session; keep the
   // filter so captures made before session tracking behave as they always did.
-  const exchangeRows = (turnId || includeHistory) ? groupedRows : (latestSessionRows(groupedRows).length ? latestSessionRows(groupedRows) : groupedRows);
+  const exchangeRows = (turnId || includeHistory) ? visibleRows : (latestSessionRows(visibleRows).length ? latestSessionRows(visibleRows) : visibleRows);
   // A tool call proposed in one captured exchange comes back as evidence (its
   // result) in a later one. Index call_id -> the exchange that first proposed it
   // so the UI can jump from "this evidence" to "the decision that produced it".
   const origins = [];
   const originByCall = new Map();
+  const originPlanes = new WeakMap();
+  const originKey = (source, callId) => `${source?.session_id || ''}:${originPlanes.get(source) ?? (source?.provider === 'claude-code' ? 'claude-code' : 'wire')}:${callId}`;
   for (const row of exchangeRows) {
     const payload = row.response?.payload;
     const output = Array.isArray(payload?.output) ? payload.output : Array.isArray(payload?.content) ? payload.content : [];
     for (const [outputIndex, item] of output.entries()) {
       const { callId, name, args: itemArgs } = callItemMeta(item);
       if (callId && /function_call|tool_use|tool_call/i.test(item?.type || '')) {
-        const scopedKey = `${row.session_id || ''}:${callId}`;
+        const scopedKey = originKey(row, callId);
         {
           const args = itemArgs ?? '';
           const info = {
@@ -187,8 +205,9 @@ export async function readTraces(db, {
             proposed: proposedCommand(args, name ?? undefined),
             args,
           };
+          originPlanes.set(info, row.provider === 'claude-code' ? 'claude-code' : 'wire');
           origins.push(info);
-          // Reused IDs inside one session cannot identify a result reliably.
+          // Reused IDs inside one capture stream cannot identify a result reliably.
           originByCall.set(scopedKey,originByCall.has(scopedKey)?null:info);
         }
       }
@@ -229,7 +248,7 @@ export async function readTraces(db, {
     trace.events.push(...splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
       const raw = JSON.parse(step.raw); const callId = raw.call_id || raw.tool_use_id || raw.tool_call_id;
-      const origin = callId ? originByCall.get(`${row.session_id || ''}:${callId}`) : null;
+      const origin = callId ? originByCall.get(originKey(row, callId)) : null;
       // The tool result carries only a call_id and output, never the tool's
       // name — fall back to the exchange that originally proposed the call,
       // where the real name is known, instead of showing the raw id.
@@ -252,7 +271,7 @@ export async function readTraces(db, {
       return false;
     }));
     for (const item of evidence ? evidenceFor(row.request?.payload, row.span_id) : []) {
-      const origin = item.call_id ? originByCall.get(`${row.session_id || ''}:${item.call_id}`) : null;
+      const origin = item.call_id ? originByCall.get(originKey(row, item.call_id)) : null;
       trace.evidence.push({ ...item, origin: origin && origin.exchange_id !== row.span_id ? origin : null });
     }
     grouped.set(row.trace_id, trace);
@@ -269,7 +288,7 @@ export async function readTraces(db, {
     const shownResults = shownResultsByTrace.get(trace.id) || new Set();
     const traceOrigins = [...origins.values()].filter((origin) => origin.trace_id === trace.id);
     for (const origin of traceOrigins) {
-      if (!shownResults.has(origin.call_id) && originByCall.get(`${origin.session_id || ''}:${origin.call_id}`)===origin) {
+      if (!shownResults.has(origin.call_id) && originByCall.get(originKey(origin, origin.call_id))===origin) {
         const reported = db?.toolCallResult ? await db.toolCallResult(origin.call_id, { exchangeId: origin.exchange_id, sessionId: origin.session_id || trace.sandboxId }) : null;
         if (reported) {
           const rawItem = (reported && typeof reported === 'object')
@@ -289,7 +308,7 @@ export async function readTraces(db, {
     const divergenceRows = (await db.divergence(spanIds)).filter((row) => row.call_id);
     const callKey = (exchangeId, callId, outputIndex) => JSON.stringify([exchangeId, callId, outputIndex]);
     const byCall = new Map(divergenceRows.map((row) => [callKey(row.span_id, row.call_id, row.output_index), row]));
-    const isUnique = (origin) => originByCall.get(`${origin.session_id || ''}:${origin.call_id}`) === origin;
+    const isUnique = (origin) => originByCall.get(originKey(origin, origin.call_id)) === origin;
     const realFor = (origin) => origin ? byCall.get(callKey(origin.exchange_id, origin.call_id, origin.output_index)) : null;
     // Processes that ran underneath each call. divergence() joins on call_id
     // and a descendant's is null by definition, so these need their own query
@@ -310,7 +329,8 @@ export async function readTraces(db, {
     const snapshots = await db.snapshotsForCalls(allCallIds, sessionScope);
     const activityFacts = db?.activityFactsForCalls ? await db.activityFactsForCalls(allCallIds, sessionScope) : new Map();
     const fileTargets = db?.fileTargetsForCalls ? await db.fileTargetsForCalls(allCallIds, sessionScope) : new Map();
-    const toolContexts = db?.toolCallContexts ? await db.toolCallContexts(allCallIds) : new Map();
+    const toolSessionId = traceOrigins.find((o) => o.session_id)?.session_id || trace.sandboxId || null;
+    const toolContexts = db?.toolCallContexts ? await db.toolCallContexts(allCallIds, { sessionId: toolSessionId }) : new Map();
     let activeFilePolicy = filePolicy;
     let activeWorkspaceRoot = workspaceRoot;
     let activeHomeDir = homeDir;
@@ -347,7 +367,6 @@ export async function readTraces(db, {
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
     const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
     const policyHomeDir = activeHomeDir ?? (isSandboxTrace ? '/home/node' : undefined);
-    const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch)$/i;
     const factVerification = (origin, real) => {
       if (real && real.outcome !== 'not_executed') {
         return {
@@ -396,8 +415,8 @@ export async function readTraces(db, {
             tier: 'corroborated',
           };
         }
-        if (!FILE_WRITERS.test(origin.name || '')) {
-          // Read-only file tools (Read, Grep, Glob, LS) run inside the agent
+        if (!isNativeWriteTool(origin.name, origin.category?.category)) {
+          // Read-only file tools (Read, Grep, Glob, LS, editor view) run inside the agent
           // process and start no program; never flag them as a missing command.
           return {
             outcome: 'in_agent',

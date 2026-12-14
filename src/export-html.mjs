@@ -29,18 +29,19 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-function asText(value) {
+function asText(value, prettyArguments) {
   if (value == null) return '';
   if (typeof value === 'string') {
-    // Tool arguments arrive as JSON strings; show them pretty-printed.
+    // Prompts, answers and result strings are verbatim evidence.
+    if (!prettyArguments) return value;
     try { const parsed = JSON.parse(value); if (parsed && typeof parsed === 'object') return JSON.stringify(parsed, null, 2); } catch { /* plain text */ }
     return value;
   }
   return JSON.stringify(value, null, 2);
 }
 
-function block(value) {
-  const text = asText(value);
+function block(value, prettyArguments = false) {
+  const text = asText(value, prettyArguments);
   if (!text) return '';
   const cut = text.length > MAX_BLOCK;
   const shown = cut ? safeSlice(text, MAX_BLOCK) : text;
@@ -134,7 +135,7 @@ function timelineSection(trace) {
     let body = '';
     const { callId, resultBody, argBody } = timelineEventDetails(ev, raw);
     if (resultBody !== undefined) body = `<h4>Result</h4>${block(resultBody)}`;
-    else if (argBody !== undefined) body = `<h4>Arguments</h4>${block(argBody)}`;
+    else if (argBody !== undefined) body = `<h4>Arguments</h4>${block(argBody, true)}`;
     if (callId) body = `<p class="muted">Call ID <code>${escapeHtml(callId)}</code></p>${body}`;
     if (ev.detail) body = `<p>${escapeHtml(ev.detail)}</p>${body}`;
     const injection = Array.isArray(ev.injection) && ev.injection.length
@@ -219,11 +220,14 @@ function networkSection(calls, egressPolicy = null, egressError = null) {
   const unreadable = egressError
     ? `<p class="muted">${badge('egress policy unreadable', 'failed')} This run was not judged against any egress policy. <code>${escapeHtml(egressError)}</code></p>`
     : '';
-  const destinations = new Set(calls.flatMap((c) => c.network ?? []));
+  const refused = new Set(calls.flatMap((c) => c.egress_refused ?? []));
+  const destinations = new Set([...calls.flatMap((c) => c.network ?? []), ...refused]);
   if (!destinations.size) return `${unreadable}<p class="muted">No network destinations were recorded.</p>`;
   const denied = new Set(egressPolicy?.denied ?? []);
-  return `${unreadable}<ul class="plain">${[...destinations].sort().map((d) =>
-    `<li><code>${escapeHtml(d)}</code>${denied.has(d) ? ` ${badge('denied', 'failed')}` : ''}</li>`).join('')}</ul>`;
+  return `${unreadable}<ul class="plain">${[...destinations].sort().map((d) => {
+    const tag = denied.has(d) ? ` ${badge('denied', 'failed')}` : refused.has(d) ? ` ${badge('refused', 'failed')}` : '';
+    return `<li><code>${escapeHtml(d)}</code>${tag}</li>`;
+  }).join('')}</ul>`;
 }
 
 const STYLE = `

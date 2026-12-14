@@ -69,11 +69,13 @@ The `trace` object contains:
 | `started_at`, `ended_at` | Recorded start and end times, or `null` if unavailable. |
 | `sandbox_id`, `fork_id` | Associated sandbox and fork identifiers, or `null`. |
 | `redactions` | Count of secrets hidden before storage; omitted when falsy. |
-| `requests` | Model exchanges with `id`, `model`, `started_at`, `completed_at`, and nullable `cost`, `input_tokens` and `output_tokens`. |
-| `events` | Timeline entries with `kind`, `title`, `timestamp`, `raw`, and optional `detail`, `status` and `injection`. `raw` is parsed JSON when possible, otherwise its recorded string or `null`. |
+| `requests` | Model exchanges with `id`, `model`, `started_at`, `completed_at`, and nullable `cost`, `input_tokens` and `output_tokens`. `response_model` is the model name the provider's response reported, included only when it was captured. |
+| `events` | Timeline entries with `kind`, `title`, `timestamp`, `raw`, and optional `exchange_id`, `output_index`, `detail`, `status` and `injection`. `raw` is parsed JSON when possible, otherwise its recorded string or `null`. |
 | `evidence` | Recorded context and evidence items available for the trace; item fields vary with the evidence. |
 | `claim_flags` | Warnings where recorded activity does not support an agent's claim. |
 | `file_claims`, `test_claims` | Extracted file-edit and test-run claims, with their `exchange_id` and `output_index` when available. |
+| `egress_policy` | Summary of the [egress policy](egress-policy.md) that judged the run: `mode`, `default`, `enforced` (always `false`), `rules` (rule count), `destinations`, `violations` (count) and `denied` (denied destinations). Omitted when no egress policy applies. |
+| `egress_policy_error` | The error message when an egress policy file exists but cannot be parsed, so the run was judged by no policy. Omitted otherwise. |
 | `call_verifications` | Recorded verification information for tool calls. |
 
 The arrays are empty when their source data is unavailable. Individual event and request fields may be omitted if they were not recorded; consumers should tolerate additional fields and missing optional data.

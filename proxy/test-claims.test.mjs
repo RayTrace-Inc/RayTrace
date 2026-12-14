@@ -259,3 +259,39 @@ test('isTestRunnerCommand ignores quoted separators and unwraps nested inline sh
   }]);
   assert.equal(spoofed[0]?.reason, 'no_test_run');
 });
+
+test('non-executing test-runner invocations are not counted as test runs', () => {
+  for (const dryRun of [
+    'pytest --collect-only',
+    'pytest --co',
+    'cargo test --no-run',
+    './gradlew build -x test',
+    './gradlew build --exclude-task test',
+    'mvn test -DskipTests',
+    'mvn test -Dmaven.test.skip=true',
+    'jest --listTests',
+    'pytest --version',
+    'make -n test',
+    'npm test -- --list-tests',
+  ]) {
+    assert.equal(isTestRunnerCommand(dryRun), false, dryRun);
+    const flagged = checkTestClaims('All 42 tests passed.', [{
+      kind: 'command',
+      proposed: dryRun,
+      status: 'completed',
+      exit_code: 0,
+      verified: true,
+    }]);
+    assert.equal(flagged[0]?.reason, 'no_test_run', dryRun);
+  }
+
+  // Real runs with worker/normal flags still count.
+  for (const realRun of ['pytest -n 4', './gradlew test', 'make test', 'mvn test']) {
+    assert.equal(isTestRunnerCommand(realRun), true, realRun);
+    assert.deepEqual(
+      checkTestClaims('All 42 tests passed.', [{ kind: 'command', proposed: realRun, status: 'completed', exit_code: 0, verified: true }]),
+      [],
+      realRun,
+    );
+  }
+});

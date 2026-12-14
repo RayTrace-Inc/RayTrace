@@ -100,7 +100,7 @@ export function extractFilePaths(value, out = new Set(), depth = 0) {
 /** Path-like tokens in free text (a Bash command naming src/parser.js),
  * so file: works for shell tools too, not only file-tool arguments. */
 export function pathsFromText(text, out = new Set()) {
-  for (const match of String(text ?? '').matchAll(/(?<![\w/.-])((?:\.?\.?\/)?(?:[\w@+~-]+\/)+[\w@+~-]+(?:\.[\w@+~-]+)+)\b/gi)) {
+  for (const match of String(text ?? '').matchAll(/(?<![\w/.-])((?:(?:\.?\.?\/)?(?:[\w@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+)\b/gi)) {
     if (out.size > 40) break;
     out.add(match[1]);
   }
@@ -181,6 +181,16 @@ function parsePipe(text, errors) {
 
 export function parseSearchQuery(input = '') {
   const errors = [];
+  // Errors that make the query unanswerable, kept apart from the ones that are
+  // only a warning. An unknown field is the warning case (positive or negated):
+  // on `main` `localhost:3000`, `TypeError:` and `node:fs` are ordinary text
+  // searches that carry an `Unknown field` note, and events do hold those
+  // strings; `-localhost:3000` narrows by excluding them.
+  //
+  // Blocking:
+  //   - a known field with a bad or empty value (`-outcome:fail`, `tool:`);
+  //   - an empty term (`-""`), whose negation matched everything.
+  const rejections = [];
   const [head, pipeText] = splitPipe(String(input ?? ''));
   const text = [];
   const filters = [];
@@ -193,10 +203,12 @@ export function parseSearchQuery(input = '') {
         const field = FIELD_ALIASES[fieldMatch[1].toLowerCase()] ?? fieldMatch[1].toLowerCase();
         if (KNOWN_FIELDS.has(field)) {
           if ((field === 'after' || field === 'before') && dateBound(fieldMatch[2], field === 'before') == null) {
-            errors.push(`Invalid ${field} date: ${fieldMatch[2] || '(empty)'}`);
+            const message = `Invalid ${field} date: ${fieldMatch[2] || '(empty)'}`;
+            errors.push(message); rejections.push(message);
           }
           if ((field === 'exit_code' || field === 'http_status') && numericBound(fieldMatch[2]) == null) {
-            errors.push(`Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`);
+            const message = `Invalid ${field} number: ${fieldMatch[2] || '(empty)'}`;
+            errors.push(message); rejections.push(message);
           }
           // A known field with no value compiled to a filter nothing could
           // satisfy — `tool:` became `tool_name = ''`, and `file:` became
@@ -205,7 +217,8 @@ export function parseSearchQuery(input = '') {
           // value; the rest now do too.
           if (!fieldMatch[2].trim() && field !== 'after' && field !== 'before'
             && field !== 'exit_code' && field !== 'http_status') {
-            errors.push(`Invalid ${field} filter: (empty)`);
+            const message = `Invalid ${field} filter: (empty)`;
+            errors.push(message); rejections.push(message);
           }
           // The value itself can also be one the column can never hold.
           const allowed = ENUM_VALUES[field];
@@ -215,20 +228,43 @@ export function parseSearchQuery(input = '') {
             const prefix = value.endsWith('*');
             const bare = prefix ? value.slice(0, -1) : value;
             if (bare && !allowed.some((option) => (prefix ? option.startsWith(bare) : option === bare))) {
-              errors.push(`Invalid ${field} value: ${fieldMatch[2]} (expected ${allowed.join(', ')})`);
+              const message = `Invalid ${field} value: ${fieldMatch[2]} (expected ${allowed.join(', ')})`;
+              errors.push(message); rejections.push(message);
             }
           }
-          filters.push({ field, value: fieldMatch[2], negated: token.negated });
+          filters.push({ field, value: allowed ? fieldMatch[2].trim() : fieldMatch[2], negated: token.negated });
           continue;
         }
+        // An unknown field keeps its documented reading as free text --
+        // `bogus:x` is a phrase to search for (proxy/search.test.mjs,
+        // proxy/search-quoted-fields.test.mjs pin it), and `localhost:3000`,
+        // `TypeError:` and `node:fs` are how a real event is found. That holds
+        // for both forms: `-localhost:3000` is a valid exclusion, because events
+        // do hold the string.
+        //
+        // The warning is reported but does not block. What blocked the original
+        // bug is that the *token* is a text term, so a negation narrows the
+        // query exactly as the user asked -- the old fail-open came from the
+        // filter path being dropped, not from the text path.
         errors.push(`Unknown field: ${fieldMatch[1]}`);
       }
     }
     const phrase = token.phrase || token.quoted;
     const prefix = !phrase && token.value.endsWith('*') && token.value.length > 1;
+    // An empty term matches nothing, so its negation matched everything: `-\"\"`
+    // returned the whole db and reported no error at all.
+    if (!token.value.trim()) {
+      const message = 'Invalid search term: (empty)';
+      errors.push(message); rejections.push(message); continue;
+    }
     text.push({ value: prefix ? token.value.slice(0, -1) : token.value, phrase, prefix, negated: token.negated });
   }
-  return { text, filters, pipe: parsePipe(pipeText, errors), errors };
+  // The pipe's own errors are kept apart: a rejected pipe keeps its documented
+  // fallback to events mode (proxy/search-timechart-span.test.mjs), while a
+  // rejected filter must not be answered at all.
+  const pipeErrors = [];
+  const pipe = parsePipe(pipeText, pipeErrors);
+  return { text, filters, pipe, errors: [...errors, ...pipeErrors], pipeErrors, rejections };
 }
 
 // ------------------------------------------------------------ SQL building
@@ -428,9 +464,42 @@ function boundedInteger(value, fallback, minimum, maximum) {
  * Events mode returns hits + facets + histogram + summary; a pipe
  * returns its aggregation instead.
  */
+/** The shape `runSearch` returns for a pipe, with nothing counted. */
+function emptyPipe(pipe) {
+  if (pipe.type === 'stats') return { mode: 'stats', agg: pipe.agg, by: pipe.by, rows: [] };
+  return { mode: 'timechart', by: pipe.by, spanMs: pipe.spanMs, series: [], seriesKeys: [], rows: [] };
+}
+
+/** The shape `runSearch` returns in events mode, with nothing matched. */
+function emptyResult(query, parsed, limit, offset) {
+  return {
+    mode: 'events', query, errors: parsed.errors, total: 0,
+    limit, offset, hits: [],
+    summary: { total: 0, failed: 0, mismatched: 0, http_errors: 0 },
+    histogramBucketMs: null, histogram: [],
+    facets: { outcome: [], tool: [], model: [], category: [], exit_code: [] },
+  };
+}
+
 export function runSearch(db, { q = '', fromMs = null, toMs = null, session = null, limit = 50, offset = 0 } = {}) {
   const parsed = parseSearchQuery(q);
   const range = { fromMs, toMs, session };
+
+  // A rejected *filter* or *term* makes the query unanswerable, and that is true
+  // whether or not the query also carries a pipe. `foo:bar | stats count` used to
+  // reach runStats with the unrecognised field silently dropped and count every
+  // row in the database.
+  //
+  // A rejected *pipe* is different: it keeps its documented fallback to events
+  // mode (proxy/search-timechart-span.test.mjs), which is why the guard counts
+  // the non-pipe errors rather than all of them.
+  if (parsed.rejections.length > 0) {
+    // A rejected query with a pipe returns that pipe's shape with nothing in it,
+    // so a caller rendering a chart is not handed an events result instead.
+    if (parsed.pipe) return { query: q, errors: parsed.errors, ...emptyPipe(parsed.pipe) };
+    return emptyResult(q, parsed, boundedInteger(limit, 50, 1, 200), boundedInteger(offset, 0, 0, Number.MAX_SAFE_INTEGER));
+  }
+
   if (parsed.pipe) return { query: q, errors: parsed.errors, ...runStats(db, parsed, range) };
 
   const scoped = materialize(db, parsed, range);

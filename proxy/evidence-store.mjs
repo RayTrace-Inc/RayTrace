@@ -21,8 +21,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { initializeEvidenceDatabase, verifyEvidenceDatabase } from './init-evidence-db.mjs';
-import { promptInfo } from './prompt-traces.mjs';
-import { TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
+import { isBackgroundRequest, promptInfo } from './prompt-traces.mjs';
+import { opencodeToolError, TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
 import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extractFilePaths, pathsFromText, commandTextOf, clipText, runSearch, topFailureSignatures } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
@@ -295,6 +295,31 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   }
 
   function backfillSearchIndex() {
+    // Suppress only derived search rows for legacy background-only turns.
+    const backgroundTurnCandidates = q(`SELECT DISTINCT t.id
+      FROM agent_turns t
+      JOIN agent_payloads p ON p.sha = t.user_prompt_sha
+      WHERE ((p.content LIKE '"Here is %' AND p.content LIKE '%Reply with only the title%')
+        OR p.content LIKE '"Generate a concise, single-line task title%'
+        OR p.content LIKE '"Write a brief catch-up for a user returning to this Codex task.%')
+        AND NOT EXISTS (SELECT 1 FROM human_labels WHERE trace_id = t.id)`).all();
+    const backgroundTurns = new Set();
+    if (backgroundTurnCandidates.length) {
+      const turnExchangeRows = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
+        JOIN agent_sessions s ON s.id = e.session_id LEFT JOIN agent_turns t ON t.id = e.turn_id
+        WHERE e.turn_id = ?`);
+      const detachSearchRows = q("UPDATE search_events SET turn_id = NULL WHERE turn_id = ? AND kind != 'turn'");
+      const deleteSearchTurn = q("DELETE FROM search_events WHERE id = 'turn:' || ? OR (turn_id = ? AND kind = 'turn')");
+      transaction(() => {
+        for (const { id: turnId } of backgroundTurnCandidates) {
+          const rows = turnExchangeRows.all(turnId).map(hydrate);
+          if (!rows.length || !rows.every((row) => isBackgroundRequest(row.request?.payload))) continue;
+          backgroundTurns.add(turnId);
+          detachSearchRows.run(turnId);
+          deleteSearchTurn.run(turnId, turnId);
+        }
+      });
+    }
     // Repair only derived entries that inherited the sandbox's first agent.
     for (const provider of ['claude-code', 'codex']) {
       const agent = exchangeAgent({ provider });
@@ -303,14 +328,23 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     }
     const missing = (sql) => q(sql).all();
     const calls = missing(`SELECT c.id FROM agent_tool_calls c WHERE NOT EXISTS (SELECT 1 FROM search_events se WHERE se.id = 'call:' || c.id)`);
+    const staleOpencodeCalls = missing(`SELECT c.id, p.content FROM search_events se
+      JOIN agent_tool_calls c ON se.id = 'call:' || c.id
+      JOIN agent_payloads p ON p.sha = c.reported_result_sha
+      WHERE se.kind = 'call' AND se.agent = 'OpenCode' AND se.outcome_reported != 'failed'`)
+      .filter((row) => {
+        const resultItem = fromJson(row.content);
+        return resultItem && opencodeToolError(resultItem.output ?? resultItem.content);
+      });
     const turns = missing(`SELECT t.id FROM agent_turns t WHERE NOT EXISTS (SELECT 1 FROM search_events se WHERE se.id = 'turn:' || t.id)`);
     const errors = missing(`SELECT rowid, * FROM proxy_errors pe WHERE NOT EXISTS (SELECT 1 FROM search_events se WHERE se.id = 'proxy_error:' || pe.rowid)`);
-    if (!calls.length && !turns.length && !errors.length) return 0;
+    if (!calls.length && !staleOpencodeCalls.length && !turns.length && !errors.length) return 0;
     return transaction(() => {
       for (const call of calls) indexCall(call.id);
-      for (const turn of turns) indexTurn(turn.id);
+      for (const call of staleOpencodeCalls) indexCall(call.id);
+      for (const turn of turns) if (!backgroundTurns.has(turn.id)) indexTurn(turn.id);
       for (const row of errors) indexProxyErrorRow(row);
-      return calls.length + turns.length + errors.length;
+      return calls.length + staleOpencodeCalls.length + turns.length + errors.length;
     });
   }
 
@@ -454,7 +488,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         // A response that proposes nothing more is the agent's answer. This
         // closes the turn for the agent; processes it started may still run.
         // A cancelled request ends the turn as cancelled: the agent was stopped.
-        const failed = Number(row.response?.status) >= 400;
+        // An HTTP 200 can still carry a failed answer: a refusal, a safety
+        // block, or a Responses `status: "failed"`. The adapters put that in the
+        // normalized payload's status.
+        const failed = Number(row.response?.status) >= 400 || response?.status === 'failed';
         const status = cancelled ? 'cancelled' : failed ? 'failed' : proposals.length ? 'active' : 'completed';
         if (!cancelled || !hasNewerExchange.get(turnId, startedMs)) updateTurn.run(status, completedMs, status === 'completed' ? responseSha : null, turnId);
       }
@@ -1002,13 +1039,33 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     /** What each tool call asked for and what the agent was told back, keyed
      * by the external call id the attribution rows carry. The raw material for
      * a Jev assessment; call-assessment.mjs decides how much of it to send. */
-    toolCallContexts(externalCallIds) {
+    toolCallContexts(externalCallIds, { sessionId = null } = {}) {
       const list = [...new Set((externalCallIds ?? []).filter((id) => typeof id === 'string' && id))];
       if (!list.length) return new Map();
-      const rows = q(`SELECT c.external_call_id, c.tool_name, c.arguments_sha, c.reported_result_sha
-        FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id
-        WHERE c.external_call_id IN (${marks(list)}) ORDER BY e.started_at_ms`).all(...list);
-      // Later rows win: a replayed call keeps the newest arguments and result.
+      // A call id is chosen by the agent, not by RayTrace, and the same one is
+      // reused across sessions: `call_0`, `call_1`, and Gemini's synthetic ids
+      // start over in every conversation. Without a session scope the newest
+      // session's row won for every trace, so an earlier session's tool name,
+      // arguments and reported result were replaced by a later session's -- the
+      // `fileClaims`/`succeeded` a trace-view shows, a Jev assessment and an
+      // exchange summary all read from here.
+      //
+      // Scoping by the session is what `fileTargetsForCalls` and
+      // `activityFactsForCalls` already do; a caller that has no session keeps
+      // the old behaviour.
+      let sql = `SELECT c.external_call_id, c.tool_name, c.arguments_sha, c.reported_result_sha
+        FROM agent_tool_calls c
+        JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
+        WHERE c.external_call_id IN (${marks(list)})`;
+      const params = [...list];
+      if (sessionId) {
+        sql += ' AND (s.external_session_id = ? OR s.id = ?)';
+        params.push(sessionId, sessionId);
+      }
+      sql += ' ORDER BY e.started_at_ms';
+      const rows = q(sql).all(...params);
+      // Within one session a replayed call keeps the newest arguments and result.
       return new Map(rows.map((row) => [row.external_call_id, {
         tool_name: row.tool_name, args: getPayload(row.arguments_sha), result: getPayload(row.reported_result_sha) }]));
     },

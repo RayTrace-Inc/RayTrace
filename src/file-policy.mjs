@@ -121,6 +121,19 @@ function splitKeyValue(text) {
 
 function unquote(text) {
   const value = String(text ?? '').trim();
+  if (value.startsWith('"') || value.startsWith("'")) {
+    const quote = value[0];
+    let closed = false;
+    for (let i = 1; i < value.length; i += 1) {
+      if (quote === '"' && value[i] === '\\') { i += 1; continue; }
+      if (value[i] !== quote) continue;
+      if (quote === "'" && value[i + 1] === "'") { i += 1; continue; }
+      if (i !== value.length - 1) throw new FilePolicyError('Unexpected text after quoted policy value.');
+      closed = true;
+      break;
+    }
+    if (!closed) throw new FilePolicyError('Unterminated quoted policy value.');
+  }
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
     return value.slice(1, -1).replace(/\\(["\\nrt])/g, (_, escaped) => (
       escaped === 'n' ? '\n' : escaped === 'r' ? '\r' : escaped === 't' ? '\t' : escaped
@@ -155,6 +168,7 @@ function splitInlineList(text) {
     if (char === '"' || char === "'") { quote = char; continue; }
     if (char === ',') { parts.push(body.slice(start, index).trim()); start = index + 1; }
   }
+  if (quote) throw new FilePolicyError('Unterminated quoted policy list item.');
   parts.push(body.slice(start).trim());
   return parts.filter(Boolean).map(unquote);
 }
@@ -163,7 +177,7 @@ function parseScalar(text) {
   const value = String(text ?? '').trim();
   if (!value) return null;
   if (value.startsWith('[') && value.endsWith(']')) return splitInlineList(value);
-  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) return unquote(value);
+  if (value.startsWith('"') || value.startsWith("'")) return unquote(value);
   if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === 'true';
   if (/^(?:null|~)$/i.test(value)) return null;
   if (/^-?\d+$/.test(value)) return Number(value);
@@ -700,7 +714,9 @@ function decisionFor(rule, context, { source = rule.source ?? 'user' } = {}) {
 
 function firstRule(rules, context) {
   for (const rule of rules ?? []) {
-    if (rule.operations && context.operation && !rule.operations.includes(context.operation)) continue;
+    if (rule.operations && context.operation && !rule.operations.includes(context.operation)) {
+      if (!(context.fromCommand && rule.operations.includes('access'))) continue;
+    }
     if (rule.operations && !context.operation) continue;
     if (ruleMatches(rule, context)) return rule;
   }
@@ -733,6 +749,7 @@ export function evaluateFileAccess(policy, candidatePath, {
   homeDir = null,
   operation = null,
   virtualRoots = [],
+  fromCommand = false,
 } = {}) {
   const active = policy || defaultPolicy();
   const rawHome = homeDir || process.env.HOME || homedir();
@@ -759,6 +776,7 @@ export function evaluateFileAccess(policy, candidatePath, {
     homeDir: home,
     caseInsensitive: process.platform === 'win32' || process.platform === 'darwin',
     operation: normalizeOperation(operation),
+    fromCommand,
   };
   const userRule = firstRule(active.rules, context);
   if (userRule) return decisionFor(userRule, context, { source: 'user' });
@@ -809,16 +827,16 @@ function toolOperation(name) {
   return 'access';
 }
 
-function pushPath(targets, value, operation, seen) {
+function pushPath(targets, value, operation, seen, fromCommand = false) {
   if (typeof value !== 'string') return;
   const path = value.trim();
   if (!path || path.length > 4096) return;
-  if (/[*?[\]{}]/.test(path)) return; // a glob is not a file the call touched
+  if (/[*?[\]{}]/.test(path.replace(/\$\{HOME\}/g, ''))) return; // a glob is not a file the call touched
   if (/^(?:https?|wss?|ftp):\/\//i.test(path)) return;
   const key = `${operation}\0${path}`;
   if (seen.has(key)) return;
   seen.add(key);
-  targets.push({ path, operation });
+  targets.push({ path, operation, ...(fromCommand ? { fromCommand: true } : {}) });
 }
 
 function extractPatchTargets(text) {
@@ -869,9 +887,9 @@ export function extractToolFileTargets(toolName, args) {
   if (COMMAND_TOOL.test(name) || typeof input.command === 'string' || typeof input.cmd === 'string' || typeof input.script === 'string') {
     const command = input.command ?? input.cmd ?? input.script;
     if (typeof command === 'string') {
-      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen);
+      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen, target.fromCommand);
     } else if (Array.isArray(command)) {
-      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen);
+      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen, target.fromCommand);
     }
   }
   return targets;
@@ -926,7 +944,7 @@ function pathCandidate(token) {
   const bare = token.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
   if (!bare || COMMANDS.has(bare)) return false;
   if (SYSTEM_PREFIXES.test(bare)) return false;
-  if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('./') || bare.startsWith('../')) return true;
+  if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('${HOME}') || bare.startsWith('./') || bare.startsWith('../')) return true;
   if (bare.includes('/')) return true;
   return SENSITIVE_NAMES.test(bare);
 }
@@ -954,6 +972,100 @@ function expandShellTokens(command, depth = 0) {
   return expanded;
 }
 
+const DELETE_COMMANDS = new Set(['rm', 'unlink', 'rmdir', 'shred']);
+const WRITE_COMMANDS = new Set(['touch', 'mkdir', 'tee', 'truncate']);
+const READ_COMMANDS = new Set([
+  'cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'egrep', 'fgrep',
+  'wc', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'xxd', 'hexdump', 'strings', 'file',
+  'stat', 'ls', 'readlink', 'jq',
+]);
+const EXEC_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl']);
+const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs']);
+
+function splitShellClauses(command) {
+  const clauses = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) { current += ch + command[++i]; continue; }
+      if (ch === quote) quote = null;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
+    if (ch === '\\' && i + 1 < command.length) { current += ch + command[++i]; continue; }
+    if (ch === ';' || ch === '|' || ch === '\n') {
+      if (current.trim()) clauses.push(current.trim());
+      if (ch === '|' && command[i + 1] === '|') i += 1;
+      current = '';
+      continue;
+    }
+    if (ch === '&' && command[i + 1] === '&') {
+      if (current.trim()) clauses.push(current.trim());
+      i += 1;
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) clauses.push(current.trim());
+  return clauses;
+}
+
+function clauseBaseCommand(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || PREFIX_WRAPPERS.has(tok)) { idx += 1; continue; }
+    break;
+  }
+  const cmd = tokens[idx] ?? '';
+  return { idx, cmd, base: cmd.split('/').pop(), args: tokens.slice(idx + 1) };
+}
+
+function clauseOperation(tokens) {
+  const { cmd, base, args } = clauseBaseCommand(tokens);
+  if (!cmd) return 'access';
+  if (DELETE_COMMANDS.has(base)) return 'delete';
+  if (WRITE_COMMANDS.has(base)) return 'write';
+  if (base === 'sed' || base === 'perl') {
+    if (args.some((t) => /^-[a-zA-Z]*i|^--in-place/.test(t))) return 'write';
+    if (base === 'sed') return 'read';
+  }
+  if (base === 'find') {
+    if (args.includes('-delete')) return 'delete';
+    if (args.some((t) => /^-(?:exec|execdir|ok|okdir)$/.test(t))) return 'access';
+    return 'read';
+  }
+  if (READ_COMMANDS.has(base)) return 'read';
+  if (EXEC_WRAPPERS.has(base) && !args.some((t) => /^-[a-z]*c$/i.test(t))) return 'execute';
+  if (cmd.startsWith('./') || cmd.startsWith('../') || cmd.startsWith('/')) return 'execute';
+  return 'access';
+}
+
+function splitRedirectPieces(token) {
+  const out = [];
+  const raw = String(token ?? '');
+  let cur = '';
+  let nextOp = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '>' || ch === '<') {
+      if (cur.trim()) out.push({ text: cur, redirectOp: nextOp });
+      while (raw[i + 1] === ch) i += 1;
+      if (out.length && /^\d+$/.test(cur.trim())) out.pop();
+      nextOp = ch === '>' ? 'write' : 'read';
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push({ text: cur, redirectOp: nextOp });
+  return out;
+}
+
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
 export function extractCommandTargets(command) {
@@ -964,11 +1076,54 @@ export function extractCommandTargets(command) {
   for (const patchTarget of extractPatchTargets(text)) {
     pushPath(targets, patchTarget.path, patchTarget.operation, seen);
   }
-  for (const token of expandShellTokens(text)) {
-    for (const part of tokenPathParts(token)) {
-      const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-      if (!pathCandidate(cleaned)) continue;
-      pushPath(targets, cleaned, 'access', seen);
+  for (const clause of splitShellClauses(text)) {
+    const rawTokens = shellTokens(clause);
+    const { base } = clauseBaseCommand(rawTokens);
+    const baseOp = clauseOperation(rawTokens);
+    const expanded = expandShellTokens(clause);
+    const positional = [];
+    let pendingRedirectOp = null;
+    let prevFlag = null;
+
+    for (const token of expanded) {
+      if (/^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
+      if (/^(?:\d*)<$/.test(token)) { pendingRedirectOp = 'read'; prevFlag = null; continue; }
+      const tokenRedirect = pendingRedirectOp;
+      pendingRedirectOp = null;
+
+      if (token.startsWith('-') && !token.includes('=')) {
+        prevFlag = token;
+        continue;
+      }
+
+      let curlOp = null;
+      if (base === 'curl' || base === 'wget') {
+        if (/^(?:-o|-O|--output|--output-document)(?:=|$)/.test(prevFlag ?? '') || /^(?:--output|--output-document)=/.test(token)) curlOp = 'write';
+        else if (/^(?:-T|--upload-file|--data(?:-binary|-raw|-urlencode)?|-d|-F)(?:=|$)/.test(prevFlag ?? '') || token.includes('@')) curlOp = 'read';
+      }
+      prevFlag = null;
+
+      for (const piece of splitRedirectPieces(token)) {
+        const pieceOp = piece.redirectOp ?? tokenRedirect;
+        for (const part of tokenPathParts(piece.text)) {
+          const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
+          if (!pathCandidate(cleaned)) continue;
+          if (!pieceOp && !curlOp && (base === 'cp' || base === 'mv')) {
+            positional.push(cleaned);
+            continue;
+          }
+          const op = pieceOp ?? curlOp ?? baseOp;
+          pushPath(targets, cleaned, op, seen, true);
+        }
+      }
+    }
+
+    if (positional.length > 0 && (base === 'cp' || base === 'mv')) {
+      for (let idx = 0; idx < positional.length; idx += 1) {
+        const isDest = positional.length >= 2 && idx === positional.length - 1;
+        const op = isDest ? 'write' : (base === 'mv' ? 'delete' : 'read');
+        pushPath(targets, positional[idx], op, seen, true);
+      }
     }
   }
   return targets;
@@ -1098,6 +1253,7 @@ export function evaluateCallFileViolations({
       homeDir,
       operation: candidate.operation ?? 'access',
       virtualRoots,
+      fromCommand: candidate.fromCommand ?? false,
     });
     if (result.action !== 'warn' && result.action !== 'deny') continue;
     const key = `${result.canonical_path}\0${result.rule}\0${result.action}\0${result.operation ?? ''}`;
@@ -1116,23 +1272,6 @@ export function evaluateCallFileViolations({
   }
   violations.sort((left, right) => (left.action === right.action ? 0 : left.action === 'deny' ? -1 : 1));
   return violations;
-}
-
-/** A JSON-safe policy document, for a future sandbox/hook handoff. */
-export function serializeFilePolicy(policy) {
-  const active = policy || defaultPolicy();
-  return {
-    version: active.version ?? 1,
-    default_action: active.defaultAction ?? DEFAULT_ACTION,
-    outside_workspace: active.outsideWorkspaceAction ?? DEFAULT_OUTSIDE_ACTION,
-    use_defaults: active.useDefaults !== false,
-    rules: (active.rules ?? []).map((rule) => ({
-      pattern: rule.pattern,
-      action: rule.action,
-      ...(rule.operations ? { operations: rule.operations } : {}),
-      ...(rule.reason ? { reason: rule.reason } : {}),
-    })),
-  };
 }
 
 export { defaultPolicy as defaultFilePolicy };

@@ -20,7 +20,7 @@ export class TracesUsageError extends Error {
 }
 
 function parseIntFlag(raw, name, { fallback, min = 0, max = 200 }) {
-  if (raw === undefined || raw === null || raw === '') return fallback;
+  if (raw === undefined || raw === null) return fallback;
   if (!/^\d+$/.test(String(raw).trim())) throw new TracesUsageError(`Invalid --${name} "${raw}": expected an integer (${min}-${max}).`);
   const n = Number(raw);
   if (n < min || n > max) throw new TracesUsageError(`Invalid --${name} "${raw}": must be between ${min} and ${max}.`);

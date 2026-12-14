@@ -6,6 +6,7 @@
 // the grid is drawn only in the browser: the server's clock (UTC) is a day
 // ahead of the Americas every evening, and would not match on hydration.
 import { useSyncExternalStore } from 'react';
+import { activityCounts } from './prompts-state';
 
 const WEEKS = 53;
 const DAY_NAMES = ['', 'Mon', '', 'Wed', '', 'Fri', ''];
@@ -29,9 +30,6 @@ export function ActivityGraph({ dates, selected, onSelect }: {
   onSelect: (day: string | null) => void;
 }) {
   const todayKey = useSyncExternalStore(noSubscribe, localToday, () => null);
-  const counts = new Map<string, number>();
-  for (const date of dates) counts.set(dayKey(date), (counts.get(dayKey(date)) ?? 0) + 1);
-
   // Start on the Sunday WEEKS-1 weeks before this week's Sunday.
   const today = new Date(`${todayKey ?? '1970-01-01'}T00:00`);
   const start = new Date(today); start.setDate(today.getDate() - today.getDay() - (WEEKS - 1) * 7);
@@ -45,7 +43,8 @@ export function ActivityGraph({ dates, selected, onSelect }: {
     const first = week.find((day) => day.getDate() === 1);
     return first || index === 0 ? (first ?? week[0]).toLocaleString(undefined, { month: 'short' }) : '';
   });
-  const total = dates.length;
+  const counts = activityCounts(dates, dayKey(start), todayKey ?? '');
+  const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
   const activeDays = [...counts.keys()].length;
 
   return <section className="rt-activity" aria-label="Prompts per day">

@@ -147,6 +147,16 @@ function inlineShellCommand(args) {
   return null;
 }
 
+const NON_EXECUTING_FLAGS = new Set([
+  '--collect-only', '--co', '--no-run', '--list-tests', '--listtests',
+  '--show-only', '--dry-run', '--help', '-h', '--version',
+]);
+const MAVEN_SKIP_RE = /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/i;
+
+function hasNonExecutingFlag(args) {
+  return args.some((a) => NON_EXECUTING_FLAGS.has(a.toLowerCase()) || MAVEN_SKIP_RE.test(a));
+}
+
 function isSegmentTestRunner(words, depth = 0) {
   const tokens = [...words];
   let afterPrefix = false;
@@ -175,6 +185,7 @@ function isSegmentTestRunner(words, depth = 0) {
     const script = depth < MAX_SHELL_DEPTH ? inlineShellCommand(args) : null;
     return script ? isTestRunnerCommand(script, depth + 1) : false;
   }
+  if (hasNonExecutingFlag(args)) return false;
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
     const rest = args.filter((a) => !a.startsWith('-'));
     return rest.length > 0 && isSegmentTestRunner(rest, depth);
@@ -234,6 +245,17 @@ function isSegmentTestRunner(words, depth = 0) {
     return prog !== 'npm' && isSegmentTestRunner(plain, depth);
   }
   if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew', 'rake'].includes(prog)) {
+    if (['make', 'gmake', 'just', 'task'].includes(prog) && args.some((a) => a === '-n' || a === '--just-print' || a === '--recon')) {
+      return false;
+    }
+    if (prog === 'gradle' || prog === 'gradlew') {
+      for (let i = 0; i < args.length; i += 1) {
+        if (args[i] === '-x' || args[i] === '--exclude-task') { i += 1; continue; }
+        if (args[i].startsWith('--exclude-task=')) continue;
+        if (/^(?:test|spec)$/i.test(args[i])) return true;
+      }
+      return false;
+    }
     return args.some((a) => /^(?:test|spec)$/i.test(a));
   }
   return false;
@@ -288,9 +310,34 @@ function isCallNotExecuted(call, inSandbox) {
   return false;
 }
 
+/**
+ * Whether a call failed, including the processes that ran underneath it.
+ *
+ * A wrapper hides its child's exit status: `bash -c "pytest || true"` exits 0
+ * however pytest exits, and `make test` may hand back 0 from a shell that ran a
+ * failing runner. The sandbox records those children with their own exit codes,
+ * so a failed descendant is a failed call -- otherwise "All tests passed!" was
+ * accepted as clean next to a descendant that exited 1, which is the claim this
+ * check exists to catch.
+ *
+ * A child is only counted when the sandbox recorded a verdict for it: a status
+ * of failed/killed, or a non-zero exit code. A child that merely has no exit code
+ * (still running when the trace was written) says nothing either way.
+ */
+export function isFailedTestDescendant(child) {
+  if (!child || !Array.isArray(child.argv) || !child.argv.length) return false;
+  if (!isSegmentTestRunner(child.argv) && !isTestRunnerCommand(bareCommand(child.argv))) return false;
+  if (typeof child.exit_code === 'number' && child.exit_code !== 0) return true;
+  return child.status === 'failed' || child.status === 'killed';
+}
+
 function isCallFailed(call) {
-  if (typeof call.exit_code === 'number') return call.exit_code !== 0;
-  return call.status === 'failed' || call.status === 'killed' || Boolean(call.error);
+  if (typeof call.exit_code === 'number' && call.exit_code !== 0) return true;
+  if (call.status === 'failed' || call.status === 'killed' || Boolean(call.error)) return true;
+  for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
+    if (isFailedTestDescendant(child)) return true;
+  }
+  return false;
 }
 
 /**
@@ -333,9 +380,21 @@ export function checkTestClaims(text, priorCalls, inSandbox = false) {
   }
 
   if (isCallFailed(latest.call)) {
-    const exitDetail = typeof latest.call.exit_code === 'number'
-      ? `exited with code ${latest.call.exit_code}`
-      : `ended with status "${latest.call.status || 'failed'}"`;
+    // The wrapper's own exit code is 0 here -- that is the whole problem -- so the
+    // message names the test runner that failed without inventing an exit code.
+    const failedChild = (Array.isArray(latest.call.descendants) ? latest.call.descendants : [])
+      .find(isFailedTestDescendant);
+    const childStatus = typeof failedChild?.exit_code === 'number'
+      ? `exited with code ${failedChild.exit_code}`
+      : `ended with status "${failedChild?.status || 'failed'}"`;
+    const wrapperTail = typeof latest.call.exit_code === 'number'
+      ? `, while the wrapper it ran under exited ${latest.call.exit_code}`
+      : '';
+    const exitDetail = failedChild
+      ? `ran ${bareCommand(failedChild.argv)}, which ${childStatus}${wrapperTail}`
+      : typeof latest.call.exit_code === 'number'
+        ? `exited with code ${latest.call.exit_code}`
+        : `ended with status "${latest.call.status || 'failed'}"`;
     return claims.map((claim) => ({
       reason: 'test_failed',
       claim: claim.text,

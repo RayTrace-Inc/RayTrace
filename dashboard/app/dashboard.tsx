@@ -76,6 +76,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
   const [connected, setConnected] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [fetchedTrace, setFetchedTrace] = useState<FetchedTraceState | null>(null);
+  const [lookupRetry, setLookupRetry] = useState(0);
   const [fetchingTrace, setFetchingTrace] = useState(false);
   const [place, setPlace] = useState<Place>({ view: 'prompts', trace: '', call: null, step: null, box: '', q: '' });
   const [navSearch, setNavSearch] = useState('');
@@ -148,7 +149,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
         if (!cancelled) setFetchedTrace({ id: place.trace, trace: found });
       })
       .catch(() => {
-        if (!cancelled && !controller.signal.aborted) setFetchedTrace({ id: place.trace, trace: null });
+        if (!cancelled && !controller.signal.aborted) setFetchedTrace({ id: place.trace, trace: null, failed: true });
       })
       .finally(() => {
         if (!cancelled) setFetchingTrace(false);
@@ -157,7 +158,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
       cancelled = true;
       controller.abort();
     };
-  }, [loaded, place.trace, inHistory]);
+  }, [loaded, place.trace, inHistory, lookupRetry]);
 
   const trace = resolveSelectedTrace(traces, fetchedTrace, place.trace);
   const loadStatus = traceLoadStatus({
@@ -166,6 +167,7 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
     trace,
     fetching: fetchingTrace,
     fetchedTraceId: fetchedTrace?.id ?? null,
+    failed: fetchedTrace?.failed,
   });
 
   const nav: { view: View; label: string; icon: typeof Wrench }[] = ([
@@ -183,6 +185,10 @@ export function Dashboard({ views = VIEWS, offline = 'PROXY OFFLINE', footer = n
   ] as { view: View; label: string; icon: typeof Wrench }[]).filter((item) => shows(item.view));
 
   function noPrompt() {
+    if (loadStatus === 'error') return <section className="rt-view"><p role="alert" className="rt-empty">
+      Could not load this prompt.{' '}
+      <button type="button" className="link-button" onClick={() => setLookupRetry(value => value + 1)}>Retry</button>
+    </p></section>;
     if (loadStatus === 'loading') return <section className="rt-view"><LoadingState label="Loading recorded prompts…" /></section>;
     return <section className="rt-view"><p className="rt-empty">
       {loadStatus === 'missing' ? 'That prompt is no longer in the loaded history.' : 'Choose a prompt first.'}{' '}

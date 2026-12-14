@@ -81,6 +81,26 @@ const RUNNER_EXIT = /^(?:Chunk ID: [^\r\n]+\r?\n)?(?:Wall time: [^\r\n]+\r?\n)?P
 const RUNNER_REJECTED = /^(?:(?:exec_command|shell_command|bash) failed:[^\r\n]*)?Rejected\(/;
 const RUNNER_FAILED = /^(?:exec_command|shell_command|bash|command) failed(?::|\s|$)/i;
 
+/** True when `content` is OpenCode's structured tool-error JSON envelope
+ * (`{"error":{"type":"...","message":"..."},"content":[]}`). */
+export function isStructuredToolError(content: unknown): boolean {
+  let parsed: Record<string, unknown> | null = content && typeof content === 'object' && !Array.isArray(content)
+    ? (content as Record<string, unknown>) : null;
+  if (!parsed && typeof content === 'string') {
+    const trimmed = content.trim();
+    if (!trimmed.startsWith('{')) return false;
+    try { parsed = JSON.parse(trimmed) as Record<string, unknown>; } catch { return false; }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const keys = Object.keys(parsed);
+  if (keys.length !== 2 || !keys.includes('error') || !keys.includes('content')) return false;
+  if (!Array.isArray(parsed.content) || parsed.content.length !== 0) return false;
+  const err = parsed.error as Record<string, unknown> | null;
+  return Boolean(err && typeof err === 'object' && !Array.isArray(err)
+    && typeof err.type === 'string' && err.type.length > 0
+    && typeof err.message === 'string' && err.message.length > 0);
+}
+
 /** What the agent's runner said happened to one call, read from the tool
  * result it sent back. Codex writes "Process exited with code N" or, when its
  * sandbox policy refused the command, "exec_command failed: … Rejected(". */
@@ -101,7 +121,7 @@ export function reportedResult(events: TraceEvent[], callId: string): Reported {
     const raw = JSON.parse(event.raw);
     const content = raw.output ?? raw.content;
     output = typeof content === 'string' ? content : blockText(content) ?? JSON.stringify(content ?? '');
-    isError = raw.is_error === true || raw.status === 'failed';
+    isError = raw.is_error === true || raw.status === 'failed' || isStructuredToolError(content);
     const codeVal = typeof raw.exit_code === 'number' ? raw.exit_code : (content && typeof content === 'object' && typeof content.exit_code === 'number' ? content.exit_code : null);
     if (typeof codeVal === 'number') explicitCode = codeVal;
   } catch { /* unreadable */ }

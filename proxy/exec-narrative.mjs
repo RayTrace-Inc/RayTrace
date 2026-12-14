@@ -124,8 +124,15 @@ export function fold(events) {
   // them look parentless and float to the top level as though nothing had
   // started them. `process_exit` names the ppid even when no exec did.
   const lineage = new Map();
+  const startNsByPid = new Map();
   const remember = (pid, ppid) => { if (!lineage.has(pid) && ppid != null) lineage.set(pid, ppid); };
   const commands = [];
+  const historyByPid = new Map();
+  const recordHistory = (pid, entry) => {
+    let list = historyByPid.get(pid);
+    if (!list) { list = []; historyByPid.set(pid, list); }
+    list.push(entry);
+  };
   // What the harness started, and everything started under that: a hook's
   // git commands are the hook's work, not the agent's. (A probe like getconf
   // folds alone: what ran under it was the agent's pipeline.)
@@ -135,21 +142,44 @@ export function fold(events) {
     for (let at = pid; at != null && !seen.has(at); at = lineage.get(at) ?? null) { if (harness.has(at)) return true; seen.add(at); }
     return false;
   };
+  const retirePid = (pid) => {
+    byPid.delete(pid);
+    harness.delete(pid);
+  };
 
+  let orderIndex = 0;
   for (const event of ordered) {
+    orderIndex += 1;
     const pid = Number(event.pid);
     const eventPpid = Number.isFinite(Number(event.ppid)) ? Number(event.ppid) : null;
-    remember(pid, eventPpid);
+    const startNs = typeof event.process_start_ns === 'string' ? event.process_start_ns : null;
     if (event.kind === 'process_exit') {
+      if (startNs && !startNsByPid.has(pid)) startNsByPid.set(pid, startNs);
+      remember(pid, eventPpid);
       folded.exits += 1;
       const owner = byPid.get(pid);
-      if (owner) {
+      if (owner && (!startNs || !owner.process_start_ns || owner.process_start_ns === startNs)) {
         owner.exit_code = typeof event.exit_code === 'number' ? event.exit_code : null;
         owner.signal = typeof event.signal === 'number' && event.signal > 0 ? event.signal : null;
         owner.ended_ns = event.timestamp_ns ?? null;
+        owner._endedOrder = orderIndex;
+        retirePid(pid);
+      } else if (harness.has(pid)) {
+        retirePid(pid);
       }
       continue;
     }
+    const existing = byPid.get(pid);
+    const prevStartNs = startNsByPid.get(pid) ?? null;
+    const newProcess = Boolean(existing && startNs && existing.process_start_ns && existing.process_start_ns !== startNs);
+    const reusedPid = Boolean(!existing && startNs && prevStartNs && prevStartNs !== startNs);
+    if (newProcess || reusedPid) {
+      retirePid(pid);
+      lineage.delete(pid);
+    }
+    if ((newProcess || reusedPid) && eventPpid != null) lineage.set(pid, eventPpid);
+    else remember(pid, eventPpid);
+    if (startNs) startNsByPid.set(pid, startNs);
     if (event.kind === 'exec_failed') {
       // A program that never started (missing, or not executable). Shown as
       // its own line, under the command whose process tried it: a shell that
@@ -162,9 +192,10 @@ export function fold(events) {
         started_ns: event.timestamp_ns ?? null, process_start_ns: typeof event.process_start_ns === 'string' ? event.process_start_ns : null,
         ended_ns: event.timestamp_ns ?? null, exit_code: null, signal: null, parent_event_id: owner ? owner.event_id : null,
         exec_failed: true, errno: typeof event.errno === 'number' ? event.errno : null,
+        _order: orderIndex, _endedOrder: null,
       };
       // The forked child that only tried this: its exit closes this line.
-      if (!owner) byPid.set(pid, entry);
+      if (!owner) { byPid.set(pid, entry); recordHistory(pid, entry); }
       commands.push(entry);
       continue;
     }
@@ -198,8 +229,11 @@ export function fold(events) {
       // Set by the caller once parents are known; a child of a command the
       // agent ran is shown nested under it rather than as its own step.
       parent_event_id: null,
+      _order: orderIndex,
+      _endedOrder: null,
     };
     byPid.set(pid, entry);
+    recordHistory(pid, entry);
     commands.push(entry);
   }
 
@@ -208,16 +242,32 @@ export function fold(events) {
   // upward rather than taking a single hop, so a folded parent hands its
   // children to the nearest ancestor that survived. A process whose parent ran
   // outside this window is genuinely unattributed and stays at the top level.
+  const findParent = (ancestorPid, child) => {
+    const list = historyByPid.get(ancestorPid);
+    if (!list?.length) return null;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const candidate = list[i];
+      if (candidate === child) continue;
+      if (candidate._order > child._order) continue;
+      if (candidate._endedOrder != null && candidate._endedOrder < child._order) continue;
+      return candidate;
+    }
+    return null;
+  };
   for (const entry of commands) {
     if (entry.parent_event_id != null) continue;   // a failed exec already under the command that tried it
     let ancestor = entry.ppid;
     const seen = new Set([entry.pid]);
     while (ancestor != null && !seen.has(ancestor)) {
-      const parent = byPid.get(ancestor);
-      if (parent && parent !== entry) { entry.parent_event_id = parent.event_id; break; }
+      const parent = findParent(ancestor, entry);
+      if (parent) { entry.parent_event_id = parent.event_id; break; }
       seen.add(ancestor);
       ancestor = lineage.has(ancestor) ? lineage.get(ancestor) : null;
     }
+  }
+  for (const entry of commands) {
+    delete entry._order;
+    delete entry._endedOrder;
   }
 
   // `sh -c "node -e X"` forks a `node -e X`. Two processes, one action -- the
@@ -634,19 +684,28 @@ function describeClause(clause) {
     let at = -1; let quote = null;
     for (let i = 0; i < clause.length; i += 1) {
       const ch = clause[i];
-      if (quote) { if (ch === quote) quote = null; continue; }
+      if (quote) {
+        if (quote === '"' && ch === '\\' && i + 1 < clause.length) { i += 1; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < clause.length) { i += 1; continue; }
       if (ch === '"' || ch === "'") { quote = ch; continue; }
       if (ch !== '>') continue;
       // `2>&1` copies a descriptor; it writes no file, and `&1` is not a name.
       if (clause.slice(i).match(/^>&?\d+(?=\s|$)/)) continue;
-      at = i + 1; break;
-    }
-    if (at !== -1) {
-      while (clause[at] === '>' || clause[at] === ' ' || clause[at] === '\t') at += 1;
+      let t = i + 1;
+      while (clause[t] === '>' || clause[t] === ' ' || clause[t] === '\t') t += 1;
       // `>|` is the noclobber override: the same write as `>`, one more
       // character, and the `|` is the operator rather than part of the name.
-      if (clause[at] === '|') at += 1;
-      while (clause[at] === ' ' || clause[at] === '\t') at += 1;
+      if (clause[t] === '|') t += 1;
+      while (clause[t] === ' ' || clause[t] === '\t') t += 1;
+      const target = shellWordAt(clause, t);
+      // Null-device redirects discard output, while other descriptors may write files.
+      if (/^\/dev\/null$|^nul$/i.test(target ?? '')) continue;
+      at = t; break;
+    }
+    if (at !== -1) {
       const target = shellWordAt(clause, at);
       if (target) return `wrote ${shortPath(target)}`;
     }
@@ -707,9 +766,25 @@ function describeClause(clause) {
     case 'chmod': return last ? `changed permissions on ${shortPath(last)}` : null;
     case 'cat': return first ? `read ${plain.map(shortPath).slice(0, 3).join(', ')}` : null;
     case 'head': case 'tail': {
-      if (!last) return null;
-      const count = args.find((arg) => /^-\d+$/.test(arg))?.slice(1) ?? args[args.indexOf('-n') + 1];
-      return `read the ${prog === 'head' ? 'first' : 'last'}${count && /^\d+$/.test(count) ? ` ${count}` : ''} lines of ${shortPath(last)}`;
+      let count = null;
+      const files = [];
+      let stopOpts = false;
+      for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i];
+        if (!stopOpts && arg === '--') { stopOpts = true; continue; }
+        if (!stopOpts && arg.startsWith('-')) {
+          if (/^-\d+$/.test(arg)) count = arg.slice(1);
+          else if (/^-n\d+$/.test(arg)) count = arg.slice(2);
+          else if (/^--lines=\d+$/.test(arg)) count = arg.slice('--lines='.length);
+          else if ((arg === '-n' || arg === '--lines') && /^\d+$/.test(args[i + 1] ?? '')) { count = args[i + 1]; i += 1; }
+          else if ((arg === '-n' || arg === '--lines' || arg === '-c' || arg === '--bytes') && i + 1 < args.length) i += 1;
+          continue;
+        }
+        files.push(arg);
+      }
+      const target = files.at(-1);
+      if (!target) return null;
+      return `read the ${prog === 'head' ? 'first' : 'last'}${count ? ` ${count}` : ''} lines of ${shortPath(target)}`;
     }
     case 'grep': case 'rg': case 'egrep': case 'fgrep': return describeSearch(words);
     case 'find': return describeFind(words);
@@ -784,7 +859,7 @@ function describeClause(clause) {
       if (!script) return null;
       if (script === 'install' || script === 'i' || script === 'ci' || script === 'add') return 'installed dependencies';
       if (script === 'test') return 'ran the test script';
-      if ((prog === 'npm' || prog === 'bun') && (script === 'exec' || script === 'x')) {
+      if (script === 'exec' || script === 'x') {
         const at = words.indexOf(script);
         return words[at + 1] ? `ran ${words[at + 1]} (via ${prog} exec)` : null;
       }

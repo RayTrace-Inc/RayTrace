@@ -7,6 +7,7 @@
 // actually happened, and what that set up next. No model is asked and
 // nothing is rerun; the "why" is a reading of the sequence, labelled as such.
 import type { CallCategory, CallVerification, Trace, TraceEvent } from './types';
+import { isStructuredToolError } from './trace-utils.ts';
 
 const CATEGORY_LABEL: Record<CallCategory, string> = {
   read: 'Read', search: 'Search', write: 'Write', edit: 'Edit', delete: 'Delete / move', run: 'Run', test: 'Test',
@@ -39,7 +40,7 @@ function reportedResult(events: TraceEvent[], callId: string): Reported {
     // (trace-utils' blockText).
     const blocks = Array.isArray(content) && content.length > 0 && content.every((part) => part?.type === 'text' && typeof part.text === 'string');
     output = typeof content === 'string' ? content : blocks ? content.map((part) => part.text).join('\n') : JSON.stringify(content ?? '');
-    isError = raw.is_error === true || raw.status === 'failed';
+    isError = raw.is_error === true || raw.status === 'failed' || isStructuredToolError(content);
     const codeVal = typeof raw.exit_code === 'number' ? raw.exit_code : (content && typeof content === 'object' && typeof content.exit_code === 'number' ? content.exit_code : null);
     if (typeof codeVal === 'number') explicitCode = codeVal;
   } catch { /* unreadable */ }
@@ -130,7 +131,7 @@ export function scoreCall(trace: Trace, call: CallVerification, index: number, c
   if (call.reported_check && call.reported_check !== 'agrees') { score += 25; reasons.push('What the agent was told differs from what the sandbox saw'); }
   const spawned = call.descendant_count ?? call.descendants?.length ?? 0;
   if (spawned > 1) { score += Math.min(15, spawned); reasons.push(`Ran ${spawned} processes underneath it`); }
-  if ((reported.state === 'failed' || reported.state === 'rejected') && index + 1 < calls.length) { score += 12; reasons.push('The run changed course after this step'); }
+  if ((reported.state === 'failed' || reported.state === 'rejected') && calls.slice(index + 1).some(later => later.exchange_id !== call.exchange_id)) { score += 12; reasons.push('The run changed course after this step'); }
   const uses = downstreamUses(trace, calls, index);
   if (uses) { score += Math.min(18, uses * 6); reasons.push(`${uses} later step${uses === 1 ? '' : 's'} built on what it produced`); }
   if (index === calls.length - 1 && calls.length > 1) { score += 5; reasons.push('Last step before the final answer'); }
@@ -184,7 +185,9 @@ export function storyFor(trace: Trace, call: CallVerification): Story {
   if (said) trigger.push({ kind: 'agent', text: clip(said, 300) });
   // What the previous call handed back, when there was one worth quoting.
   const previous = index > 0 ? calls[index - 1] : null;
-  const prevResult = previous ? reportedResult(trace.events, previous.call_id) : null;
+  // Sibling calls were proposed together, before either result was available.
+  const sibling = previous && previous.exchange_id === call.exchange_id;
+  const prevResult = previous && !sibling ? reportedResult(trace.events, previous.call_id) : null;
   if (previous && prevResult && (prevResult.state !== 'ok' || prevResult.output.trim())) {
     trigger.push({ kind: 'result', step: index, text: clip(prevResult.output, 260) || `Step #${index} ${prevResult.state}` });
   }
@@ -212,6 +215,8 @@ export function storyFor(trace: Trace, call: CallVerification): Story {
 
   const why = prevResult && (prevResult.state === 'failed' || prevResult.state === 'rejected')
     ? `Step #${index} had just ${prevResult.state === 'rejected' ? 'been refused' : 'failed'} as the agent heard it, so this reads as a reaction to that result rather than a planned first move.`
+    : sibling
+      ? `The agent proposed this step in the same response as step #${index}, before seeing its result.`
     : said
       ? `The agent said, just before proposing it: “${clip(said, 180)}” That is its own account, not private reasoning.`
       : index <= 0

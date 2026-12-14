@@ -125,3 +125,62 @@ test('a named write tool is placed as a write, not left unplaced', async () => {
   assert.equal(callCategory('write_file', { path: 'src/app.js' }).category, 'write');
   assert.equal(callCategory('edit_file', { path: 'src/app.js' }).category, 'edit');
 });
+
+test('OpenCode, Gemini, and Hermes native file writers are not downgraded to in_agent without observation', async () => {
+  const mkRows = (toolName, args) => ([
+    {
+      span_id: `ex-${toolName}-1`,
+      trace_id: `tr-${toolName}`,
+      session_id: 'rtp-' + '7'.repeat(32),
+      provider: 'openai',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-13T18:00:00Z',
+      completed_at: '2026-12-13T18:00:01Z',
+      promptTitle: 'Edit files',
+      request: { payload: { model: 'qwen3', messages: [{ role: 'user', content: 'Edit files' }] } },
+      response: { payload: { status: 'completed', output: [{ type: 'function_call', call_id: `c-${toolName}`, name: toolName, arguments: JSON.stringify(args) }] } },
+    },
+    {
+      span_id: `ex-${toolName}-2`,
+      trace_id: `tr-${toolName}`,
+      session_id: 'rtp-' + '7'.repeat(32),
+      provider: 'openai',
+      route: '/v1/chat/completions',
+      timestamp: '2026-12-13T18:00:02Z',
+      completed_at: '2026-12-13T18:00:03Z',
+      promptTitle: 'Edit files',
+      request: {
+        payload: {
+          model: 'qwen3',
+          messages: [
+            { role: 'user', content: 'Edit files' },
+            { type: 'function_call', call_id: `c-${toolName}`, name: toolName, arguments: JSON.stringify(args) },
+            { type: 'function_call_output', call_id: `c-${toolName}`, output: 'ok' },
+          ],
+        },
+      },
+      response: { payload: { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }] } },
+    },
+  ]);
+
+  for (const [toolName, args, expectedStatus] of [
+    ['write_file', { path: 'src/a.js', content: 'x' }, null],
+    ['edit_file', { file_path: 'src/a.js', content: 'x' }, null],
+    ['create_file', { path: 'src/a.js', content: 'x' }, null],
+    ['patch', { path: 'src/a.js', diff: '' }, null],
+    ['str_replace_editor', { command: 'str_replace', path: 'src/a.js' }, null],
+    ['str_replace_editor', { command: 'view', path: 'src/a.js' }, 'in_agent'],
+  ]) {
+    const rows = mkRows(toolName, args);
+    const db = {
+      exchangeRows: async () => rows,
+      divergence: async () => [],
+      descendants: async () => [],
+      fileTargetsForCalls: async () => new Map(),
+      snapshotsForCalls: async () => new Map(),
+    };
+    const [trace] = await readTraces(db, { includeHistory: true });
+    const call = trace.callVerifications[0];
+    assert.equal(call.status, expectedStatus, `${toolName} (${JSON.stringify(args)}) status`);
+  }
+});

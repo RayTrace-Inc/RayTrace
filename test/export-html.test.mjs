@@ -271,3 +271,13 @@ test('HTML and Markdown exports omit Call ID badges on non-tool Reasoning phase 
   assert.doesNotMatch(md, /\*\*Call ID:\*\* `rs_123`/);
   assert.doesNotMatch(md, /\*\*Call ID:\*\* `msg_123`/);
 });
+
+test('HTML preserves JSON text including exact IDs, repeated keys and whitespace', () => {
+  const json = '{"id":9223372036854775807, "tag":"<first>","tag":"second"}';
+  const html = formatTraceHtml(sampleTrace({
+    promptRaw: json, answer: json,
+    events: [{ kind: 'test', title: 'Tool result: bash', raw: JSON.stringify({ output: json }) }],
+  }));
+  assert.equal(html.split(escapeHtml(json)).length - 1, 3);
+  assert.ok(!html.includes('9223372036854776000'));
+});

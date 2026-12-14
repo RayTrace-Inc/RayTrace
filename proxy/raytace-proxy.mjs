@@ -1326,4 +1326,13 @@ startSandboxBridge({
   proxyUrl: () => `http://127.0.0.1:${server.address()?.port || port}`,
   recordExternalAccess: (entry) => db.recordExternalAccess(entry),
 });
-for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });
+let closing = false;
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => {
+  if (closing) return;
+  closing = true;
+  try {
+    gvisorForwarder?.stop();
+    await Promise.race([playground.close({ interrupt: true }), new Promise((r) => setTimeout(r, 2000))]);
+    db.close();
+  } finally { process.exit(0); }
+});

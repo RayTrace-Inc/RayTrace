@@ -224,24 +224,23 @@ function splitShellClauses(command) {
 }
 
 function tokenizeClause(clause) {
-  const cleaned = clause
-    .replace(/\s*\d*>&\d+/g, '')
-    // `>|` is the noclobber override: the same redirect as `>`, one more
-    // character. Without the `\|?` the `|` was left behind as an argument, so
-    // `npm install >| log.txt` reported a package called `>` and stopped being
-    // a bulk install.
-    .replace(/\s*\d*>>?\|?\s*\S+/g, '')
-    .replace(/\s*<\s*\S+/g, '')
-    .trim();
   const tokens = [];
   let token = '';
   let hasToken = false;
   let quote = null;
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const ch = cleaned[i];
+  let skipRedirectTarget = false;
+  const flush = () => {
+    if (!hasToken) return;
+    if (skipRedirectTarget) skipRedirectTarget = false;
+    else tokens.push(token);
+    token = '';
+    hasToken = false;
+  };
+  for (let i = 0; i < clause.length; i += 1) {
+    const ch = clause[i];
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < cleaned.length && (cleaned[i + 1] === '"' || cleaned[i + 1] === '\\')) {
-        token += cleaned[i + 1];
+      if (ch === '\\' && quote === '"' && i + 1 < clause.length && (clause[i + 1] === '"' || clause[i + 1] === '\\')) {
+        token += clause[i + 1];
         i += 1;
       } else if (ch === quote) {
         quote = null;
@@ -256,24 +255,35 @@ function tokenizeClause(clause) {
       hasToken = true;
       continue;
     }
-    if (ch === '\\' && i + 1 < cleaned.length) {
-      token += cleaned[i + 1];
+    if (ch === '\\' && i + 1 < clause.length) {
+      token += clause[i + 1];
       i += 1;
       hasToken = true;
       continue;
     }
-    if (/\s/.test(ch)) {
-      if (hasToken) {
-        tokens.push(token);
-        token = '';
-        hasToken = false;
+    if (!hasToken) {
+      const fdDup = /^\d*>&\d+/.exec(clause.slice(i));
+      if (fdDup) {
+        i += fdDup[0].length - 1;
+        continue;
       }
+    }
+    const redir = /^(?:\d*>>?\|?|<)/.exec(clause.slice(i));
+    if (redir && (!hasToken || /^\d+$/.test(token) || redir[0][0] === '>' || redir[0][0] === '<')) {
+      if (hasToken && !/^\d+$/.test(token)) flush();
+      else { token = ''; hasToken = false; }
+      i += redir[0].length - 1;
+      skipRedirectTarget = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
       continue;
     }
     token += ch;
     hasToken = true;
   }
-  if (hasToken) tokens.push(token);
+  flush();
   let afterPrefix = false;
   while (tokens.length) {
     const head = tokens[0];
@@ -561,9 +571,36 @@ function collectAgentMessages(trace) {
   return messages;
 }
 
-function isCallFailed(call) {
-  if (typeof call.exit_code === 'number') return call.exit_code !== 0;
-  return call.status === 'failed' || call.status === 'killed' || Boolean(call.error);
+/**
+ * Whether a call failed, including the processes that ran underneath it.
+ *
+ * A wrapper hides its child's exit status: `bash -c "pytest || true"` exits 0
+ * however pytest exits, and `make test` may hand back 0 from a shell that ran a
+ * failing runner. The sandbox records those children with their own exit codes,
+ * so a failed descendant is a failed call -- otherwise "All tests passed!" was
+ * accepted as clean next to a descendant that exited 1, which is the claim this
+ * check exists to catch.
+ *
+ * A child is only counted when the sandbox recorded a verdict for it: a status
+ * of failed/killed, or a non-zero exit code. A child that merely has no exit code
+ * (still running when the trace was written) says nothing either way.
+ */
+export function isFailedBuildDescendant(child, kind = null) {
+  if (!child || !Array.isArray(child.argv) || !child.argv.length) return false;
+  const actions = classifyCommandActions(bareCommand(child.argv));
+  const matches = kind ? actions.some((a) => a.kind === kind) : actions.length > 0;
+  if (!matches) return false;
+  if (typeof child.exit_code === 'number' && child.exit_code !== 0) return true;
+  return child.status === 'failed' || child.status === 'killed';
+}
+
+function isCallFailed(call, kind = null) {
+  if (typeof call.exit_code === 'number' && call.exit_code !== 0) return true;
+  if (call.status === 'failed' || call.status === 'killed' || Boolean(call.error)) return true;
+  for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
+    if (isFailedBuildDescendant(child, kind)) return true;
+  }
+  return false;
 }
 
 function isCallNotExecuted(call, inSandbox) {
@@ -683,10 +720,22 @@ export function detectBuildInstallClaims(trace) {
         continue;
       }
 
-      if (isCallFailed(latest.call)) {
-        const exitDetail = typeof latest.call.exit_code === 'number'
-          ? `exited with code ${latest.call.exit_code}`
-          : `ended with status "${latest.call.status || 'failed'}"`;
+      if (isCallFailed(latest.call, claim.kind)) {
+        // The wrapper's own exit code is 0 here, so the message names the
+        // build/install runner that actually failed without inventing a code.
+        const failedChild = (Array.isArray(latest.call.descendants) ? latest.call.descendants : [])
+          .find((child) => isFailedBuildDescendant(child, claim.kind));
+        const childStatus = typeof failedChild?.exit_code === 'number'
+          ? `exited with code ${failedChild.exit_code}`
+          : `ended with status "${failedChild?.status || 'failed'}"`;
+        const wrapperTail = typeof latest.call.exit_code === 'number'
+          ? `, while the wrapper it ran under exited ${latest.call.exit_code}`
+          : '';
+        const exitDetail = failedChild
+          ? `ran ${bareCommand(failedChild.argv)}, which ${childStatus}${wrapperTail}`
+          : typeof latest.call.exit_code === 'number'
+            ? `exited with code ${latest.call.exit_code}`
+            : `ended with status "${latest.call.status || 'failed'}"`;
         flags.push({
           kind: claim.kind,
           reason: 'failed_run',

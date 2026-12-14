@@ -45,6 +45,44 @@ const MARKER = /\[REDACTED:[a-z0-9_]+\]/i;
  * matches context around it (a header name, an assignment); otherwise the
  * whole match is the secret.
  */
+/**
+ * Fixed-prefix provider tokens (#728). One list for both redactors: the trace
+ * masks each as `[REDACTED:<type>]` and `raytrace report` reuses the patterns.
+ * Short generic prefixes (`key-`, `fc-`, `ico-`, `SK`, `xai-`, `pat.`) must start
+ * a word of their own: `\b` also matches after a hyphen, which would take the
+ * hash in a cache name like `cache-key-<md5>`.
+ */
+export const PROVIDER_TOKENS = [
+  ['docker_hub_token', /\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{27,}(?![A-Za-z0-9_-])/g],
+  // GitLab tokens other than `glpat-`: runner, deploy, CI job, trigger, feed, mail, SCIM, OAuth app secret.
+  ['gitlab_token', /\bgl(?:rt|rtr|dt|cbt|ptt|ft|imt|soat|oas)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g],
+  ['posthog_key', /\bphx_[A-Za-z0-9_]{43}\b/g],
+  ['sonarqube_token', /\bsq[pua]_[a-f0-9]{40}\b/g],
+  ['buildkite_token', /\bbkua_[a-f0-9]{40}\b/g],
+  ['rubygems_key', /\brubygems_[a-f0-9]{48}\b/g],
+  ['flyio_token', /\bfo1_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g],
+  ['flyio_token', /\bfm(?:1[ar]|2)_[A-Za-z0-9+/]{100,}={0,3}/g],
+  ['langsmith_key', /\blsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10}\b/g],
+  ['notion_token', /\bntn_[A-Za-z0-9]{40,}\b/g],
+  ['grafana_cloud_token', /\bglc_[A-Za-z0-9+/]{32,400}={0,2}(?![A-Za-z0-9+/=])/g],
+  ['dynatrace_token', /\bdt0c01\.[A-Z0-9]{24}\.[A-Z0-9]{64}\b/g],
+  ['readme_key', /\brdme_[a-z0-9]{70}\b/g],
+  ['prefect_key', /\bpnu_[A-Za-z0-9]{36}\b/g],
+  ['infracost_key', /(?<![A-Za-z0-9_-])ico-[A-Za-z0-9]{32}\b/g],
+  ['scalingo_token', /\btk-us-[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])/g],
+  ['frameio_token', /\bfio-u-[A-Za-z0-9_=-]{64}(?![A-Za-z0-9_=-])/g],
+  ['flutterwave_key', /\bFLWSECK(?:_TEST)?-[a-f0-9]{32}-X\b/g],
+  ['cloudflare_origin_ca_key', /\bv1\.0-[a-f0-9]{24}-[a-f0-9]{146}\b/g],
+  ['twilio_api_key', /(?<![A-Za-z0-9_-])SK[0-9a-fA-F]{32}\b/g],
+  ['typeform_token', /\btfp_[A-Za-z0-9_.=-]{59}(?![A-Za-z0-9_.=-])/g],
+  ['harness_token', /(?<![A-Za-z0-9_-])(?:pat|sat)\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9]{24}\.[A-Za-z0-9]{20}\b/g],
+  ['circleci_token', /\bCCIPAT_[A-Za-z0-9]{22}_[a-f0-9]{40}\b/g],
+  ['e2b_api_key', /\be2b_[A-Za-z0-9]{40}\b/g],
+  ['firecrawl_key', /(?<![A-Za-z0-9_-])fc-[a-f0-9]{32}\b/g],
+  ['xai_api_key', /(?<![A-Za-z0-9_-])xai-[A-Za-z0-9]{80}\b/g],
+  ['mailgun_key', /(?<![A-Za-z0-9_-])key-[a-f0-9]{32}\b/g],
+];
+
 export const DEFAULT_RULES = [
   {
     type: 'private_key',
@@ -92,13 +130,13 @@ export const DEFAULT_RULES = [
   // Typed `secret`, like the curl `-H "Cookie: ..."` value in redactFlagSecrets.
   {
     type: 'secret',
-    pattern: /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi,
+    pattern: /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{1,})/gi,
     group: 2,
     test: (value) => /[^=\s;]=[^=\s;]/.test(value),
   },
   {
     type: 'secret',
-    pattern: /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi,
+    pattern: /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{1,})/gi,
     group: 2,
   },
   { type: 'github_token', pattern: /\bgithub_pat_[A-Za-z0-9_]{60,255}\b/g },
@@ -115,6 +153,8 @@ export const DEFAULT_RULES = [
   { type: 'npm_token', pattern: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { type: 'huggingface_token', pattern: /\bhf_[A-Za-z0-9]{30,}\b/g },
   { type: 'sendgrid_key', pattern: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g },
+  { type: 'hubspot_token', pattern: /\bpat-(?:na1|eu1|ap1)-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
+  { type: 'airtable_token', pattern: /\bpat[A-Za-z0-9]{14}\.[a-f0-9]{64}\b/g },
   { type: 'digitalocean_token', pattern: /\bdo[opr]_v1_[a-f0-9]{64}\b/g },
   { type: 'doppler_token', pattern: /\bdp\.(?:st|ct|sa|pt|scim)\.(?:[a-z0-9_-]+\.)?[A-Za-z0-9_-]{24,}\b/g },
   { type: 'grafana_token', pattern: /\bglsa_[A-Za-z0-9]{32}_[a-f0-9]{8}\b/g },
@@ -131,13 +171,26 @@ export const DEFAULT_RULES = [
   { type: 'tavily_api_key', pattern: /\btvly-[A-Za-z0-9-]{20,}\b/g },
   { type: 'tailscale_key', pattern: /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g },
   { type: 'resend_api_key', pattern: /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g },
+  { type: 'onepassword_token', pattern: /\bops_eyJ[A-Za-z0-9+/]{100,}={0,3}(?![A-Za-z0-9+/=_-])/g },
+  { type: 'newrelic_api_key', pattern: /\bNRAK-[A-Z0-9]{27}\b/g },
+  { type: 'axiom_token', pattern: /\bxa[ap]t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
+  { type: 'vercel_token', pattern: /\bvcp_[A-Za-z0-9]{48,}\b/g },
+  { type: 'vercel_integration_token', pattern: /\bvc[ki]_[A-Za-z0-9]{48,}\b/g },
+  { type: 'brevo_api_key', pattern: /\bx(?:key|smtp)sib-[a-f0-9]{64}-[A-Za-z0-9]{16}\b/g },
+  { type: 'cerebras_api_key', pattern: /(?<![A-Za-z0-9_-])csk-[A-Za-z0-9]{48}\b/g },
+  { type: 'aws_bedrock_key', pattern: /\bABSK[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=_-])/g },
+  { type: 'jfrog_reference_token', pattern: /\bcmVmdGtuOjAxOj[A-Za-z0-9+/=_-]{40,}(?![A-Za-z0-9+/=_-])/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
+  { type: 'launchdarkly_sdk_key', pattern: /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
   { type: 'vault_token', pattern: /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, test: (match) => /\d/.test(match) },
   // Also inside the Bot API URL, where it follows `bot` with no word boundary:
   // api.telegram.org/bot<token>/sendMessage, api.telegram.org/file/bot<token>/...
   { type: 'telegram_bot_token', pattern: /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g },
   { type: 'discord_webhook', pattern: /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g },
+  { type: 'google_chat_webhook', pattern: /https:\/\/chat\.googleapis\.com\/v1\/spaces\/[A-Za-z0-9_-]+\/messages\?[^\s"'`<>]*\btoken=[A-Za-z0-9_.%-]+(?:&[^\s"'`<>]*)?/g },
+  { type: 'teams_webhook', pattern: /https:\/\/[A-Za-z0-9-]+\.webhook\.office\.com\/webhookb2\/[A-Za-z0-9-]+@[A-Za-z0-9-]+\/IncomingWebhook\/[A-Za-z0-9]+\/[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)?/g },
+  { type: 'modrinth_token', pattern: /\bmrp_[A-Za-z0-9]{27,}\b/g },
   { type: 'google_oauth_token', pattern: /\bya29\.[A-Za-z0-9_-]{30,}/g },
   { type: 'atlassian_token', pattern: /\bATATT3xFfGF0[A-Za-z0-9_-]{30,}\b/g },
   { type: 'figma_token', pattern: /\bfigd_[A-Za-z0-9_-]{32,}\b/g },
@@ -145,15 +198,20 @@ export const DEFAULT_RULES = [
   { type: 'render_api_key', pattern: /\brnd_[A-Za-z0-9]{24,}\b/g },
   { type: 'netlify_token', pattern: /\bnfp_[A-Za-z0-9]{32,}\b/g },
   { type: 'stripe_key', pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
+  { type: 'elevenlabs_api_key', pattern: /\bsk_[a-f0-9]{48}\b/g },
+  { type: 'neon_api_key', pattern: /\bnapi_[A-Za-z0-9]{40,}\b/g },
+  { type: 'octopus_api_key', pattern: /\bAPI-[A-Z0-9]{26}\b/g },
   { type: 'stripe_key', pattern: /\bwhsec_[A-Za-z0-9]{16,}\b/g },
   { type: 'slack_token', pattern: /\b(?:xoxe(?:\.xox[bp])?|xox[abposr])-[A-Za-z0-9-]{10,}/g },
   { type: 'terraform_cloud_token', pattern: /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_-]{60,}\b/g },
   { type: 'dropbox_token', pattern: /\bsl\.(?:u\.)?[A-Za-z0-9_-]{80,}\b/g },
   { type: 'clojars_token', pattern: /\bCLOJARS_[a-f0-9]{60}\b/g },
-  { type: 'slack_webhook', pattern: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g },
+  { type: 'slack_webhook', pattern: /https:\/\/hooks\.slack\.com\/(?:services|triggers)\/[A-Za-z0-9/_-]{20,}/g },
+  { type: 'zapier_webhook', pattern: /https:\/\/hooks\.zapier\.com\/hooks\/catch\/\d+\/[A-Za-z0-9]{6,}\/?/g },
   { type: 'age_secret_key', pattern: /\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b/g },
   { type: 'square_token', pattern: /\bsq0(?:atp|csp)-[A-Za-z0-9_-]{22,}\b/g },
   { type: 'mapbox_token', pattern: /\bsk\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\b/g },
+  ...PROVIDER_TOKENS.map(([type, pattern]) => ({ type, pattern })),
   { type: 'aws_access_key_id', pattern: /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g },
   {
     type: 'aws_secret_access_key',
@@ -163,7 +221,24 @@ export const DEFAULT_RULES = [
   { type: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
   {
     type: 'authorization',
-    pattern: /(\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})/gi,
+    // `Authorization: <scheme> credentials`. The scheme is a vendor's word:
+    // `Bearer`, `Basic`, `SSWS` (Okta), `ApiKey`, `Token`, `Bot`, `Digest`,
+    // `Negotiate`, `AWS4-HMAC-…`. It is still a list, because "any word" is not
+    // selective enough to run over everything RayTrace stores -- source code and
+    // prose are full of the shape:
+    //
+    //   const authorization = await getAuthorizationHeader(req);
+    //   authorization = new AuthorizationConfig({});
+    //
+    // both of which read as `scheme` + `credential` to an any-word rule. An
+    // unknown scheme is caught by the entropy gate below instead.
+    //
+    // The word before the header name must not be the tail of a longer
+    // identifier -- `getAuthorization` is not `Authorization`. `$` is not
+    // excluded from that lookbehind: `$authorization = "Bearer …"` (PHP, shell)
+    // is a real credential that `main` masks, and with the scheme list an
+    // assignment to `new AuthorizationService(...)` matches no scheme anyway.
+    pattern: /((?<!\w)Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+)([A-Za-z0-9._~+/=:-]{8,})/gi,
     group: 2,
   },
   { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
@@ -282,6 +357,14 @@ function secretPrefixStart(text, identEnd, floor) {
   return midMatchStart;
 }
 
+const quoteOpensValue = (text, j, n) => {
+  if (j >= n || !isQuote(text.charCodeAt(j)) || j + 1 >= n) return false;
+  if (isSpace(text.charCodeAt(j + 1), text, j + 1)) return false;
+  let s = j + 1;
+  while (s < n && ';|&)<>,'.includes(text[s])) s += 1;
+  return !(s > j + 1 && (s === n || isSpace(text.charCodeAt(s), text, s) || isQuote(text.charCodeAt(s))));
+};
+
 /** Linear O(N) assignment-secret redactor. Every character is visited at most
  * once backward (bounded by `scanFloor`) and at most once forward. */
 function redactAssignments(text, bump) {
@@ -317,7 +400,16 @@ function redactAssignments(text, bump) {
     while (j < n && isSpace(text.charCodeAt(j), text, j)) j += 1;
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    if (j < n && isQuote(text.charCodeAt(j))) j += 1;
+    const slashes = j - qStart;
+    // A quote opens a value only when something is directly inside it. In
+    // `grep "token=" .env.example` the quote comes right after `=` and the next
+    // character is a space, so that quote closes the shell word -- reading it as
+    // an opening quote swallowed `.env.example && rm -rf build && echo "done"`,
+    // and hiding an `rm -rf` is worse than the gap being fixed. A shell
+    // separator (`;`, `&`, `|`, `)`, `<`, `>`) after the quote means the same.
+    const opensValue = quoteOpensValue(text, j, n);
+    const openQuote = opensValue ? text.charCodeAt(j) : 0;
+    if (openQuote) j += 1;
     else j = qStart;
 
     const valStart = j;
@@ -327,7 +419,32 @@ function redactAssignments(text, bump) {
       continue;
     }
     let valEnd = valStart;
-    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (openQuote) {
+      let closed = false;
+      while (valEnd < n) {
+        const vc = text.charCodeAt(valEnd);
+        if (vc === 10 || vc === 13) break;
+        if (slashes === 0) {
+          if (vc === openQuote) { closed = true; break; }
+          if (vc === 92) break;
+        } else if (vc === 92) {
+          let s = 1;
+          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+            closed = true;
+            break;
+          }
+          break;
+        }
+        valEnd += 1;
+      }
+      if (!closed) {
+        valEnd = valStart;
+        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      }
+    } else {
+      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    }
     if (valEnd - valStart < 8) {
       scanFloor = opEnd;
       pos = opEnd;
@@ -430,8 +547,11 @@ function redactSpacedFlags(text, bump) {
     // An optional quote, JSON-escaped or not, then the value.
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
-    const quoted = j < n && isQuote(text.charCodeAt(j));
-    if (quoted) j += 1;
+    const slashes = j - qStart;
+    const opensValue = quoteOpensValue(text, j, n);
+    const openQuote = opensValue ? text.charCodeAt(j) : 0;
+    const quoted = Boolean(openQuote);
+    if (openQuote) j += 1;
     else j = qStart;
     const valStart = j;
     // Already masked: the marker's `]` would otherwise end the value early.
@@ -440,7 +560,32 @@ function redactSpacedFlags(text, bump) {
     // --password as a boolean. Same rule as FLAG_SECRET in src/report.mjs.
     if (text.charCodeAt(valStart) === 45) continue;
     let valEnd = valStart;
-    while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    if (openQuote) {
+      let closed = false;
+      while (valEnd < n) {
+        const vc = text.charCodeAt(valEnd);
+        if (vc === 10 || vc === 13) break;
+        if (slashes === 0) {
+          if (vc === openQuote) { closed = true; break; }
+          if (vc === 92) break;
+        } else if (vc === 92) {
+          let s = 1;
+          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+            closed = true;
+            break;
+          }
+          break;
+        }
+        valEnd += 1;
+      }
+      if (!closed) {
+        valEnd = valStart;
+        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+      }
+    } else {
+      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+    }
     if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
     // A flag whose name says pass/pwd gets the loose test; so does one that can
@@ -469,7 +614,55 @@ function redactSpacedFlags(text, bump) {
  * usernames like `git@` or `oauth2@` stay readable. Scanned linearly so long
  * runs without `@` or `:` cannot backtrack.
  */
+/**
+ * The index just past a run of backslashes that starts at `at`, and whether that
+ * run escapes what follows.
+ *
+ * One backslash escapes the next character. An even run (`\\`) is a literal
+ * backslash that escapes nothing, so the character after it is live. Reading a
+ * run as "escaped" no matter how long it is made `\\"` look like a quoted
+ * value's opening quote when the layer that produced it had already escaped the
+ * backslash -- a shell wrapper (`bash -c "..."`) or a tool call whose
+ * `arguments` are a JSON string of a JSON string. Both redactors then read a
+ * value that was not there and left the secret in place.
+ */
+function backslashRun(text, at, end) {
+  let k = at;
+  while (k < end && text.charCodeAt(k) === 92) k += 1;
+  return { next: k, escapes: (k - at) % 2 === 1 };
+}
+
+/** Whether `at` opens a quote, counting the escaping backslashes in front of it. */
+function opensQuoteAt(text, at, end, isQuote) {
+  if (at >= end) return 0;
+  const c = text.charCodeAt(at);
+  if (isQuote(c)) return 1;
+  if (c !== 92) return 0;
+  const run = backslashRun(text, at, end);
+  // Either escaping is an opening quote as far as *reading a value* goes: `\"`
+  // is an escaped quote, `\\"` is a literal backslash and then a live quote.
+  // Both mean "the value starts at a quote", and the caller only wants to know
+  // how many characters to step over to reach it. The length is returned, so a
+  // two-backslash run reports 3 (`\\` then the quote).
+  if (run.next >= end || !isQuote(text.charCodeAt(run.next))) return 0;
+  return run.next - at + 1;
+}
+
+
+/** Whether the quote at `at` is the one that closes a value opened at `quote`. */
+function closesQuoteAt(text, at, end, isQuote, quote) {
+  if (at >= end) return false;
+  const c = text.charCodeAt(at);
+  if (quote ? c === quote : isQuote(c)) return true;
+  if (c !== 92) return false;
+  const run = backslashRun(text, at, end);
+  if (!run.escapes || run.next >= end) return false;
+  const next = text.charCodeAt(run.next);
+  return quote ? next === quote : isQuote(next);
+}
+
 function redactBasicAuth(text, bump) {
+  if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
   const CODE_SPACE = (c) => c === 32 || c === 9 || c === 10 || c === 13;
   const CODE_AT = 64;
@@ -481,7 +674,7 @@ function redactBasicAuth(text, bump) {
   const CODE_DOLLAR = 36;
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
-  const FLAGS = ['-u', '--user', '--proxy-user'];
+  const FLAGS = ['-u', '-U', '--user', '--proxy-user'];
   // curl and wget may be reached through an absolute path (`/usr/bin/curl`),
   // a `.exe` suffix or quotes, and through a short list of words that only wrap
   // a command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -489,14 +682,23 @@ function redactBasicAuth(text, bump) {
   // the password readable. The path is bounded and takes no delimiter, so a long
   // run of quotes or brackets cannot backtrack (see the timing test); the
   // lookahead keeps a program whose name merely ends in curl out of it.
-  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
+  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:exec(?:\s+(?:-a\s+\S{1,40}|(?!-a\s)-{1,2}[^\s]{1,40}))*\s+)|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
+  // `-U` means `--user-agent` on `wget` (e.g. `wget -U MyApp:1.0`), so scope `-U` / `--proxy-user` to `curl`.
+  const CURL_AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:exec(?:\s+(?:-a\s+\S{1,40}|(?!-a\s)-{1,2}[^\s]{1,40}))*\s+)|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?curl(?:\.exe)?(?=["']?(?:\s|$))/;
   let out = '';
   let outCursor = 0;
+
+const quoteStepAt = (text, at) => opensQuoteAt(text, at, text.length, CODE_QUOTE);
+const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.length, CODE_QUOTE, quote);
 
   const startOf = (start, end) => {
     if (start >= end) return -1;
     let k = start;
-    while (k < end && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    while (k < end) {
+      const step = quoteStepAt(text, k);
+      if (!step) break;
+      k += step;
+    }
     if (k >= end || text.charCodeAt(k) === CODE_DOLLAR || text.charCodeAt(k) === CODE_BRACKET) return -1;
     return k;
   };
@@ -506,7 +708,7 @@ function redactBasicAuth(text, bump) {
     let k = start;
     while (k < n) {
       const c = text.charCodeAt(k);
-      if (CODE_SPACE(c) || CODE_QUOTE(c) || c === CODE_AT || c === CODE_BRACKET) break;
+      if (CODE_SPACE(c) || isClosingQuoteAt(text, k, 0) || c === CODE_AT || c === CODE_BRACKET) break;
       k += 1;
     }
     return k;
@@ -560,17 +762,22 @@ function redactBasicAuth(text, bump) {
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
     const commandStart = text.lastIndexOf('\n', i) + 1;
-    if (!AUTH_PROGRAMS.test(text.slice(commandStart, i))) continue;
+    const programPattern = (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
+    if (!programPattern.test(text.slice(commandStart, i))) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
     const valueAt = k;
-    while (k < n && CODE_QUOTE(text.charCodeAt(k))) k += 1;
+    while (k < n) {
+      const step = quoteStepAt(text, k);
+      if (!step) break;
+      k += step;
+    }
     const quoted = k > valueAt;
     let colon = -1;
     for (let j = k; j < n; j += 1) {
       const v = text.charCodeAt(j);
-      if (CODE_SPACE(v) || CODE_QUOTE(v)) break;
+      if (CODE_SPACE(v) || isClosingQuoteAt(text, j, 0)) break;
       if (v === CODE_COLON) { colon = j; break; }
     }
     if (colon < 0) continue;
@@ -587,11 +794,16 @@ function redactBasicAuth(text, bump) {
  * redis-cli and nothing in `ls -a`. */
 const FLAG_SECRETS = [
   // docker & friends: `-p` is a password only for `login`.
-  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/ },
+  // A registry password may hold spaces and is usually quoted: `-p 'a b c'`.
+  // Without `quoted` the value stopped at the first space and the rest of the
+  // passphrase stayed in the text -- `docker login -p '[REDACTED] horse battery'`.
+  { flag: '-p', programs: /^(?:docker|podman|nerdctl|buildah|helm|oras|skopeo|crane)$/, needs: /^login$/, quoted: true },
   { flag: '-p', programs: /^conan$/, needs: /^(?:user|remote)$/ },
   { flag: '-t', programs: /^doctl$/ },
   // mysql-family: the password is glued (`-pSECRET`); spaced, `-p` is a port.
-  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true },
+  // Glued (`-pSECRET`) and often quoted: `-p'a b c'`. Without `quoted` the
+  // value stopped at the first space.
+  { flag: '-p', programs: /^(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)$/, glued: true, quoted: true },
   // mongosh and the MongoDB tools take the password glued, like mysql.
   { flag: '-p', programs: /^(?:mongosh|mongo|mongodump|mongorestore|mongostat|mongotop|mongoexport|mongoimport)$/, glued: true },
   // sshpass has no port flag: `-p SECRET` (its documented form) and `-pSECRET`.
@@ -626,10 +838,27 @@ const FLAG_SECRETS = [
   // `ssh-keygen -N NEW_PASSPHRASE`: the passphrase of the key it writes. `""`
   // is "no passphrase" and stays readable, like a `$VAR` reference.
   { flag: '-N', programs: /^ssh-keygen$/, exact: true, quoted: true },
+  // `curl --pass PASS` puts the certificate passphrase on its own operand.
+  // `quoted: true` because the passphrase may hold spaces: without it
+  // `--pass "correct horse battery"` kept `horse battery` readable.
+  { flag: '--pass', programs: /^curl$/, exact: true, quoted: true },
+  // `aws secretsmanager update-secret --secret-string PASS`. `file://…` and
+  // `fileb://…` are AWS CLI file references, not secrets.
+  { flag: '--secret-string', programs: /^aws$/, exact: true, reference: /^fileb?:\/\//i },
+  { flag: '--secret-binary', programs: /^aws$/, exact: true, reference: /^fileb?:\/\//i },
   // `gh secret set NAME --body VALUE`; `secret` must be gh's subcommand, so an
   // issue titled "secret" keeps its `--body`.
-  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
-  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
+  //
+  // `gh secret set NAME --body VALUE`. The subcommand test keeps
+  // `gh issue create --body "the secret is safe"` readable, and `adjacent`
+  // keeps `gh issue create --label secret --body release-notes-draft` readable
+  // too -- without it, `secret` anywhere in the command armed `--body`.
+  //
+  // gh takes its global flags before the subcommand, and the common form names
+  // the repo that way, so `-R`/`--repo` and their value are skipped first:
+  //   gh -R owner/repo secret set NAME --body VALUE
+  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
+  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
   { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
@@ -650,8 +879,11 @@ const FLAG_SECRETS = [
   // `lftp -u NAME,PASSWORD`: the user stays, the part after `,` is masked.
   { flag: '-u', programs: /^lftp$/, after: ',', exact: true },
   // httpie and ApacheBench take `user:password` as one operand; the user stays.
-  { flag: '-a', programs: /^https?$/, after: ':' },
-  { flag: '--auth', programs: /^https?$/, after: ':' },
+  // httpie takes `user:password` or a bare token. With no `:` the operand is
+  // the credential on its own (`http -A bearer -a SECRET`), so it is masked when
+  // it looks generated; a plain artifact name stays readable.
+  { flag: '-a', programs: /^https?$/, after: ':', orSecret: true },
+  { flag: '--auth', programs: /^https?$/, after: ':', orSecret: true },
   { flag: '-A', programs: /^ab$/, after: ':' },
   // The secret is the value of a named header, not the argument after `-H`.
   { flag: '-H', programs: /^curl$/, header: /^cookie\s*:\s*/i },
@@ -719,7 +951,7 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
   // accumulates per word, so a long line stays one linear pass and a flag is a
   // table lookup: `docker login -p X && mkdir -p build` still resets here, so
   // the second `-p` cannot look like a password.
-  const state = FLAG_SECRETS.map(() => ({ at: -1, needsSeen: false }));
+  const state = FLAG_SECRETS.map(() => ({ at: -1, needsSeen: false, skipped: 0, skipNext: false }));
   let wordIndex = 0;
   let wordStart = -1;
 
@@ -737,13 +969,44 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
   };
   // The rows whose program this command has named, so only they are reset.
   const named = [];
-  const note = (word) => {
+  // An `adjacent` rule's subcommand test has to sit right after the program, but
+  // gh is allowed to name its repo first (`gh -R owner/repo secret set …`). The
+  // global flags and their value are counted so the test still lands on
+  // `secret` instead of on `owner/repo`.
+  // `-R owner/repo` and the glued `--repo=owner/repo` are both gh's global form.
+  const GH_GLOBAL_VALUE = /^(?:-R|--repo)(?:=|$)/;
+  const note = (word, raw = word) => {
     if (word) {
       for (const r of named) {
         const rule = FLAG_SECRETS[r];
         const seen = state[r];
-        if (rule.needs && !seen.needsSeen && rule.needs.test(word)
-          && (!rule.adjacent || wordIndex === seen.at + 1)) seen.needsSeen = true;
+        // `-R`/`--repo` and the value after them are gh's own global flags: the
+        // subcommand comes after, so neither of them is the subcommand test the
+        // rule wants.
+        // gh's own global flags are not the subcommand, and neither is the value
+        // they name. Each is counted so the adjacency test still lands on the
+        // first real subcommand word: `gh -R owner/repo secret set …`.
+        if (rule.needs && rule.skippable) {
+          if (seen.skipNext) { seen.skipNext = false; seen.skipped += 1; continue; }
+          if (GH_GLOBAL_VALUE.test(raw)) {
+            // A glued `--repo=x` is one word but stands for two; a bare `-R` is
+            // one word and its value is the next.
+            seen.skipped += 1;
+            seen.skipNext = !raw.includes('=');
+            continue;
+          }
+        }
+        // The subcommand test only looks at the first word after the program
+        // (and any global flags it skipped). Once that word has been seen and
+        // was not `secret`, the rule stays off -- `gh issue create --label
+        // secret --body …` must not arm `--body`.
+        // Only an `adjacent` rule pins its subcommand to the first word after the
+        // program; the rest (`helm registry login`, `docker compose run login`)
+        // match it wherever it appears.
+        const reachable = rule.adjacent
+          ? wordIndex === seen.at + 1 + seen.skipped
+          : true;
+        if (rule.needs && !seen.needsSeen && reachable && rule.needs.test(word)) seen.needsSeen = true;
       }
       for (const r of rowsFor(word)) {
         if (state[r].at < 0) { state[r].at = wordIndex; named.push(r); }
@@ -752,10 +1015,14 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
     wordIndex += 1;
   };
   const flushWord = (at) => {
-    if (wordStart >= 0) { note(programOf(text.slice(wordStart, at))); wordStart = -1; }
+    if (wordStart >= 0) {
+      const raw = text.slice(wordStart, at);
+      note(programOf(raw), raw);
+      wordStart = -1;
+    }
   };
   const newCommand = () => {
-    for (const r of named) { state[r].at = -1; state[r].needsSeen = false; }
+    for (const r of named) { state[r].at = -1; state[r].needsSeen = false; state[r].skipped = 0; state[r].skipNext = false; }
     named.length = 0;
     wordIndex = 0;
   };
@@ -774,6 +1041,11 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
     // A quote ends a word, so a JSON-wrapped command reads like a bare one.
     if (CODE_SPACE(c) || CODE_QUOTE(c) || c === 58 || c === 44 || c === 123 || c === 125) {
       flushWord(i);
+      continue;
+    }
+    if (c === 92 && opensQuoteAt(text, i, n, CODE_QUOTE)) {
+      flushWord(i);
+      i += opensQuoteAt(text, i, n, CODE_QUOTE) - 1;
       continue;
     }
     // '-' at the head of a word is a flag; inside one it is part of the name.
@@ -796,21 +1068,34 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // An exact flag is the whole word: `-k` is not the start of `-keyform`.
       if (rule.exact && valueStart < n) {
         const next = text.charCodeAt(valueStart);
-        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || next === 61)) continue;
+        if (!(CODE_SPACE(next) || CODE_QUOTE(next) || opensQuoteAt(text, valueStart, n, CODE_QUOTE) || next === 61)) continue;
       }
       if (text.charAt(valueStart) === '=') valueStart += 1;
-      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart)) && !CODE_QUOTE(text.charCodeAt(valueStart));
+      // A value that starts with a space is spaced; anything else is glued. A
+      // quote -- escaped or not -- is not a space, so a quoted value is glued:
+      // `-p'a b c'` is the glued form and `-p 'a b c'` the spaced one. Treating
+      // the quote as "not glued" made the glued rows skip the whole flag, and
+      // asking `opensQuoteAt` here made `-p \\"x\\"` look spaced while
+      // `valueStart` still sat on the backslash, which is how the value came out
+      // one character long.
+      const glued = valueStart < n && !CODE_SPACE(text.charCodeAt(valueStart));
       // mysql takes the password glued; the spaced form is a port.
       if (rule.glued && !glued) continue;
       if (!glued) while (valueStart < n && (text.charCodeAt(valueStart) === 32 || text.charCodeAt(valueStart) === 9)) valueStart += 1;
+      // `-p'a b c'`: the value is glued to the flag and quoted. `glued` is true
+      // because the quote is not a space, so the space-skip above does not run
+      // and the quote is stepped over here, before the value is read.
       if (valueStart >= n) continue;
 
       // A header's secret is the value after `Cookie:`, up to the closing quote.
       if (rule.header) {
         // Remember the opening quote: a cookie string holds spaces and
         // semicolons, so only its closing quote (or the line end) ends it.
-        const openQuote = CODE_QUOTE(text.charCodeAt(valueStart)) ? text.charCodeAt(valueStart) : 0;
-        if (openQuote) valueStart += 1;
+        let openQuote = 0;
+        const hq = text.charCodeAt(valueStart);
+        const hstep = opensQuoteAt(text, valueStart, n, CODE_QUOTE);
+        if (CODE_QUOTE(hq)) { openQuote = hq; valueStart += 1; }
+        else if (hstep) { openQuote = text.charCodeAt(valueStart + hstep - 1); valueStart += hstep; }
         const header = rule.header.exec(text.slice(valueStart, valueStart + 32));
         if (!header) continue;
         valueStart += header[0].length;
@@ -819,7 +1104,8 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
         let valueEnd = valueStart;
         while (valueEnd < n) {
           const hc = text.charCodeAt(valueEnd);
-          if (openQuote ? hc === openQuote : (CODE_SPACE(hc) || CODE_QUOTE(hc))) break;
+          const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, openQuote);
+          if (openQuote ? (hc === openQuote || atClose) : (CODE_SPACE(hc) || CODE_QUOTE(hc) || atClose)) break;
           if (hc === 10 || hc === 13) break;
           valueEnd += 1;
         }
@@ -837,14 +1123,25 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // A `quoted` rule reads to the closing quote, because its value may hold
       // spaces: stopping at the first space left the rest of
       // `--passphrase="correct horse battery"` in the text.
-      const quote = CODE_QUOTE(text.charCodeAt(valueStart)) ? text.charCodeAt(valueStart) : 0;
-      if (quote) valueStart += 1;
+      let quote = 0;
+      const vq = text.charCodeAt(valueStart);
+      const vstep = opensQuoteAt(text, valueStart, n, CODE_QUOTE);
+      if (CODE_QUOTE(vq)) { quote = vq; valueStart += 1; }
+      // `main` reads the quote through `opensQuoteAt`, which handles a run of
+      // backslashes at any depth (#745). Keep that: an even run is a literal
+      // backslash, so the quote after it is live and the value starts there.
+      else if (vstep) { quote = text.charCodeAt(valueStart + vstep - 1); valueStart += vstep; }
       let valueEnd = valueStart;
       while (valueEnd < n) {
         const vc = text.charCodeAt(valueEnd);
-        if (rule.quoted && quote) {
-          if (vc === quote || vc === 10 || vc === 13) break;
-        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc)) break;
+        const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, quote);
+        // A glued quoted value (`-p'a b c'`) is read through the quoted branch
+        // even though its row does not say `quoted`: the quote is proof the
+        // value may hold spaces, and stopping at the first one leaves the rest
+        // of the secret behind.
+        if (rule.quoted ? quote : (quote && rule.glued)) {
+          if (vc === quote || atClose || vc === 10 || vc === 13) break;
+        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
         valueEnd += 1;
       }
       if (!quote) valueEnd = trimTrailingShellSeparators(text, valueStart, valueEnd);
@@ -852,14 +1149,22 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       if (rule.after) {
         // Searched inside this value only, so the scan stays linear.
         const sep = text.slice(valueStart, valueEnd).indexOf(rule.after);
-        if (sep < 0) continue;
-        valueStart += sep + 1;
+        if (sep < 0) {
+          // `http -a <token>` with no `user:` prefix: the operand is the whole
+          // credential. Only masked when it looks generated, so an artifact name
+          // like `http -a login POST …` stays readable.
+          if (!rule.orSecret || !looksLikeSecretValue(text.slice(valueStart, valueEnd), { minLength: 12, minEntropy: 3 })) continue;
+        } else {
+          valueStart += sep + 1;
+        }
       }
       if (valueEnd - valueStart < 6) continue;
       const value = text.slice(valueStart, valueEnd);
       // A reference is not the secret -- `"$GPG_PASS"` is a reference too --
-      // and masking twice would nest markers.
+      // and masking twice would nest markers. A rule that knows its own
+      // reference form (`aws --secret-string file://…`) says so with `reference`.
       if (value[0] === '$' || value.startsWith('$') || value.startsWith('[REDACTED')) continue;
+      if (rule.reference && rule.reference.test(value)) continue;
       found.push([valueStart, valueEnd]);
       i = valueEnd - 1;
       masked = true;
@@ -889,7 +1194,7 @@ const RCLONE_SECRET_KEY = /^(?:pass|password|token|secret_access_key|client_secr
 // --secret-string`. The subcommand is what makes the value a secret, so a read
 // (`get-parameter`, `secret show`, `--with-decryption`) stays readable.
 const WRITES_SECRET_VALUE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|secretsmanager\s+(?:create|put)-secret)\b/;
-const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*["']?)(?!\[REDACTED:|\$|@)[^\s"'&]{6,}/g;
+const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*(?:\\?["'])?)(?!\[REDACTED:|\$|@|fileb?:\/\/)(?:(?<=\\")(?:[^"\\\r\n]|\\(?!")){6,}(?=\\")|(?:[^\s"'&\\]|\\(?!")){6,})/g;
 
 /**
  * Where a command's positional words hold a secret. Each handler gets the
@@ -1034,12 +1339,19 @@ function readsSecretFromStdin(grouped) {
         if (rest[i] === '--stdin' || /^-[A-Za-z]*S[A-Za-z]*$/.test(rest[i])) return 'secret';
         if (/^-[ugpChUrtD]$/.test(rest[i])) i += 1;
       }
+      // `sudo echo SECRET | docker login --password-stdin`: the secret is printed
+      // by the command sudo wraps, so sudo's own flags say nothing. Look for the
+      // sink in the rest of the pipeline instead -- the loop that walks the words
+      // skips `echo`/`printf`, so it never reaches docker on its own.
+      const sink = rest.find((w) => /^(?:docker|podman|nerdctl|buildah)$/.test(programOf(w)));
+      if (sink && rest.some((w) => w === '--password-stdin' || w === '--password-stdin=true')) return 'secret';
     }
     if (name === 'passwd' && has('--stdin')) return 'secret';
     if (name === 'htpasswd' && rest.some((w) => /^-[A-Za-z]*i[A-Za-z]*$/.test(w))) return 'secret';
     if (/^gpg2?$/.test(name) && (has('--passphrase-fd', '0') || has('--passphrase-fd=0'))) return 'secret';
     if (name === 'openssl' && rest.some((w, i) => /^-pass(?:in|out)?$/.test(w) && /^(?:stdin|fd:0)$/.test(rest[i + 1] ?? ''))) return 'secret';
     if ((name === 'docker' || name === 'podman') && rest[0] === 'secret' && rest[1] === 'create' && rest.slice(2).includes('-')) return 'secret';
+    if ((name === 'docker' || name === 'podman') && has('--password-stdin')) return 'secret';
     if (name === 'wrangler' && has('secret', 'put')) return 'secret';
     if (name === 'cryptsetup' && (has('--key-file', '-') || has('--key-file=-') || has('-d', '-'))) return 'secret';
     if (name === 'vault' && rest[0] === 'login' && rest.includes('-')) return 'secret';
@@ -1053,6 +1365,21 @@ function readsSecretFromStdin(grouped) {
  * none and no `%`). Null for anything else, or when the output is built by a
  * command substitution, which is not the secret itself.
  */
+/** Drops a leading `sudo` (and its options) so `sudo echo …` reads as `echo …`. */
+function withoutSudo(text, words) {
+  if (!words.length) return words;
+  let index = words.findIndex(([start, end]) => programOf(text.slice(start, end)) === 'sudo');
+  if (index !== 0) return words;
+  let k = 1;
+  while (k < words.length) {
+    const word = text.slice(words[k][0], words[k][1]);
+    if (!word.startsWith('-')) break;
+    // -u/-g/-p/-C/-h/-U/-r/-t/-D take a value.
+    k += /^-[ugpChUrtD]$/.test(word) ? 2 : 1;
+  }
+  return words.slice(k);
+}
+
 function printedWords(text, words) {
   const at = words.findIndex(([start, end]) => {
     const name = programOf(text.slice(start, end));
@@ -1175,7 +1502,7 @@ function positionalSecretSpans(text, passes) {
         else if (w.startsWith('<<<') && w.length > 3) maskFed([words[k][0] + 3, words[k][1]], kind);
       });
     }
-    if (pipe && stdinPass) printed = printedWords(text, words);
+    if (pipe && stdinPass) printed = printedWords(text, withoutSudo(text, words));
     if (stdinPass) { words = []; return; }
     // The first word that names a known program, or, when its handler finds
     // nothing, the next one: in `docker run --network net node npm config set
@@ -1537,8 +1864,19 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     if (MARKER.test(input) || REFERENCE.test(input) || PATHLIKE.test(input) || PLACEHOLDER.test(input)) return input;
     if ((UUID.test(input) || GIT_SHA.test(input)) && !hexUnderSecretName) return input;
     if (/^authorization$/i.test(key)) {
-      const auth = /^((?:Bearer|Basic|Token|Bot)\s+)([A-Za-z0-9._~+/=-]{8,})$/i.exec(input);
-      if (auth) { bump('authorization'); return `${auth[1]}${marker('authorization')}`; }
+      // A keyed header value: the whole string is one header, so none of the
+      // source-code concerns that shaped the pattern rule reach here. Any scheme
+      // is accepted.
+      //
+      // `Bearer`/`Basic`/`Token`/`Bot` stay unconditional, exactly as on `main`.
+      // Gating them behind `looksLikeSecretValue` returned `Bearer abc12345`,
+      // `Token aaaabbbbcccc` and `Bearer test-token` in the clear -- values a key
+      // named `authorization` holds are credentials whatever they look like.
+      const auth = /^([A-Za-z][A-Za-z0-9._-]*\s+)([A-Za-z0-9._~+/=:-]{8,})$/.exec(input);
+      if (auth && (/^(?:Bearer|Basic|Token|Bot)$/i.test(auth[1].trim()) || looksLikeSecretValue(auth[2]))) {
+        bump('authorization');
+        return `${auth[1]}${marker('authorization')}`;
+      }
       if (looksLikeSecretValue(input)) { bump('authorization'); return marker('authorization'); }
       return input;
     }
@@ -1563,6 +1901,20 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
   /** Redacts every string inside a JSON-like value (tool arguments, tool
    * results, HTTP headers), using parent object keys when values hold bare
    * credentials while leaving keys, numbers and structure alone. */
+  /**
+   * Splits a masked command line back into `count` arguments.
+   *
+   * The command line is the argv joined with single spaces, and redaction only
+   * ever replaces a token with `[REDACTED]`, which holds no space. So splitting
+   * on spaces restores the original boundaries unless an argument itself held a
+   * space; when the split does not land on `count` parts the caller keeps the
+   * per-element result, which is no worse than before.
+   */
+  function splitMaskedCommand(maskedText, count) {
+    const parts = maskedText.split(' ');
+    return parts.length === count ? parts : null;
+  }
+
   function redactValue(value) {
     const counts = {};
     const merge = (more) => { for (const [type, n] of Object.entries(more)) counts[type] = (counts[type] ?? 0) + n; };
@@ -1577,9 +1929,56 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       if (!node || typeof node !== 'object') return node;
       if (seen.has(node)) return seen.get(node);
       if (Array.isArray(node)) {
+        // An argv array carries a call the same way a command line does, and the
+        // flags only mean something next to their value:
+        //
+        //   ["docker","login","-u","deploy","-p",SECRET]
+        //   ["redis-cli","-a",SECRET,"PING"]
+        //
+        // Redacting each element on its own saw `-p` and the secret as two
+        // unrelated strings, so nothing matched and the secret reached the DB,
+        // the FTS index, every export and the cloud upload untouched. So the
+        // array is first read as one command line, and only the elements that
+        // command line masked are replaced -- everything else keeps the value
+        // its own scan gave it.
         const copy = [];
         seen.set(node, copy);
-        for (const child of node) copy.push(walk(child, typeof child === 'string' ? parentKey : null));
+        const asCommand = node.every((child) => typeof child === 'string') ? node.join(' ') : null;
+        const masked = asCommand == null ? null : redactText(asCommand);
+        // The joined read is what sees `-p SECRET` as a flag and its value. It is
+        // not the whole answer: joining flattens an element's own structure, so
+        // an argument that holds a whole command --
+        //
+        //   ["ssh", "-o", "ProxyCommand=curl -u admin:PASS host"]
+        //
+        // -- has no boundary left to stop at and the join finds nothing. Each
+        // element is therefore also scanned on its own, and the two results are
+        // merged: the join wins where it masked something, the element's own text
+        // fills the rest.
+        // The joined read is the only one that knows `-p` and the element after
+        // it are a flag and its value, so it is asked first. Its counts are
+        // merged **once** here, and only when `parts` is usable (non-null):
+        // otherwise the fallback `walk` counts the same secret again.
+        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length) : null;
+        if (parts) merge(masked.counts);
+        for (let index = 0; index < node.length; index += 1) {
+          const original = node[index];
+          const joined = parts ? parts[index] : original;
+          // Only an element the join *changed* comes from the join. Everything
+          // else goes through `walk`, which keeps the parent key -- that is what
+          // makes `{ password: ["--token", TOKEN] }` mask on the key path.
+          // Taking the whole array from the join skipped those rules.
+          if (joined === original) {
+            copy.push(walk(original, typeof original === 'string' ? parentKey : null));
+            continue;
+          }
+          // Masked by the join. Settle it once against the element rules too:
+          // the join has no boundary inside this element, so a secret the
+          // element rules catch after a `=` or a space is still here.
+          const settled = redactText(joined);
+          if (settled.text !== joined) merge(settled.counts);
+          copy.push(settled.text);
+        }
         return copy;
       }
       const copy = {};

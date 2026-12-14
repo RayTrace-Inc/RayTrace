@@ -51,6 +51,9 @@ export function ChangesView({ trace, onOpenCall }: { trace: Trace; onOpenCall?: 
     {busy && <LoadingState label="Building the patch…" compact />}
     {!sandbox ? <p className="rt-empty">This prompt did not run in a sandbox, so RayTrace holds no snapshot of the project folder to diff.</p>
       : !summary.hasSnapshots ? <p className="rt-empty">This run was recorded before file snapshots existed, so there is nothing to diff. Tool calls still shows what the agent reported.</p>
+        : !summary.files.length && summary.tooBig.length ? <p className="rt-empty">
+          No changes were captured. Too big to snapshot (over 5 MB): {summary.tooBig.join(', ')}
+        </p>
         : !summary.files.length ? <p className="rt-empty">No file changed during this prompt. The snapshots taken after its steps show the project exactly as it started.</p>
           : <>
             <dl className="rt-stats">

@@ -25,3 +25,12 @@ test('RT-BUG-037: PromptsView resets selected day filter when box changes', () =
   assert.match(source, /filterPrompts\(/);
   assert.match(source, /promptsEmptyMessage\(/);
 });
+
+test('activity counts only local dates from the first grid Sunday through today', async () => {
+  const { activityCounts } = await import('../dashboard/app/prompts-state.ts');
+  const counts = activityCounts([
+    '2025-12-13T23:59', '2025-12-14T00:00', '2026-12-14T00:00',
+    '2026-12-14T23:59', '2026-12-15T00:00', 'invalid',
+  ], '2025-12-14', '2026-12-14');
+  assert.deepEqual([...counts], [['2025-12-14', 1], ['2026-12-14', 2]]);
+});

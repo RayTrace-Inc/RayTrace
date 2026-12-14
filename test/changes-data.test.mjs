@@ -50,3 +50,24 @@ test('deleting a recreated existing file remains a deletion', () => {
   const result = summarizeChanges(trace([change('old', 'D')], [change('old', 'A')], [change('old', 'D')]));
   assert.equal(result.files[0].status, 'D');
 });
+
+test('Changes warns when the only changed file was too large to snapshot', async (t) => {
+  const { createServer } = await import('vite');
+  const { fileURLToPath } = await import('node:url');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const server = await createServer({
+    configFile: fileURLToPath(new URL('../dashboard/vite.config.mjs', import.meta.url)),
+    server: { middlewareMode: true }, appType: 'custom', optimizeDeps: { noDiscovery: true }, logLevel: 'silent',
+  });
+  t.after(() => server.close());
+  const { ChangesView } = await server.ssrLoadModule('/app/changes-view.tsx');
+  const run = { ...trace([]), sandboxId: 'sandbox' };
+  const snapshot = run.callVerifications[0].snapshot;
+  snapshot.changed = false;
+  const render = () => renderToStaticMarkup(createElement(ChangesView, { trace: run }));
+  assert.match(render(), /No file changed/);
+  snapshot.too_big = ['build.zip'];
+  assert.doesNotMatch(render(), /No file changed/);
+  assert.match(render(), /build\.zip/);
+});

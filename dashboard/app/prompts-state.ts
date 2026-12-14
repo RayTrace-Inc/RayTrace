@@ -29,3 +29,13 @@ export function promptsEmptyMessage({
   if (day && hasBoxTraces) return 'day';
   return box ? 'sandbox' : 'all';
 }
+
+/** Count only the local days represented by the activity grid. */
+export function activityCounts(dates: readonly string[], first: string, today: string) {
+  const counts = new Map<string, number>();
+  for (const date of dates) {
+    const key = localDayKey(date);
+    if (key >= first && key <= today) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}

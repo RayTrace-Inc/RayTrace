@@ -9,7 +9,7 @@ import { api } from './api';
 import { ArrowRight, Brain, ChevronRight, GitFork, Info, Layers, Workflow } from 'lucide-react';
 import { type CallVerification, type EgressSummary, type EgressViolation, type FileViolation, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
 import { callArgs, groupSteps, groupSummary, type StepGroup } from './step-groups';
-import { CATEGORY_LABEL, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
+import { CATEGORY_LABEL, callTargetPath, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
 import { money, duration, count as tokenCount } from './request-metrics';
 import { buildBlocks, completionOutcome, reportedResult, runPlace, sumMetric, turnSpan } from './trace-utils';
 import { CommandText, span, parsed } from './execution-table';
@@ -127,9 +127,7 @@ function useGrouping(): [boolean, (on: boolean) => void] {
 
 /** The file a call named in its arguments, for its sandbox label; null when it names none. */
 function namedPath(trace: Trace, call: CallVerification): string | null {
-  const args = callArgs(trace, call);
-  const path = [args?.file_path, args?.notebook_path].find((value) => typeof value === 'string' && value);
-  return typeof path === 'string' ? path : null;
+  return callTargetPath(callArgs(trace, call));
 }
 
 const labelOf = (trace: Trace, call: CallVerification) => sandboxLabel(trace, call, reportedResult(trace.events, call.call_id), namedPath(trace, call));
