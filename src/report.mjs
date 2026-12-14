@@ -410,27 +410,19 @@ export function netFileChanges(calls, { includeUnsnapshotted = true } = {}) {
 }
 
 /**
- * The connections the sandbox refused, newest-attribution-wins per subject.
- *
- * `network[]` on a call is `{subject, port, effect, ...}` (proxy/schema). Only
- * `deny` and `blocked` are violations; `allow` is what the run was supposed to
- * do, and an `outcomes.refused_by_policy` count is a refusal even when the
- * effect was recorded per-connection rather than per-call.
+ * The destinations the sandbox firewall actually refused (`call.egress_refused`
+ * from `proxy/trace-view.mjs`). `call.egress_violations` are non-enforced
+ * policy matches (`enforced: false`), so they are not reported as blocked.
  */
 function collectEgressViolations(calls) {
-  const byKey = new Map();
+  const byDest = new Map();
   for (const call of calls) {
-    for (const fact of call.network ?? []) {
-      if (!fact || !fact.subject) continue;
-      const refused = Number(fact.outcomes?.refused_by_policy) > 0;
-      if (fact.effect !== 'deny' && fact.effect !== 'blocked' && !refused) continue;
-      const action = fact.effect === 'deny' ? 'deny' : (fact.effect === 'blocked' ? 'blocked' : 'refused');
-      const key = `${action}\0${fact.subject}\0${fact.port ?? ''}`;
-      if (byKey.has(key)) continue;
-      byKey.set(key, { action, subject: fact.subject, port: fact.port ?? null, call: call.name ?? null });
+    for (const dest of call.egress_refused ?? []) {
+      if (typeof dest !== 'string' || !dest || byDest.has(dest)) continue;
+      byDest.set(dest, { action: 'refused', subject: dest, call: call.name ?? null });
     }
   }
-  return [...byKey.values()];
+  return [...byDest.values()];
 }
 
 /** What the comment says, worked out from a trace (proxy/trace-view.mjs). */
@@ -544,8 +536,7 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     lines.push(`**Egress policy:** ${egressViolations.length} refused connection${egressViolations.length === 1 ? '' : 's'}`, '');
     lines.push(`<details><summary>Refused connections (${egressViolations.length})</summary>`, '');
     for (const violation of egressViolations.slice(0, MAX_VIOLATIONS)) {
-      const port = violation.port != null ? `:${violation.port}` : '';
-      lines.push(`- ⛔ ${violation.action} ${cell(oneLine(redact(violation.subject), 200))}${port}`);
+      lines.push(`- ⛔ ${violation.action} ${cell(oneLine(redact(violation.subject), 200))}`);
     }
     if (egressViolations.length > MAX_VIOLATIONS) lines.push(`- …and ${egressViolations.length - MAX_VIOLATIONS} more`);
     lines.push('', '</details>', '');
