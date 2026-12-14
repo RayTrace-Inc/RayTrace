@@ -136,7 +136,8 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@
 // backslashes the value started on a character the pattern could not consume and
 // the password stayed in the report. `\\*["\']` now matches a quote together with
 // the run in front of it, so the value can start at the quote at either depth.
-const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|-U|--user|--proxy-user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|--user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U|--proxy-user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
 // curl and wget may be reached through an absolute path (`/usr/bin/curl`), a
 // `.exe` suffix or quotes, and through a short list of words that only wrap a
 // command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -144,6 +145,7 @@ const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|-U|--user|--proxy-user)(?:\s*=\s*|\s*)(
 // agree on where a `-u user:password` is a password. Both parts are bounded, so
 // a long line of quotes or brackets cannot backtrack.
 const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh|exec)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
+const CURL_AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh|exec)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?curl(?:\.exe)?(?=["']?(?:\s|$))/;
 // Canonical also masks these shapes; report sees the same command text.
 // `Authorization: <scheme> credentials`. The scheme is a vendor's word -- `Bearer`,
 // `Basic`, `SSWS` (Okta), `ApiKey`, `Token`, `Bot`, `AWS4-HMAC-...` -- and a
@@ -400,8 +402,13 @@ function redactSecretsSingleLine(input) {
   out = out.replace(URL_TOKEN_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(URL_EMPTY_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   for (const line of out.split('\n')) {
-    if (!AUTH_COMMAND.test(line)) continue;
-    const masked = line.replace(BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+    let masked = line;
+    if (AUTH_COMMAND.test(line)) {
+      masked = masked.replace(BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+    }
+    if (CURL_AUTH_COMMAND.test(line)) {
+      masked = masked.replace(CURL_PROXY_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+    }
     // `masked` is built from the command text, so it can contain `$&`, `` $` ``,
     // `$'` or `$$`. Passed as a string, `.replace` expands those: `$&` puts the
     // whole unmasked line -- password included -- back after the masked one.

@@ -668,6 +668,8 @@ function redactBasicAuth(text, bump) {
   // run of quotes or brackets cannot backtrack (see the timing test); the
   // lookahead keeps a program whose name merely ends in curl out of it.
   const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:exec(?:\s+(?:-a\s+\S{1,40}|(?!-a\s)-{1,2}[^\s]{1,40}))*\s+)|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
+  // `-U` means `--user-agent` on `wget` (e.g. `wget -U MyApp:1.0`), so scope `-U` / `--proxy-user` to `curl`.
+  const CURL_AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:exec(?:\s+(?:-a\s+\S{1,40}|(?!-a\s)-{1,2}[^\s]{1,40}))*\s+)|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?curl(?:\.exe)?(?=["']?(?:\s|$))/;
   let out = '';
   let outCursor = 0;
 
@@ -745,7 +747,8 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
     const commandStart = text.lastIndexOf('\n', i) + 1;
-    if (!AUTH_PROGRAMS.test(text.slice(commandStart, i))) continue;
+    const programPattern = (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
+    if (!programPattern.test(text.slice(commandStart, i))) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
