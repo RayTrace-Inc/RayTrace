@@ -172,6 +172,9 @@ export const DEFAULT_RULES = [
   { type: 'tailscale_key', pattern: /\btskey-(?:auth|api|client)-[A-Za-z0-9_-]{20,}\b/g },
   { type: 'resend_api_key', pattern: /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{24,}\b/g },
   { type: 'onepassword_token', pattern: /\bops_eyJ[A-Za-z0-9+/]{100,}={0,3}(?![A-Za-z0-9+/=_-])/g },
+  { type: 'newrelic_api_key', pattern: /\bNRAK-[A-Z0-9]{27}\b/g },
+  { type: 'axiom_token', pattern: /\bxa[ap]t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
+  { type: 'vercel_token', pattern: /\bvcp_[A-Za-z0-9]{48,}\b/g },
   // `pypi-` followed by the base64 of a macaroon whose location is pypi.org.
   { type: 'pypi_token', pattern: /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g },
   { type: 'launchdarkly_sdk_key', pattern: /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g },
