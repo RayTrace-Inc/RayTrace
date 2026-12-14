@@ -87,3 +87,49 @@ test('a final answer without tool calls still has recorded request settings',()=
  b.promptRaw='changed';
  assert.equal(firstDifference(a,b).kind,'prompt');
 });
+
+test('reports changed settings and context before diverging removed or added steps',()=>{
+ const makeReq=(exchangeId,settings={temperature:0},context=[{kind:'system',content:'base'}])=>({
+  exchangeId,model:'gpt-4',settings,instructions:'inst',tools:[],context,
+ });
+ const makeCall=(exchangeId,name,argumentsText='{}')=>({
+  id:`${exchangeId}-c`,exchange_id:exchangeId,output_index:0,type:'tool_call',
+  call_id:`${exchangeId}-cid`,name,arguments:argumentsText,title:`Tool call: ${name}`,
+  detail:argumentsText,raw:JSON.stringify({type:'function_call',call_id:`${exchangeId}-cid`,name,arguments:argumentsText}),
+ });
+ const makeTrace=(secondTool,secondReq)=>({
+  id:`trace-${secondTool||'answer'}`,provider:'openai',startedAt:'2026-12-01T00:00:00Z',promptRaw:'go',answer:'done',
+  requests:[{id:'r1'},{id:'r2'}],
+  comparisonRequests:[makeReq('r1'),secondReq],
+  events:[makeCall('r1','Read','{"path":"a.ts"}'),...(secondTool?[makeCall('r2',secondTool,'{"path":"b.ts"}')]:[])],
+  callVerifications:[
+   {exchange_id:'r1',output_index:0,call_id:'r1-cid',name:'Read',proposed:'{"path":"a.ts"}'},
+   ...(secondTool?[{exchange_id:'r2',output_index:0,call_id:'r2-cid',name:secondTool,proposed:'{"path":"b.ts"}'}]:[]),
+  ],
+ });
+ // Different tool picked in step 2 after settings changed -> Removed/Added must still report settings diff first.
+ const settingsDiff=firstDifference(
+  makeTrace('Edit',makeReq('r2',{temperature:0})),
+  makeTrace('Bash',makeReq('r2',{temperature:1})),
+ );
+ assert.equal(settingsDiff.kind,'settings');
+ assert.equal(settingsDiff.summary,'Request settings differ before step 2.');
+ assert.equal(settingsDiff.baselineEvidence.settings.temperature,0);
+ assert.equal(settingsDiff.comparisonEvidence.settings.temperature,1);
+
+ // Step 2 stops at an answer on one side while the other calls a tool after context changed.
+ const contextDiff=firstDifference(
+  makeTrace(null,makeReq('r2',{temperature:0},[{kind:'system',content:'base'},{kind:'tool_result',content:'v1'}])),
+  makeTrace('Edit',makeReq('r2',{temperature:0},[{kind:'system',content:'base'},{kind:'tool_result',content:'v2'}])),
+ );
+ assert.equal(contextDiff.kind,'context');
+ assert.equal(contextDiff.summary,'Recorded context differs before step 2.');
+
+ // Final answer-only continuation with differing context but identical settings.
+ const a=detailed('ok'),b=detailed('ok');
+ a.comparisonRequests.push({...a.comparisonRequests[0],exchangeId:'final-a',context:[{kind:'tool_result',content:'alpha'}]});
+ b.comparisonRequests.push({...b.comparisonRequests[0],exchangeId:'final-b',context:[{kind:'tool_result',content:'beta'}]});
+ const finalContextDiff=firstDifference(a,b);
+ assert.equal(finalContextDiff.kind,'context');
+ assert.equal(finalContextDiff.summary,'Final recorded context differs.');
+});

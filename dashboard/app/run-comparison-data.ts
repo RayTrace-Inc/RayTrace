@@ -96,23 +96,36 @@ export function firstDifference(a:ComparisonTrace,b:ComparisonTrace):Difference|
   if(a.provider!==b.provider)return {kind:'settings',summary:'Model providers differ.',baselineEvidence:a.provider,comparisonEvidence:b.provider};
   const ax=a.comparisonRequests??[],bx=b.comparisonRequests??[];
   const config=(r:ComparisonRequest)=>({model:r.model,settings:r.settings,instructions:r.instructions,tools:r.tools});
+  const contents=(r:ComparisonRequest)=>r.context.map(i=>({kind:i.kind,content:i.content}));
   if(ax[0] && bx[0] && stable(config(ax[0]))!==stable(config(bx[0]))) return {kind:'settings',summary:'Starting model, instructions, or tool definitions differ.',baselineEvidence:config(ax[0]),comparisonEvidence:config(bx[0])};
-  const initialContext=(request:ComparisonRequest)=>request.context.map(item=>({kind:item.kind,content:item.content}));
-  if(ax[0]&&bx[0]&&ax[0].context.every(i=>i.content!==undefined)&&bx[0].context.every(i=>i.content!==undefined)&&stable(initialContext(ax[0]))!==stable(initialContext(bx[0]))) return {kind:'context',summary:'Starting recorded context differs.',baselineEvidence:initialContext(ax[0]),comparisonEvidence:initialContext(bx[0])};
+  if(ax[0]&&bx[0]&&ax[0].context.every(i=>i.content!==undefined)&&bx[0].context.every(i=>i.content!==undefined)&&stable(contents(ax[0]))!==stable(contents(bx[0]))) return {kind:'context',summary:'Starting recorded context differs.',baselineEvidence:contents(ax[0]),comparisonEvidence:contents(bx[0])};
   const aa=actions(a),bb=actions(b);
   if(aa.length*bb.length>250000) return {kind:'unavailable',summary:'Runs exceed the alignment limit; first difference is unavailable.'};
   const aligned=alignActions(aa,bb);
   const checked=new Set<string>();
+  const requestDiff=(ar:ComparisonRequest|undefined,br:ComparisonRequest|undefined,settingsSummary:string,contextSummary:string,stepPair?:{a?:Action;b?:Action;step:number}):Difference|null=>{
+    if(!ar||!br) return null;
+    const key=`${ar.exchangeId}|${br.exchangeId}`;
+    if(checked.has(key)) return null;
+    checked.add(key);
+    if(stable(config(ar))!==stable(config(br))) return {kind:'settings',summary:settingsSummary,baselineEvidence:config(ar),comparisonEvidence:config(br),...(stepPair&&stepPair.a&&stepPair.b?stepPair:{})};
+    if(ar.context.every(i=>i.content!==undefined)&&br.context.every(i=>i.content!==undefined)&&stable(contents(ar))!==stable(contents(br))) return {kind:'context',summary:contextSummary,baselineEvidence:contents(ar),comparisonEvidence:contents(br),...(stepPair&&stepPair.a&&stepPair.b?stepPair:{})};
+    return null;
+  };
+  let lastIdxA=-1,lastIdxB=-1;
   for(const [index,row] of aligned.entries()) {
     const pair={a:row.a,b:row.b,step:index+1};
     if(row.a?.ambiguous||row.b?.ambiguous) return {kind:'unavailable',summary:'A repeated call has ambiguous result evidence.',...pair};
-    const ar=ax.find(r=>r.exchangeId===row.a?.exchangeId),br=bx.find(r=>r.exchangeId===row.b?.exchangeId);
-    if(ar&&br&&!checked.has(ar.exchangeId+'|'+br.exchangeId)) {
-      checked.add(ar.exchangeId+'|'+br.exchangeId);
-      if(stable(config(ar))!==stable(config(br))) return {kind:'settings',summary:`Request settings differ before step ${index+1}.`,...pair};
-      const contents=(r:ComparisonRequest)=>r.context.map(i=>({kind:i.kind,content:i.content}));
-      if(ar.context.every(i=>i.content!==undefined)&&br.context.every(i=>i.content!==undefined)&&stable(contents(ar))!==stable(contents(br))) return {kind:'context',summary:`Recorded context differs before step ${index+1}.`,...pair};
-    }
+    const idxA=row.a?ax.findIndex(r=>r.exchangeId===row.a!.exchangeId):-1;
+    const idxB=row.b?bx.findIndex(r=>r.exchangeId===row.b!.exchangeId):-1;
+    // When aligned calls diverge ('Removed' or 'Added'), pair the diverging turn's
+    // request against the counterpart exchange at the same point before attributing the step diff.
+    const ar=idxA>=0?ax[idxA]:(idxB>lastIdxB&&lastIdxA+1<ax.length?ax[lastIdxA+1]:undefined);
+    const br=idxB>=0?bx[idxB]:(idxA>lastIdxA&&lastIdxB+1<bx.length?bx[lastIdxB+1]:undefined);
+    if(idxA>=0) lastIdxA=idxA;
+    if(idxB>=0) lastIdxB=idxB;
+    const diff=requestDiff(ar,br,`Request settings differ before step ${index+1}.`,`Recorded context differs before step ${index+1}.`,pair);
+    if(diff) return diff;
     if(row.status==='Arguments changed' && (aa.filter(x=>x.name===row.a?.name).length>1 || bb.filter(x=>x.name===row.b?.name).length>1)) return {kind:'unavailable',summary:'Repeated calls cannot be paired confidently across these changed steps.',...pair};
     if(row.status!=='Same') return {kind:'call',summary:`Step ${index+1}: ${row.status.toLowerCase()}.`,...pair};
     const left=row.a!,right=row.b!;
@@ -126,9 +139,9 @@ export function firstDifference(a:ComparisonTrace,b:ComparisonTrace):Difference|
   const lastA=ax.at(-1),lastB=bx.at(-1);
   if(ax.length>1 && bx.length>1 && lastA && lastB &&
      !aa.some(action=>action.exchangeId===lastA.exchangeId) &&
-     !bb.some(action=>action.exchangeId===lastB.exchangeId) &&
-     stable(config(lastA))!==stable(config(lastB))) {
-    return {kind:'settings',summary:'Final request settings differ.',baselineEvidence:config(lastA),comparisonEvidence:config(lastB)};
+     !bb.some(action=>action.exchangeId===lastB.exchangeId)) {
+    const finalDiff=requestDiff(lastA,lastB,'Final request settings differ.','Final recorded context differs.');
+    if(finalDiff) return finalDiff;
   }
   if(answer(a)!==answer(b))return {kind:'answer',summary:'Last captured model answers differ.',baselineEvidence:answer(a),comparisonEvidence:answer(b)};
   return null;
