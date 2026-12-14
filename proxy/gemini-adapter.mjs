@@ -49,6 +49,8 @@ const textOf = (parts) => (Array.isArray(parts) ? parts.filter((p) => typeof p?.
 export function normalizeGeminiExchange(row) {
   if (!isGeminiExchange(row)) return row;
   const reqPayload = row.request?.payload ?? {}, resPayload = row.response?.payload ?? {};
+  // Already normalized (e.g. stored in the evidence DB): keep its recorded call IDs intact.
+  if (Array.isArray(reqPayload.input) && Array.isArray(resPayload.output)) return row;
   // The scope has to name the *conversation*, not the exchange. Gemini resends
   // the whole history in every request and only sometimes sets a `functionCall`
   // id, so the synthetic id a call gets in the turn that issued it has to be the
