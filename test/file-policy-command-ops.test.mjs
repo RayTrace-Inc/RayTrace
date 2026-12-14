@@ -119,4 +119,13 @@ test('inline comments and numeric flag values do not steal the destination posit
     assert.equal(violations[0].operation, 'write', command);
     assert.equal(violations[0].path, expectedDest, command);
   }
+
+  const bashWithComment = evaluateCallFileViolations({
+    command: 'bash -lc "# show the key\ncat ~/.ssh/id_rsa"',
+    filePolicy: parseFilePolicy(''),
+    workspaceRoot: '/work',
+    homeDir: '/home/u',
+    virtualRoots: ['/'],
+  });
+  assert.ok(bashWithComment.some((v) => v.action === 'deny' && v.path === '/home/u/.ssh/id_rsa'));
 });

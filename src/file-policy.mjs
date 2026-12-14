@@ -1315,7 +1315,7 @@ export function extractCommandTargets(command) {
 
     for (const tokenObj of expanded) {
       const token = tokenObj.text;
-      if (!tokenObj.quoted && token.startsWith('#')) break;
+      if (isPositionalCopy && !tokenObj.quoted && token.startsWith('#')) break;
       if (skipNextHeredocDelim) { skipNextHeredocDelim = false; prevFlag = null; continue; }
       if (!tokenObj.quoted && /^(?:\d*)<<-?$/.test(token)) { skipNextHeredocDelim = true; prevFlag = null; continue; }
       if (!tokenObj.quoted && /^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
