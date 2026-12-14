@@ -38,13 +38,11 @@ function seeded() {
   return db;
 }
 
-// Rejected: a known field with a bad or empty value, an empty term, and a
-// *negated* unknown field. The last one is the subtle case -- running the rest
-// of `-foo:bar` would widen the result, which is exactly the bug.
-const INVALID = ['-outcome:fail', '-kind:calls', '-tool:', '-""', 'tool:', 'outcome:fail', '-foo:bar', '-localhost:3000'];
-// A negated unknown field written as a phrase is an explicit text exclusion, so
-// it narrows instead of being rejected.
-const TEXT_EXCLUSIONS = ['-"localhost:3000"'];
+// Rejected: a known field with a bad or empty value, or an empty term.
+// Unknown fields (`-foo:bar`, `-localhost:3000`) are kept as free text so
+// their negation narrows instead of being rejected.
+const INVALID = ['-outcome:fail', '-kind:calls', '-tool:', '-""', 'tool:', 'outcome:fail'];
+const TEXT_EXCLUSIONS = ['-foo:bar', '-localhost:3000', '-"localhost:3000"'];
 
 test('an invalid filter or term matches nothing instead of everything', (t) => {
   const db = seeded();
@@ -135,9 +133,8 @@ test('an ordinary colon in a search term still finds the event', () => {
       assert.equal(result.hits[0]?.id ?? result.hits[0]?.call_id, id, `wrong hit for: ${q}`);
       assert.match(result.errors.join(' '), /Unknown field/, `lost the warning for: ${q}`);
     }
-    // A negated unknown field fails closed rather than widening the result;
-    // a quoted exclusion like `-"localhost:3000"` narrows as free text.
-    assert.equal(runSearch(db, { q: '-localhost:3000' }).total, 0);
+    // A negated unknown field narrows as free text rather than failing closed.
+    assert.equal(runSearch(db, { q: '-localhost:3000' }).total, 2);
     assert.equal(runSearch(db, { q: '-"localhost:3000"' }).total, 2);
   } finally {
     db.close();

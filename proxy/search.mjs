@@ -182,15 +182,13 @@ function parsePipe(text, errors) {
 export function parseSearchQuery(input = '') {
   const errors = [];
   // Errors that make the query unanswerable, kept apart from the ones that are
-  // only a warning. A *positive* unknown field is the warning case: on `main`
-  // `localhost:3000`, `TypeError:` and `node:fs` are ordinary text searches that
-  // carry an `Unknown field` note, and events do hold those strings. Blocking on
-  // them would trade one bug for a more visible one.
+  // only a warning. An unknown field is the warning case (positive or negated):
+  // on `main` `localhost:3000`, `TypeError:` and `node:fs` are ordinary text
+  // searches that carry an `Unknown field` note, and events do hold those
+  // strings; `-localhost:3000` narrows by excluding them.
   //
   // Blocking:
   //   - a known field with a bad or empty value (`-outcome:fail`, `tool:`);
-  //   - an unknown field written *negated* (`-foo:bar`), where running the rest
-  //     would widen the result instead of narrowing it;
   //   - an empty term (`-""`), whose negation matched everything.
   const rejections = [];
   const [head, pipeText] = splitPipe(String(input ?? ''));
@@ -248,9 +246,7 @@ export function parseSearchQuery(input = '') {
         // bug is that the *token* is a text term, so a negation narrows the
         // query exactly as the user asked -- the old fail-open came from the
         // filter path being dropped, not from the text path.
-        const msg = `Unknown field: ${fieldMatch[1]}`;
-        errors.push(msg);
-        if (token.negated) rejections.push(msg);
+        errors.push(`Unknown field: ${fieldMatch[1]}`);
       }
     }
     const phrase = token.phrase || token.quoted;
