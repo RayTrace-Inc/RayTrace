@@ -19,7 +19,7 @@ export function parseEnvFile(text) {
     lineNumber += 1;
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
-    const stripped = line.startsWith('export ') ? line.slice(7).trim() : line;
+    const stripped = /^export\s+/.test(line) ? line.replace(/^export\s+/, '') : line;
     const eq = stripped.indexOf('=');
     if (eq <= 0) throw new Error(`Invalid env line ${lineNumber} (expected KEY=VALUE).`);
     const key = stripped.slice(0, eq).trim();
