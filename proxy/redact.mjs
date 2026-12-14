@@ -703,7 +703,9 @@ function redactBasicAuth(text, bump) {
   const CODE_DOLLAR = 36;
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
-  const FLAGS = ['-u', '-U', '--user', '--proxy-user'];
+  const FLAGS = ['-u', '-U', '-E', '--user', '--proxy-user', '--cert', '--proxy-cert'];
+  const CERT_FLAGS = new Set(['-E', '--cert', '--proxy-cert']);
+  const CURL_CERT_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?curl(?:\.exe)?(?=["']?(?:\s|$))/;
   // curl and wget may be reached through an absolute path (`/usr/bin/curl`),
   // a `.exe` suffix or quotes, and through a short list of words that only wrap
   // a command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -796,8 +798,25 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
     const commandStart = text.lastIndexOf('\n', i) + 1;
-    const programPattern = (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
-    if (!programPattern.test(text.slice(commandStart, i))) continue;
+    const isCertFlag = CERT_FLAGS.has(flag);
+    let checkStart = commandStart;
+    if (isCertFlag) {
+      let q = 0;
+      for (let p = commandStart; p < i; p += 1) {
+        const ch = text.charCodeAt(p);
+        if (q === 0) {
+          if (ch === 39 || ch === 34) q = ch;
+          else if (ch === 92) p += 1;
+          else if (ch === 124 || ch === 59 || ch === 38) checkStart = p + 1;
+        } else if (ch === q) {
+          q = 0;
+        } else if (q === 34 && ch === 92) {
+          p += 1;
+        }
+      }
+    }
+    const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
+    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : text.slice(commandStart, i))) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
@@ -812,7 +831,11 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     for (let j = k; j < n; j += 1) {
       const v = text.charCodeAt(j);
       if (CODE_SPACE(v) || isClosingQuoteAt(text, j, 0)) break;
-      if (v === CODE_COLON) { colon = j; break; }
+      if (v === CODE_COLON) {
+        if (isCertFlag && j === k + 1 && (text.charCodeAt(j + 1) === 47 || text.charCodeAt(j + 1) === 92)) continue;
+        colon = j;
+        break;
+      }
     }
     if (colon < 0) continue;
     const start = startOf(colon + 1, n);

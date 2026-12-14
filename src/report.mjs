@@ -153,6 +153,30 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@
 // the run in front of it, so the value can start at the quote at either depth.
 const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u(?:\s*=\s*|\s*)|--user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
 const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U(?:\s*=\s*|\s*)|--proxy-user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const CURL_CERT_PASS = /((?:^|[\s"\'`])(?:-E|--cert|--proxy-cert)(?:\s*=\s*|\s*)(?:\\*["\'])?(?:[A-Za-z]:[\\/](?:[^\s:"\'`\\]|\\+(?!["'])){1,128}:|(?![A-Za-z]:[\\/])(?:[^\s:"\'`\\]|\\+(?!["'])){1,128}:))(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const CURL_CERT_COMMAND = /^\s*(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?curl(?:\.exe)?(?=["']?(?:\s|$))/;
+function maskCurlCertSegments(line, onMask) {
+  let out = '';
+  let segStart = 0;
+  let q = 0;
+  for (let p = 0; p <= line.length; p += 1) {
+    const ch = p < line.length ? line.charCodeAt(p) : -1;
+    if (p === line.length || (q === 0 && (ch === 124 || ch === 59 || ch === 38))) {
+      const seg = line.slice(segStart, p);
+      out += CURL_CERT_COMMAND.test(seg) ? seg.replace(CURL_CERT_PASS, onMask) : seg;
+      if (p < line.length) out += line[p];
+      segStart = p + 1;
+    } else if (q === 0) {
+      if (ch === 39 || ch === 34) q = ch;
+      else if (ch === 92) p += 1;
+    } else if (ch === q) {
+      q = 0;
+    } else if (q === 34 && ch === 92) {
+      p += 1;
+    }
+  }
+  return out;
+}
 // curl and wget may be reached through an absolute path (`/usr/bin/curl`), a
 // `.exe` suffix or quotes, and through a short list of words that only wrap a
 // command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
@@ -457,6 +481,9 @@ function redactSecretsSingleLine(input) {
     }
     if (CURL_AUTH_COMMAND.test(line)) {
       masked = masked.replace(CURL_PROXY_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+    }
+    if (line.includes('curl')) {
+      masked = maskCurlCertSegments(masked, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
     }
     // `masked` is built from the command text, so it can contain `$&`, `` $` ``,
     // `$'` or `$$`. Passed as a string, `.replace` expands those: `$&` puts the
