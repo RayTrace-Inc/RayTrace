@@ -136,7 +136,7 @@ const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bm
 // quote is put back in the replacement instead of being dropped.
 const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^'\r\n]{8,})\\*'?|((?!\[REDACTED|\s)[^\s"'&\\]{8,}))/gi;
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
-const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^'\r\n]{8,})\\*'?|((?!\[REDACTED|\$)[^\s"'&\\]{8,}))/gi;
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s{1,32})(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^'\r\n]{8,})\\*'?|((?!\[REDACTED|\$)[^\s"'&\\]{8,}))/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,
@@ -180,8 +180,8 @@ const AUTH_HEADER = /((?<![\w])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?
 // value. Set-Cookie keeps its first pair masked and its attributes readable.
 const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{1,})/gi;
 const SET_COOKIE_SECRET = /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{1,})/gi;
-const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
-const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const REDIS_AUTH = /(?<=\bredis-cli\s{1,32}-a\s{1,32}\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
+const AZURE_ACCOUNT_KEY = /(?<=--account-key\s{1,32}\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 const OPENSSL_PASS_FLAG = /(\bopenssl\s+\S+\s+-pass\s+)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 // `openssl enc -k PASSWORD` and `-K HEX` take the key itself, after the
