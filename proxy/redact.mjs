@@ -1642,7 +1642,7 @@ export function redactStdinSecrets(text, bump = () => {}, replacement = marker('
  * The pull-request report keeps its own pattern list (src/report.mjs) and runs
  * these too, so a command whose secret the trace masks is masked there as well.
  */
-const SQL_PASSWORD_CLAUSE = /(\b(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)\b[^\r\n;]{1,120}?\bPASSWORD|\bIDENTIFIED\s+BY)\s+')(?!\[REDACTED|\$)([^'\r\n]{6,})(')/gi;
+const SQL_PASSWORD_CLAUSE = /(\b(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)\b[^\r\n;]{1,120}?\bPASSWORD|(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)|GRANT)\b[^\r\n;]{1,160}?\bIDENTIFIED\s+BY)\s+')(?!\[REDACTED|\$)([^'\r\n]{6,})(')/gi;
 const SQL_PASSWORD_FN = /(\bSET\s+PASSWORD\b[^\r\n;]{0,120}?=\s*PASSWORD\s*\(\s*')(?!\[REDACTED|\$)([^'\r\n]{6,})('\s*\))/gi;
 
 function redactSqlPasswords(text, bump, replacement) {

@@ -34,6 +34,8 @@ test('SQL variable references, non-secret redis config, and prose/code stay read
     "Input::password('password')",
     "z.string().password('Must be 8 characters')",
     "page.locator(password('#login-pass'))",
+    "Each row is identified by 'customer_id'.",
+    "grep -rn \"identified by 'request-id'\" docs",
   ]) {
     for (const text of both(command)) {
       assert.equal(text, command, `masked readable input: ${command} -> ${text}`);
