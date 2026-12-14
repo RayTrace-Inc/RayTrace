@@ -130,13 +130,13 @@ export const DEFAULT_RULES = [
   // Typed `secret`, like the curl `-H "Cookie: ..."` value in redactFlagSecrets.
   {
     type: 'secret',
-    pattern: /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi,
+    pattern: /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{1,})/gi,
     group: 2,
     test: (value) => /[^=\s;]=[^=\s;]/.test(value),
   },
   {
     type: 'secret',
-    pattern: /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi,
+    pattern: /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{1,})/gi,
     group: 2,
   },
   { type: 'github_token', pattern: /\bgithub_pat_[A-Za-z0-9_]{60,255}\b/g },

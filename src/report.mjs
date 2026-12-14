@@ -178,8 +178,8 @@ const CURL_AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|tim
 const AUTH_HEADER = /((?<![\w])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+(?!\[REDACTED|\$))[A-Za-z0-9._~+/=:-]{8,}/gi;
 // A Cookie header's value is a `; `-separated list of pairs: mask the whole
 // value. Set-Cookie keeps its first pair masked and its attributes readable.
-const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{8,})/gi;
-const SET_COOKIE_SECRET = /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{8,})/gi;
+const COOKIE_SECRET = /((?<![\w-])Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?)([^\r\n"'\\]{1,})/gi;
+const SET_COOKIE_SECRET = /(\bSet-Cookie(?:\\*["'])?\s*:\s*(?:\\*["'])?[^=;\s"'\\]+=)([^;\r\n"'\\]{1,})/gi;
 const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+\\?["']?)(?!\[REDACTED|\$|-)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
 const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)(?:[^\s"'&\\]|\\(?!["'])){8,}/gi;
