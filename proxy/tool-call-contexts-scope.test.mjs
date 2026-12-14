@@ -23,7 +23,6 @@ import { openEvidenceStore } from './evidence-store.mjs';
 
 function seeded(t) {
   const dir = mkdtempSync(join(tmpdir(), 'raytace-scope-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'evidence.db');
   const store = openEvidenceStore(file);
   store.close();
@@ -50,12 +49,13 @@ function seeded(t) {
   call('call-b', 'ex-b', 'call_0', 'Read', { file_path: 'src/app.js' }, { output: 'the file' });
   db.close();
 
-  return openEvidenceStore(file, { readOnly: true });
+  const readStore = openEvidenceStore(file, { readOnly: true });
+  t.after(() => { try { readStore.close(); } catch {} rmSync(dir, { recursive: true, force: true }); });
+  return readStore;
 }
 
 test('a call id is read inside the session that owns it', (t) => {
   const store = seeded(t);
-  t.after(() => store.close());
 
   const forA = store.toolCallContexts(['call_0'], { sessionId: 'external-a' });
   assert.equal(forA.get('call_0')?.tool_name, 'Bash');
@@ -69,13 +69,11 @@ test('a call id is read inside the session that owns it', (t) => {
 
 test('the internal session id works as well as the external one', (t) => {
   const store = seeded(t);
-  t.after(() => store.close());
   assert.equal(store.toolCallContexts(['call_0'], { sessionId: 'sess-a' }).get('call_0')?.tool_name, 'Bash');
 });
 
 test('no session keeps the old behaviour for callers that have none', (t) => {
   const store = seeded(t);
-  t.after(() => store.close());
   // raytace-proxy asks with ids only; the newest row still wins there, which is
   // what it did before this change.
   assert.equal(store.toolCallContexts(['call_0']).get('call_0')?.tool_name, 'Read');
@@ -83,6 +81,5 @@ test('no session keeps the old behaviour for callers that have none', (t) => {
 
 test('an id that is not in the session is not answered from another one', (t) => {
   const store = seeded(t);
-  t.after(() => store.close());
   assert.equal(store.toolCallContexts(['call_0'], { sessionId: 'external-missing' }).size, 0);
 });
