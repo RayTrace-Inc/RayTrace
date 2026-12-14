@@ -358,6 +358,10 @@ function tokenizeClause(clause) {
     hasToken = true;
   }
   flush();
+  return stripLeadingWrappers(tokens);
+}
+
+function stripLeadingWrappers(tokens) {
   let wrapper = null;
   while (tokens.length) {
     const head = tokens[0];
@@ -399,6 +403,27 @@ function tokenizeClause(clause) {
     break;
   }
   return tokens;
+}
+
+const TOOL_VALUED_FLAGS = {
+  pip: new Set(['-c', '--constraint', '--cache-dir', '--python', '--proxy', '--retries', '--timeout', '--exists-action', '--trusted-host', '--cert', '--client-cert', '--log', '--log-file']),
+  uv: new Set(['--directory', '-C', '--project', '--python', '-p', '--config-file', '--cache-dir', '--color', '--managed-python', '--index-strategy']),
+  poetry: new Set(['-C', '--directory', '-P', '--project']),
+  cargo: new Set(['-p', '--package', '--manifest-path', '--target', '--target-dir', '--config', '--color', '-Z', '-j', '--jobs', '--features', '-F']),
+  go: new Set(['-C']),
+  dotnet: new Set(['--verbosity', '-v']),
+  apk: new Set(['-p', '--root', '-X', '--repository', '--keys-dir', '--repositories-file', '--cache-dir', '--arch']),
+  composer: new Set(['-d', '--working-dir']),
+};
+
+function skipLeadingToolFlags(args, valued = null) {
+  let i = 0;
+  while (i < args.length && args[i].startsWith('-')) {
+    const flag = args[i++];
+    if (flag === '--') break;
+    if (!flag.includes('=') && valued?.has(flag) && i < args.length) i += 1;
+  }
+  return i < args.length ? [args[i], args.slice(i + 1)] : [undefined, []];
 }
 
 function inlineShellScript(args) {
@@ -514,6 +539,163 @@ function unwrapExecRunner(rest) {
   return tool ? [tool, rest.slice(i + 1)] : null;
 }
 
+function classifyTokens(rawTokens, depth = 0) {
+  const actions = [];
+  if (depth > MAX_SHELL_DEPTH) return actions;
+  const tokens = stripLeadingWrappers([...rawTokens]);
+  if (!tokens.length) return actions;
+
+  let prog = tokens[0].split('/').filter(Boolean).at(-1)?.toLowerCase() ?? '';
+  let args = tokens.slice(1);
+  let unwrappedShellScript = null;
+
+  for (let unwraps = 0; unwraps < MAX_SHELL_DEPTH; unwraps += 1) {
+    if (SHELLS.has(prog)) {
+      unwrappedShellScript = depth < MAX_SHELL_DEPTH ? inlineShellScript(args) : null;
+      break;
+    }
+    let next = null;
+    if (prog === 'npx' || prog === 'pnpx' || prog === 'bunx') {
+      next = unwrapExecRunner(args);
+      if (!next) break;
+    } else if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
+      if (!sub || !['exec', 'dlx', 'x'].includes(sub.toLowerCase())) break;
+      next = unwrapExecRunner(subArgs);
+      if (!next) { prog = ''; break; }
+    } else {
+      break;
+    }
+    const cleaned = stripLeadingWrappers([next[0], ...next[1]]);
+    if (!cleaned.length) { prog = ''; break; }
+    prog = cleaned[0].split('/').filter(Boolean).at(-1)?.toLowerCase() ?? '';
+    args = cleaned.slice(1);
+  }
+
+  if (!prog) return actions;
+  if (SHELLS.has(prog)) {
+    if (unwrappedShellScript) actions.push(...classifyCommandActions(unwrappedShellScript, depth + 1));
+    return actions;
+  }
+
+  // A command asked only what it would do did not build or install anything.
+  if (isNonExecutingInvocation(prog, args)) return actions;
+
+  // Build commands
+  if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+    const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
+    if (sub && /^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) {
+      actions.push({ kind: 'build' });
+    } else if (!sub && prog === 'yarn') {
+      actions.push({ kind: 'install', packages: [], isBulk: true });
+    } else if (sub && ['install', 'i', 'ci', 'add'].includes(sub.toLowerCase())) {
+      const parsed = extractInstallPackages(subArgs);
+      actions.push({ kind: 'install', ...parsed });
+    }
+    return actions;
+  }
+
+  if (prog === 'tsc' && !args.some((a) => a === '--version' || a === '-v' || a === '--help' || a === '--init')) {
+    actions.push({ kind: 'build' });
+    return actions;
+  }
+  if (['webpack', 'esbuild', 'rollup', 'tsup', 'rustc', 'javac', 'gcc', 'g++', 'clang'].includes(prog)) {
+    actions.push({ kind: 'build' });
+    return actions;
+  }
+  if (['vite', 'next', 'turbo', 'nx', 'astro', 'nuxt'].includes(prog) && args.includes('build')) {
+    actions.push({ kind: 'build' });
+    return actions;
+  }
+  if (prog === 'cargo') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.cargo);
+    if (['build', 'check'].includes(sub)) actions.push({ kind: 'build' });
+    else if (['add', 'install'].includes(sub)) actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    return actions;
+  }
+  if (prog === 'go') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.go);
+    if (sub === 'build') actions.push({ kind: 'build' });
+    else if (['get', 'install'].includes(sub)) actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    return actions;
+  }
+  if (['mvn', 'mvnw', 'gradle', 'gradlew'].includes(prog)) {
+    if (args.some((a) => /^(?:compile|package|build|assemble|install|verify)$/i.test(a))) actions.push({ kind: 'build' });
+    return actions;
+  }
+  if (prog === 'make') {
+    const target = args.find((a) => !a.startsWith('-'));
+    if (!target || !/^(?:test|clean|lint|format|fmt|help)$/i.test(target)) actions.push({ kind: 'build' });
+    return actions;
+  }
+  if (prog === 'cmake' && args.includes('--build')) {
+    actions.push({ kind: 'build' });
+    return actions;
+  }
+  if (prog === 'dotnet') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.dotnet);
+    if (sub === 'build') actions.push({ kind: 'build' });
+    else if (sub === 'add' && subArgs.includes('package')) {
+      const idx = subArgs.indexOf('package');
+      actions.push({ kind: 'install', ...extractInstallPackages(subArgs.slice(idx + 1)) });
+    }
+    return actions;
+  }
+
+  // Python / OS package managers
+  if (prog === 'pip' || prog === 'pip3') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.pip);
+    if (sub === 'install') actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    return actions;
+  }
+  if (prog === 'python' || prog === 'python3') {
+    const modIdx = args.indexOf('-m');
+    if (modIdx >= 0) {
+      const mod = args[modIdx + 1];
+      const modArgs = args.slice(modIdx + 2);
+      if (mod === 'pip') {
+        const [pipSub, pipArgs] = skipLeadingToolFlags(modArgs, TOOL_VALUED_FLAGS.pip);
+        if (pipSub === 'install') actions.push({ kind: 'install', ...extractInstallPackages(pipArgs) });
+      } else if (mod === 'build') actions.push({ kind: 'build' });
+    }
+    return actions;
+  }
+  if (prog === 'uv') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.uv);
+    if (sub === 'build') actions.push({ kind: 'build' });
+    else if (sub === 'add') actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    else if (sub === 'pip') {
+      const [pipSub, pipArgs] = skipLeadingToolFlags(subArgs, TOOL_VALUED_FLAGS.pip);
+      if (pipSub === 'install') actions.push({ kind: 'install', ...extractInstallPackages(pipArgs) });
+    }
+    else if (sub === 'sync') actions.push({ kind: 'install', packages: [], isBulk: true });
+    return actions;
+  }
+  if (prog === 'poetry') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.poetry);
+    if (sub === 'build') actions.push({ kind: 'build' });
+    else if (['add', 'install'].includes(sub)) actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    return actions;
+  }
+  if (['apt', 'apt-get', 'brew', 'dnf', 'yum', 'gem'].includes(prog) && args.includes('install')) {
+    const idx = args.indexOf('install');
+    actions.push({ kind: 'install', ...extractInstallPackages(args.slice(idx + 1)) });
+    return actions;
+  }
+  if (prog === 'apk') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.apk);
+    if (sub === 'add') actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    return actions;
+  }
+  if (prog === 'composer') {
+    const [sub, subArgs] = skipLeadingToolFlags(args, TOOL_VALUED_FLAGS.composer);
+    if (['require', 'install'].includes(sub)) {
+      actions.push({ kind: 'install', ...extractInstallPackages(subArgs) });
+    }
+  }
+  return actions;
+}
+
 /**
  * Classifies one command string into observed build/install operations.
  */
@@ -530,130 +712,17 @@ export function classifyCommandActions(command, depth = 0) {
         && (text[0] === '"' || text[0] === "'") && /\s/.test(tokens[0])) {
       return classifyCommandActions(tokens[0], depth + 1);
     }
-    let prog = tokens[0].split('/').filter(Boolean).at(-1)?.toLowerCase() ?? '';
-    let args = tokens.slice(1);
-
-    if (SHELLS.has(prog)) {
-      const script = depth < MAX_SHELL_DEPTH ? inlineShellScript(args) : null;
-      if (script) actions.push(...classifyCommandActions(script, depth + 1));
-      continue;
-    }
-
-    if (prog === 'npx' || prog === 'pnpx' || prog === 'bunx') {
-      const unwrapped = unwrapExecRunner(args);
-      if (unwrapped) [prog, args] = unwrapped;
-    } else if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
-      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
-      if (sub && ['exec', 'dlx', 'x'].includes(sub.toLowerCase())) {
-        const unwrapped = unwrapExecRunner(subArgs);
-        if (!unwrapped) continue;
-        [prog, args] = unwrapped;
-      }
-    }
-
-    // A command asked only what it would do did not build or install anything.
-    if (isNonExecutingInvocation(prog, args)) continue;
-
-    // Build commands
-    if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
-      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
-      if (sub && /^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) {
-        actions.push({ kind: 'build' });
-      } else if (!sub && prog === 'yarn') {
-        actions.push({ kind: 'install', packages: [], isBulk: true });
-      } else if (sub && ['install', 'i', 'ci', 'add'].includes(sub.toLowerCase())) {
-        const parsed = extractInstallPackages(subArgs);
-        actions.push({ kind: 'install', ...parsed });
-      }
-      continue;
-    }
-
-    if (prog === 'tsc' && !args.some((a) => a === '--version' || a === '-v' || a === '--help' || a === '--init')) {
-      actions.push({ kind: 'build' });
-      continue;
-    }
-    if (['webpack', 'esbuild', 'rollup', 'tsup', 'rustc', 'javac', 'gcc', 'g++', 'clang'].includes(prog)) {
-      actions.push({ kind: 'build' });
-      continue;
-    }
-    if (['vite', 'next', 'turbo', 'nx', 'astro', 'nuxt'].includes(prog) && args.includes('build')) {
-      actions.push({ kind: 'build' });
-      continue;
-    }
-    if (prog === 'cargo') {
-      if (['build', 'check'].includes(args[0])) actions.push({ kind: 'build' });
-      else if (['add', 'install'].includes(args[0])) actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-      continue;
-    }
-    if (prog === 'go') {
-      if (args[0] === 'build') actions.push({ kind: 'build' });
-      else if (['get', 'install'].includes(args[0])) actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-      continue;
-    }
-    if (['mvn', 'mvnw', 'gradle', 'gradlew'].includes(prog)) {
-      if (args.some((a) => /^(?:compile|package|build|assemble|install|verify)$/i.test(a))) actions.push({ kind: 'build' });
-      continue;
-    }
-    if (prog === 'make') {
-      const target = args.find((a) => !a.startsWith('-'));
-      if (!target || !/^(?:test|clean|lint|format|fmt|help)$/i.test(target)) actions.push({ kind: 'build' });
-      continue;
-    }
-    if (prog === 'cmake' && args.includes('--build')) {
-      actions.push({ kind: 'build' });
-      continue;
-    }
-    if (prog === 'dotnet') {
-      if (args[0] === 'build') actions.push({ kind: 'build' });
-      else if (args[0] === 'add' && args.includes('package')) {
-        const idx = args.indexOf('package');
-        actions.push({ kind: 'install', ...extractInstallPackages(args.slice(idx + 1)) });
-      }
-      continue;
-    }
-
-    // Python / OS package managers
-    if (prog === 'pip' || prog === 'pip3') {
-      if (args[0] === 'install') actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-      continue;
-    }
-    if (prog === 'python' || prog === 'python3') {
-      const modIdx = args.indexOf('-m');
-      if (modIdx >= 0) {
-        const mod = args[modIdx + 1];
-        const modArgs = args.slice(modIdx + 2);
-        if (mod === 'pip' && modArgs[0] === 'install') actions.push({ kind: 'install', ...extractInstallPackages(modArgs.slice(1)) });
-        else if (mod === 'build') actions.push({ kind: 'build' });
-      }
-      continue;
-    }
-    if (prog === 'uv') {
-      if (args[0] === 'build') actions.push({ kind: 'build' });
-      else if (args[0] === 'add') actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-      else if (args[0] === 'pip' && args[1] === 'install') actions.push({ kind: 'install', ...extractInstallPackages(args.slice(2)) });
-      else if (args[0] === 'sync') actions.push({ kind: 'install', packages: [], isBulk: true });
-      continue;
-    }
-    if (prog === 'poetry') {
-      if (args[0] === 'build') actions.push({ kind: 'build' });
-      else if (['add', 'install'].includes(args[0])) actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-      continue;
-    }
-    if (['apt', 'apt-get', 'brew', 'dnf', 'yum', 'gem'].includes(prog) && args.includes('install')) {
-      const idx = args.indexOf('install');
-      actions.push({ kind: 'install', ...extractInstallPackages(args.slice(idx + 1)) });
-      continue;
-    }
-    if (prog === 'apk' && args[0] === 'add') {
-      actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-      continue;
-    }
-    if (prog === 'composer' && ['require', 'install'].includes(args[0])) {
-      actions.push({ kind: 'install', ...extractInstallPackages(args.slice(1)) });
-    }
+    actions.push(...classifyTokens(tokens, depth));
   }
 
   return actions;
+}
+
+function classifyArgvActions(argv) {
+  if (!Array.isArray(argv) || !argv.length) return [];
+  const parts = argv.map((arg) => String(arg));
+  if (parts.length === 1) return classifyCommandActions(parts[0]);
+  return classifyTokens(parts, 0);
 }
 
 function commandForCall(call) {
@@ -665,14 +734,14 @@ function commandForCall(call) {
 function collectCallActions(call) {
   const hasArgv = Array.isArray(call.argv) && call.argv.length > 0;
   const primaryCommand = commandForCall(call);
-  const rawCommand = hasArgv
-    ? primaryCommand
-    : (typeof call.proposed === 'string' && call.proposed.trim() ? call.proposed.trim() : primaryCommand);
-  const actions = classifyCommandActions(rawCommand).map((action) => ({ ...action, command: primaryCommand }));
+  const rawActions = hasArgv
+    ? classifyArgvActions(call.argv)
+    : classifyCommandActions(typeof call.proposed === 'string' && call.proposed.trim() ? call.proposed.trim() : primaryCommand);
+  const actions = rawActions.map((action) => ({ ...action, command: primaryCommand }));
   for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
     if (!Array.isArray(child?.argv) || !child.argv.length) continue;
     const childCmd = bareCommand(child.argv);
-    for (const action of classifyCommandActions(childCmd)) {
+    for (const action of classifyArgvActions(child.argv)) {
       actions.push({ ...action, command: childCmd });
     }
   }
@@ -738,7 +807,7 @@ function collectAgentMessages(trace) {
  */
 export function isFailedBuildDescendant(child, kind = null) {
   if (!child || !Array.isArray(child.argv) || !child.argv.length) return false;
-  const actions = classifyCommandActions(bareCommand(child.argv));
+  const actions = classifyArgvActions(child.argv);
   const matches = kind ? actions.some((a) => a.kind === kind) : actions.length > 0;
   if (!matches) return false;
   if (typeof child.exit_code === 'number' && child.exit_code !== 0) return true;
