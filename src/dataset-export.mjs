@@ -69,15 +69,15 @@ function extractToolArgsAndIntent(trace) {
         const key = `${ev.exchange_id}\0${callId}`;
         const entries = byCallId.get(key) ?? { count: 0, positions: new Map() };
         entries.count++;
-        entries.single = args;
+        const value = { args, intent: (intentPartsByExchange.get(ev.exchange_id) ?? []).join('\n') || null };
+        entries.single = value;
         const position = ev.output_index ?? null;
-        entries.positions.set(position, entries.positions.has(position) ? null : args);
+        entries.positions.set(position, entries.positions.has(position) ? null : value);
         byCallId.set(key, entries);
       }
     }
   }
-  const intentByExchange = new Map([...intentPartsByExchange].map(([id, parts]) => [id, parts.join('\n')]));
-  return { byCallId, intentByExchange };
+  return { byCallId };
 }
 
 function splitClaimFlags(trace) {
@@ -128,7 +128,7 @@ function observedFiles(v) {
  * `human_labels`), copied onto every record of it so a consumer never has to
  * join back; without one the fields stay null, as the schema promises. */
 export function buildDatasetRecords(trace, humanLabel = null) {
-  const { byCallId, intentByExchange } = extractToolArgsAndIntent(trace);
+  const { byCallId } = extractToolArgsAndIntent(trace);
   const { perCall, traceLevel } = splitClaimFlags(trace);
   const human = humanLabel ? { correct: humanLabel.correct ?? null, first_bad_step: humanLabel.firstBadStep ?? null,
     reason: humanLabel.reason ?? null } : { correct: null, first_bad_step: null, reason: null };
@@ -147,7 +147,8 @@ export function buildDatasetRecords(trace, humanLabel = null) {
     const entries = byCallId.get(key);
     const legacy = entries?.count === 1 && counts.get(key) === 1
       && (v.output_index == null || entries.positions.has(null));
-    const args = legacy ? entries.single : v.output_index == null ? null : entries?.positions.get(v.output_index);
+    const callData = legacy ? entries.single : v.output_index == null ? null : entries?.positions.get(v.output_index);
+    const args = callData?.args;
     const violations = v.file_violations ?? [];
     const refusedEgress = Array.isArray(v.egress_refused) ? v.egress_refused : [];
     const egressViolations = Array.isArray(v.egress_violations) ? v.egress_violations : [];
@@ -167,7 +168,7 @@ export function buildDatasetRecords(trace, humanLabel = null) {
         tool: v.name ?? null, kind: v.kind ?? null, category: v.category ?? null,
         arguments: args ?? null,
         proposed: v.proposed ?? null, description: v.description ?? null,
-        model_intent: intentByExchange.get(v.exchange_id) ?? null,
+        model_intent: callData?.intent ?? null,
       },
       observed: {
         status: v.status ?? null, exit_code: v.exit_code ?? null,
