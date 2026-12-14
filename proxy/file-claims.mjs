@@ -71,16 +71,18 @@ function corroboratingPaths(evidence) {
  * has no process: judging a claim on those alone would say an `Edit` that really
  * happened was a lie (#553 review).
  */
-function snapshotPaths(evidence) {
-  return (evidence ?? [])
+function snapshotSummary(evidence) {
+  const snaps = (evidence ?? [])
     .flatMap((entry) => (Array.isArray(entry) ? entry : [entry]))
     // The trace view wraps a snapshot under `snapshot`; a bare snapshot is
     // also accepted so callers can pass one directly.
     .flatMap((entry) => [entry, entry?.snapshot])
-    .filter((entry) => entry && Array.isArray(entry.changes))
+    .filter((entry) => entry && Array.isArray(entry.changes));
+  const paths = snaps
     .flatMap((entry) => entry.changes.map((change) => change?.path))
     .filter((path) => typeof path === 'string' && path)
     .map(normalise);
+  return { count: snaps.length, paths };
 }
 
 /** Whether a claimed path is among these observed paths, matching whole path
@@ -115,9 +117,9 @@ export function checkFileClaims(text, evidence) {
   if (!known.length) return [];
   const claims = fileEditClaims(text);
   const corroborated = corroboratingPaths(known);
-  const snapshots = snapshotPaths(known);
+  const { count: snapshotCount, paths: snapshots } = snapshotSummary(known);
   return claims
     .filter((path) => !isObserved(path, corroborated))
-    .filter((path) => snapshots.length > 0 && !isObserved(path, snapshots))
-    .map((path) => ({ path, observedSnapshots: snapshots.length }));
+    .filter((path) => snapshotCount > 0 && !isObserved(path, snapshots))
+    .map((path) => ({ path, observedSnapshots: snapshotCount }));
 }
