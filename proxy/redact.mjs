@@ -576,7 +576,7 @@ function redactBasicAuth(text, bump) {
   // the password readable. The path is bounded and takes no delimiter, so a long
   // run of quotes or brackets cannot backtrack (see the timing test); the
   // lookahead keeps a program whose name merely ends in curl out of it.
-  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
+  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:exec(?:\s+(?:-a\s+\S{1,40}|(?!-a\s)-{1,2}[^\s]{1,40}))*\s+)|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
   let out = '';
   let outCursor = 0;
 
@@ -726,8 +726,17 @@ const FLAG_SECRETS = [
   { flag: '-N', programs: /^ssh-keygen$/, exact: true, quoted: true },
   // `gh secret set NAME --body VALUE`; `secret` must be gh's subcommand, so an
   // issue titled "secret" keeps its `--body`.
-  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
-  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
+  //
+  // `gh secret set NAME --body VALUE`. The subcommand test keeps
+  // `gh issue create --body "the secret is safe"` readable, and `adjacent`
+  // keeps `gh issue create --label secret --body release-notes-draft` readable
+  // too -- without it, `secret` anywhere in the command armed `--body`.
+  //
+  // gh takes its global flags before the subcommand, and the common form names
+  // the repo that way, so `-R`/`--repo` and their value are skipped first:
+  //   gh -R owner/repo secret set NAME --body VALUE
+  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
+  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
   { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
@@ -817,7 +826,7 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
   // accumulates per word, so a long line stays one linear pass and a flag is a
   // table lookup: `docker login -p X && mkdir -p build` still resets here, so
   // the second `-p` cannot look like a password.
-  const state = FLAG_SECRETS.map(() => ({ at: -1, needsSeen: false }));
+  const state = FLAG_SECRETS.map(() => ({ at: -1, needsSeen: false, skipped: 0, skipNext: false }));
   let wordIndex = 0;
   let wordStart = -1;
 
@@ -835,13 +844,44 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
   };
   // The rows whose program this command has named, so only they are reset.
   const named = [];
-  const note = (word) => {
+  // An `adjacent` rule's subcommand test has to sit right after the program, but
+  // gh is allowed to name its repo first (`gh -R owner/repo secret set …`). The
+  // global flags and their value are counted so the test still lands on
+  // `secret` instead of on `owner/repo`.
+  // `-R owner/repo` and the glued `--repo=owner/repo` are both gh's global form.
+  const GH_GLOBAL_VALUE = /^(?:-R|--repo)(?:=|$)/;
+  const note = (word, raw = word) => {
     if (word) {
       for (const r of named) {
         const rule = FLAG_SECRETS[r];
         const seen = state[r];
-        if (rule.needs && !seen.needsSeen && rule.needs.test(word)
-          && (!rule.adjacent || wordIndex === seen.at + 1)) seen.needsSeen = true;
+        // `-R`/`--repo` and the value after them are gh's own global flags: the
+        // subcommand comes after, so neither of them is the subcommand test the
+        // rule wants.
+        // gh's own global flags are not the subcommand, and neither is the value
+        // they name. Each is counted so the adjacency test still lands on the
+        // first real subcommand word: `gh -R owner/repo secret set …`.
+        if (rule.needs && rule.skippable) {
+          if (seen.skipNext) { seen.skipNext = false; seen.skipped += 1; continue; }
+          if (GH_GLOBAL_VALUE.test(raw)) {
+            // A glued `--repo=x` is one word but stands for two; a bare `-R` is
+            // one word and its value is the next.
+            seen.skipped += 1;
+            seen.skipNext = !raw.includes('=');
+            continue;
+          }
+        }
+        // The subcommand test only looks at the first word after the program
+        // (and any global flags it skipped). Once that word has been seen and
+        // was not `secret`, the rule stays off -- `gh issue create --label
+        // secret --body …` must not arm `--body`.
+        // Only an `adjacent` rule pins its subcommand to the first word after the
+        // program; the rest (`helm registry login`, `docker compose run login`)
+        // match it wherever it appears.
+        const reachable = rule.adjacent
+          ? wordIndex === seen.at + 1 + seen.skipped
+          : true;
+        if (rule.needs && !seen.needsSeen && reachable && rule.needs.test(word)) seen.needsSeen = true;
       }
       for (const r of rowsFor(word)) {
         if (state[r].at < 0) { state[r].at = wordIndex; named.push(r); }
@@ -850,10 +890,14 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
     wordIndex += 1;
   };
   const flushWord = (at) => {
-    if (wordStart >= 0) { note(programOf(text.slice(wordStart, at))); wordStart = -1; }
+    if (wordStart >= 0) {
+      const raw = text.slice(wordStart, at);
+      note(programOf(raw), raw);
+      wordStart = -1;
+    }
   };
   const newCommand = () => {
-    for (const r of named) { state[r].at = -1; state[r].needsSeen = false; }
+    for (const r of named) { state[r].at = -1; state[r].needsSeen = false; state[r].skipped = 0; state[r].skipNext = false; }
     named.length = 0;
     wordIndex = 0;
   };
@@ -1150,12 +1194,19 @@ function readsSecretFromStdin(grouped) {
         if (rest[i] === '--stdin' || /^-[A-Za-z]*S[A-Za-z]*$/.test(rest[i])) return 'secret';
         if (/^-[ugpChUrtD]$/.test(rest[i])) i += 1;
       }
+      // `sudo echo SECRET | docker login --password-stdin`: the secret is printed
+      // by the command sudo wraps, so sudo's own flags say nothing. Look for the
+      // sink in the rest of the pipeline instead -- the loop that walks the words
+      // skips `echo`/`printf`, so it never reaches docker on its own.
+      const sink = rest.find((w) => /^(?:docker|podman|nerdctl|buildah)$/.test(programOf(w)));
+      if (sink && rest.some((w) => w === '--password-stdin' || w === '--password-stdin=true')) return 'secret';
     }
     if (name === 'passwd' && has('--stdin')) return 'secret';
     if (name === 'htpasswd' && rest.some((w) => /^-[A-Za-z]*i[A-Za-z]*$/.test(w))) return 'secret';
     if (/^gpg2?$/.test(name) && (has('--passphrase-fd', '0') || has('--passphrase-fd=0'))) return 'secret';
     if (name === 'openssl' && rest.some((w, i) => /^-pass(?:in|out)?$/.test(w) && /^(?:stdin|fd:0)$/.test(rest[i + 1] ?? ''))) return 'secret';
     if ((name === 'docker' || name === 'podman') && rest[0] === 'secret' && rest[1] === 'create' && rest.slice(2).includes('-')) return 'secret';
+    if ((name === 'docker' || name === 'podman') && has('--password-stdin')) return 'secret';
     if (name === 'wrangler' && has('secret', 'put')) return 'secret';
     if (name === 'cryptsetup' && (has('--key-file', '-') || has('--key-file=-') || has('-d', '-'))) return 'secret';
     if (name === 'vault' && rest[0] === 'login' && rest.includes('-')) return 'secret';
@@ -1169,6 +1220,21 @@ function readsSecretFromStdin(grouped) {
  * none and no `%`). Null for anything else, or when the output is built by a
  * command substitution, which is not the secret itself.
  */
+/** Drops a leading `sudo` (and its options) so `sudo echo …` reads as `echo …`. */
+function withoutSudo(text, words) {
+  if (!words.length) return words;
+  let index = words.findIndex(([start, end]) => programOf(text.slice(start, end)) === 'sudo');
+  if (index !== 0) return words;
+  let k = 1;
+  while (k < words.length) {
+    const word = text.slice(words[k][0], words[k][1]);
+    if (!word.startsWith('-')) break;
+    // -u/-g/-p/-C/-h/-U/-r/-t/-D take a value.
+    k += /^-[ugpChUrtD]$/.test(word) ? 2 : 1;
+  }
+  return words.slice(k);
+}
+
 function printedWords(text, words) {
   const at = words.findIndex(([start, end]) => {
     const name = programOf(text.slice(start, end));
@@ -1291,7 +1357,7 @@ function positionalSecretSpans(text, passes) {
         else if (w.startsWith('<<<') && w.length > 3) maskFed([words[k][0] + 3, words[k][1]], kind);
       });
     }
-    if (pipe && stdinPass) printed = printedWords(text, words);
+    if (pipe && stdinPass) printed = printedWords(text, withoutSudo(text, words));
     if (stdinPass) { words = []; return; }
     // The first word that names a known program, or, when its handler finds
     // nothing, the next one: in `docker run --network net node npm config set

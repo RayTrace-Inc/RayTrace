@@ -125,7 +125,7 @@ const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|-U|--user|--proxy-user)(?:\s*=\s*|\s*)(
 // `sudo -E curl`). The canonical redactor accepts the same shapes, so the two
 // agree on where a `-u user:password` is a password. Both parts are bounded, so
 // a long line of quotes or brackets cannot backtrack.
-const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
+const AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh|exec)\s+(?:-\S{1,40}\s+)*(?:[\w.-]+(?:@[\w.-]+)?\s+)?|(?:docker|podman|nerdctl|buildah)\s+(?:exec|run|compose\s+run)\s+(?:-\S{1,40}\s+)*[\w.-]+\s+|\w{1,40}=\S{1,80}\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget|etcdctl)(?:\.exe)?(?=["']?(?:\s|$))/;
 // Canonical also masks these shapes; report sees the same command text.
 const AUTH_HEADER = /((?:\bAuthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?:Bearer|Basic|Token|Bot)\s+)(?!\[REDACTED|\$)[A-Za-z0-9._~+/=-]{8,}/gi;
 // A Cookie header's value is a `; `-separated list of pairs: mask the whole
@@ -156,7 +156,7 @@ const SMB_PASSWORD = /((?:^|[\s(])(?:smbclient|rpcclient|smbcacls|smbget|smbtree
 // flag is not masked with them. `--body-file`, `--notes-file` and a `$VAR`
 // take no secret and stay readable.
 const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:config\s+)?set\b[^\n;&|]*?(?:_authToken|\._auth)\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
-const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh\s+secret\s+set|gh\s+variable\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
+const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh(?:\s+-(?:R|r)\s+\S+|\s+--repo(?:=\S+|\s+\S+))?\s+(?:secret|variable)\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
 const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
 const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(?=@)/gi;
 // `gpg --passphrase VALUE`, `ssh-keygen -N VALUE` (the passphrase of the key it
