@@ -31,7 +31,7 @@ const TEST_PASS_PATTERNS = [
 
 const TEST_RUNNERS = new Set([
   'pytest', 'py.test', 'tox', 'nox', 'jest', 'vitest', 'mocha',
-  'ava', 'cypress', 'rspec', 'phpunit', 'ctest',
+  'ava', 'cypress', 'rspec', 'phpunit', 'ctest', 'pest', 'bats',
 ]);
 const PREFIX_TOKENS = new Set(['sudo', 'command', 'exec', 'builtin', 'env', 'nohup', 'time']);
 // Tools that run whatever command follows them: `poetry run pytest` is a
@@ -49,7 +49,58 @@ const LAUNCHER_VALUED_FLAGS = new Set([
 const TIMEOUT_VALUED_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
 // Programs whose `test` subcommand runs the project's tests.
 const TEST_SUBCOMMAND = new Set(['deno', 'playwright', 'cargo', 'go', 'dotnet', 'mix', 'swift', 'flutter', 'dart', 'sbt',
-  'stack', 'cabal', 'bazel', 'bazelisk', 'rails', 'composer', 'nx', 'turbo', 'rye', 'hatch', 'bun', 'zig', 'lerna']);
+  'stack', 'cabal', 'bazel', 'bazelisk', 'rails', 'composer', 'nx', 'turbo', 'rye', 'hatch', 'bun', 'zig', 'lerna', 'ng']);
+const SSH_VALUED_FLAGS = new Set(['-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w']);
+const CONTAINER_EXEC_VALUED_FLAGS = new Set(['-u', '--user', '-w', '--workdir', '-e', '--env', '--env-file', '--detach-keys', '-c', '--container', '-n', '--namespace', '--context', '--kubeconfig']);
+const COMPOSE_VALUED_FLAGS = new Set(['-f', '--file', '-p', '--project-name', '--profile', '--project-directory', '--env-file', '-e', '--env', '-u', '--user', '-w', '--workdir', '--entrypoint', '--name']);
+
+function unwrapRemoteOrContainer(prog, args) {
+  let i = 0;
+  if (prog === 'ssh') {
+    while (i < args.length && args[i].startsWith('-')) {
+      const f = args[i++];
+      if (!f.includes('=') && SSH_VALUED_FLAGS.has(f) && i < args.length) i += 1;
+    }
+    return i + 1 < args.length ? args.slice(i + 1) : null; // skip host
+  }
+  if (prog === 'kubectl' && args[0] === 'exec') {
+    const dashDash = args.indexOf('--', 1);
+    if (dashDash >= 0 && dashDash + 1 < args.length) return args.slice(dashDash + 1);
+    i = 1;
+    while (i < args.length && args[i].startsWith('-')) {
+      const f = args[i++];
+      if (!f.includes('=') && CONTAINER_EXEC_VALUED_FLAGS.has(f) && i < args.length) i += 1;
+    }
+    return i + 1 < args.length ? args.slice(i + 1) : null;
+  }
+  if (['docker', 'podman', 'nerdctl', 'buildah'].includes(prog)) {
+    if (args[0] === 'exec') {
+      i = 1;
+      while (i < args.length && args[i].startsWith('-')) {
+        const f = args[i++];
+        if (!f.includes('=') && CONTAINER_EXEC_VALUED_FLAGS.has(f) && i < args.length) i += 1;
+      }
+      return i + 1 < args.length ? args.slice(i + 1) : null; // skip container
+    }
+    if ((args[0] === 'compose' && args[1] === 'run') || args[0] === 'run') {
+      i = args[0] === 'compose' ? 2 : 1;
+      while (i < args.length && args[i].startsWith('-')) {
+        const f = args[i++];
+        if (!f.includes('=') && COMPOSE_VALUED_FLAGS.has(f) && i < args.length) i += 1;
+      }
+      return i + 1 < args.length ? args.slice(i + 1) : null; // skip service/image
+    }
+  }
+  if (prog === 'docker-compose' && args[0] === 'run') {
+    i = 1;
+    while (i < args.length && args[i].startsWith('-')) {
+      const f = args[i++];
+      if (!f.includes('=') && COMPOSE_VALUED_FLAGS.has(f) && i < args.length) i += 1;
+    }
+    return i + 1 < args.length ? args.slice(i + 1) : null;
+  }
+  return null;
+}
 // npm-family options that take a separate value, so the value isn't read as
 // the subcommand (`pnpm --filter web test`, `npm --prefix app test`).
 const NPM_VALUED = new Set(['--filter', '-F', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace']);
@@ -185,6 +236,13 @@ function isSegmentTestRunner(words, depth = 0) {
     const script = depth < MAX_SHELL_DEPTH ? inlineShellCommand(args) : null;
     return script ? isTestRunnerCommand(script, depth + 1) : false;
   }
+  if (depth < MAX_SHELL_DEPTH) {
+    const inner = unwrapRemoteOrContainer(prog, args);
+    if (inner?.length) {
+      if (inner.length === 1 && /\s/.test(inner[0])) return isTestRunnerCommand(inner[0], depth + 1);
+      return isSegmentTestRunner(inner, depth + 1);
+    }
+  }
   if (hasNonExecutingFlag(args)) return false;
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
     let i = 0;
@@ -221,8 +279,8 @@ function isSegmentTestRunner(words, depth = 0) {
   if (/^(python[\d.]*|py)$/.test(prog)) {
     const modIdx = args.indexOf('-m');
     if (modIdx >= 0 && /^(pytest|unittest|nose2?)$/i.test(args[modIdx + 1] ?? '')) return true;
-    // Django: `python manage.py test`.
-    return /(?:^|\/)manage\.py$/.test(args[0] ?? '') && args[1] === 'test';
+    // Django (`manage.py test`) and setuptools (`setup.py test`).
+    return /(?:^|\/)(?:manage|setup)\.py$/.test(args[0] ?? '') && args[1] === 'test';
   }
   if (prog === 'node') return args.includes('--test');
   if (prog === 'php') return /(?:^|\/)artisan$/.test(args[0] ?? '') && args[1] === 'test';
@@ -261,12 +319,25 @@ function isSegmentTestRunner(words, depth = 0) {
       return false;
     }
     if (prog === 'gradle' || prog === 'gradlew') {
+      let excludedTest = false;
+      const tasks = [];
       for (let i = 0; i < args.length; i += 1) {
-        if (args[i] === '-x' || args[i] === '--exclude-task') { i += 1; continue; }
-        if (args[i].startsWith('--exclude-task=')) continue;
-        if (/^(?:test|spec)$/i.test(args[i])) return true;
+        if (args[i] === '-x' || args[i] === '--exclude-task') {
+          if (/^(?:test|check)$/i.test(args[i + 1] ?? '')) excludedTest = true;
+          i += 1;
+          continue;
+        }
+        if (args[i].startsWith('--exclude-task=')) {
+          if (/^--exclude-task=(?:test|check)$/i.test(args[i])) excludedTest = true;
+          continue;
+        }
+        tasks.push(args[i]);
       }
-      return false;
+      if (tasks.some((t) => /^(?:test|spec)$/i.test(t))) return true;
+      return !excludedTest && tasks.some((t) => /^check$/i.test(t));
+    }
+    if (prog === 'mvn' || prog === 'mvnw') {
+      return args.some((a) => /^(?:test|spec|verify)$/i.test(a));
     }
     return args.some((a) => /^(?:test|spec)$/i.test(a));
   }
