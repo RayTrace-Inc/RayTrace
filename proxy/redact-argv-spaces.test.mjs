@@ -24,4 +24,8 @@ test('redactValue masks flag-preceded secrets when another argv element has spac
   const note = redactValue(['mytool', '--api-key', 's3cr3tK3y99', '--note', 'hello world']);
   assert.deepEqual(note.value, ['mytool', '--api-key', '[REDACTED:secret]', '--note', 'hello world']);
   assert.equal(note.count, 1);
+
+  const multiline = redactValue(['curl', '-u', 'a:s3cr3t99', '-d', '{\n"a":1}']);
+  assert.deepEqual(multiline.value, ['curl', '-u', 'a:[REDACTED:authorization]', '-d', '{\n"a":1}']);
+  assert.equal(multiline.count, 1);
 });

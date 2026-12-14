@@ -2033,7 +2033,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
     const tokens = [];
     for (let i = 0; i < args.length; i += 1) {
       const el = args[i];
-      if (/[\r\n]/.test(el)) return null;
+      if (/[\r\n]/.test(el)) return { command: args.join(' '), wrapped: null };
       if (el === '' || /[ \t]/.test(el)) {
         wrapped.push(true);
         tokens.push(`"${el.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
