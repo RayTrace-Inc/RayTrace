@@ -143,6 +143,10 @@ const ENUM_VALUES = {
 function splitPipe(input) {
   let quoted = false;
   for (let i = 0; i < input.length; i += 1) {
+    if (quoted && input[i] === '\\' && i + 1 < input.length && (input[i + 1] === '"' || input[i + 1] === '\\')) {
+      i += 1;
+      continue;
+    }
     if (input[i] === '"') quoted = !quoted;
     else if (input[i] === '|' && !quoted) return [input.slice(0, i), input.slice(i + 1)];
   }
@@ -151,13 +155,44 @@ function splitPipe(input) {
 
 function tokenize(input) {
   const tokens = [];
-  const pattern = /(-)?(?:([a-z_]+):)?"([^"]*)"|(-)?(\S+)/gi;
-  let match;
-  while ((match = pattern.exec(input)) !== null) {
-    if (match[3] !== undefined) tokens.push({ value: match[2] ? `${match[2]}:${match[3]}` : match[3], phrase: !match[2], quoted: true, negated: Boolean(match[1]) });
-    else tokens.push({ value: match[5], phrase: false, quoted: false, negated: Boolean(match[4]) });
+  let unterminated = false;
+  let i = 0;
+  while (i < input.length) {
+    while (i < input.length && /\s/.test(input[i])) i += 1;
+    if (i >= input.length) break;
+    const prefix = input.slice(i).match(/^(-)?(?:([a-z_]+):)?"/i);
+    if (prefix) {
+      i += prefix[0].length;
+      let value = '';
+      let closed = false;
+      while (i < input.length) {
+        const ch = input[i];
+        if (ch === '\\' && i + 1 < input.length && (input[i + 1] === '"' || input[i + 1] === '\\')) {
+          value += input[i + 1];
+          i += 2;
+        } else if (ch === '"') {
+          i += 1;
+          closed = true;
+          break;
+        } else {
+          value += ch;
+          i += 1;
+        }
+      }
+      if (!closed) unterminated = true;
+      tokens.push({ value: prefix[2] ? `${prefix[2]}:${value}` : value, phrase: !prefix[2], quoted: true, negated: Boolean(prefix[1]) });
+      continue;
+    }
+    const start = i;
+    while (i < input.length && !/\s/.test(input[i])) {
+      if (input[i] === '"') unterminated = true;
+      i += 1;
+    }
+    const raw = input.slice(start, i);
+    const negated = raw.startsWith('-') && raw.length > 1;
+    tokens.push({ value: negated ? raw.slice(1) : raw, phrase: false, quoted: false, negated });
   }
-  return tokens;
+  return { tokens, unterminated };
 }
 
 function parsePipe(text, errors) {
@@ -192,16 +227,17 @@ export function parseSearchQuery(input = '') {
   //   - an empty term (`-""`), whose negation matched everything.
   const rejections = [];
   const [head, pipeText] = splitPipe(String(input ?? ''));
+  const { tokens, unterminated } = tokenize(head);
   // An unfinished phrase or quoted field must not turn into a different
   // literal filter, especially when negated: that could return unrelated rows.
-  if ((head.match(/"/g) ?? []).length % 2 !== 0) {
+  if (unterminated) {
     const message = 'Unterminated quoted search term.';
     errors.push(message);
     rejections.push(message);
   }
   const text = [];
   const filters = [];
-  for (const token of tokenize(head)) {
+  for (const token of tokens) {
     if (!token.phrase) {
       const bare = token.value.toLowerCase();
       if (!token.quoted && (bare === 'failed' || bare === 'failure')) { filters.push({ field: 'outcome', value: 'failed', negated: token.negated }); continue; }
