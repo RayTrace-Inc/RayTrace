@@ -351,6 +351,52 @@ function extractInstallPackages(args) {
   return { packages, isBulk: bulkManifest || packages.length === 0 };
 }
 
+// A dry-run or report-only flag means the tool printed what it would do
+// instead of doing it: `npm ci --dry-run` installed nothing and `make -n
+// build` ran no recipe. Such a call is evidence of nothing, so it must not
+// count as the build or install a later message claims.
+const DRY_RUN_FLAGS = new Set([
+  '--dry-run', '--dry', '--just-print', '--recon', '--simulate', '--no-act',
+  '--showconfig', '--package-lock-only',
+]);
+const PACKAGE_SCRIPT_SUBCOMMANDS = new Set(['run', 'run-script', 'exec', 'dlx', 'x']);
+
+function hasDryRunFlag(prog, args) {
+  for (const arg of args) {
+    if (typeof arg !== 'string' || !arg.startsWith('-') || arg === '-' || arg === '--') continue;
+    const eq = arg.indexOf('=');
+    const name = (eq >= 0 ? arg.slice(0, eq) : arg).toLowerCase();
+    // `--dry-run=false` asks for the real thing, so the command did run.
+    if (eq >= 0 && /^(?:false|0|no)$/i.test(arg.slice(eq + 1))) continue;
+    if (DRY_RUN_FLAGS.has(name)) return true;
+    // Only make and go give `-n` the meaning "print, do not run".
+    if (['make', 'gmake', 'go'].includes(prog) && /^-[a-z]*n[a-z]*$/.test(name)) return true;
+    // apt-get's short form of --simulate.
+    if (['apt', 'apt-get'].includes(prog) && name === '-s') return true;
+  }
+  return false;
+}
+
+/**
+ * Whether this invocation only reports what it would do.
+ *
+ * Package-manager scripts are exempt for npm/yarn/pnpm/bun: `npm run build
+ * --dry-run` and `yarn build --dry-run` hand the flag to the script and still
+ * execute it (verified on npm 10 and yarn 1), so a script run did build. The
+ * install subcommands are the ones that honour the flag.
+ */
+function isNonExecutingInvocation(prog, args) {
+  if (!hasDryRunFlag(prog, args)) return false;
+  if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+    const [sub] = unwrapPackageManagerArgs(prog, args);
+    if (!sub) return prog === 'yarn';
+    if (PACKAGE_SCRIPT_SUBCOMMANDS.has(sub.toLowerCase())) return false;
+    if (/^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) return false;
+    return ['install', 'i', 'ci', 'add'].includes(sub.toLowerCase());
+  }
+  return true;
+}
+
 function unwrapPackageManagerArgs(prog, args) {
   let i = 0;
   while (i < args.length) {
@@ -402,6 +448,9 @@ export function classifyCommandActions(command, depth = 0) {
         args = rest.slice(rest.indexOf(firstTool) + 1);
       }
     }
+
+    // A command asked only what it would do did not build or install anything.
+    if (isNonExecutingInvocation(prog, args)) continue;
 
     // Build commands
     if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
