@@ -1036,13 +1036,33 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     /** What each tool call asked for and what the agent was told back, keyed
      * by the external call id the attribution rows carry. The raw material for
      * a Jev assessment; call-assessment.mjs decides how much of it to send. */
-    toolCallContexts(externalCallIds) {
+    toolCallContexts(externalCallIds, { sessionId = null } = {}) {
       const list = [...new Set((externalCallIds ?? []).filter((id) => typeof id === 'string' && id))];
       if (!list.length) return new Map();
-      const rows = q(`SELECT c.external_call_id, c.tool_name, c.arguments_sha, c.reported_result_sha
-        FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id
-        WHERE c.external_call_id IN (${marks(list)}) ORDER BY e.started_at_ms`).all(...list);
-      // Later rows win: a replayed call keeps the newest arguments and result.
+      // A call id is chosen by the agent, not by RayTrace, and the same one is
+      // reused across sessions: `call_0`, `call_1`, and Gemini's synthetic ids
+      // start over in every conversation. Without a session scope the newest
+      // session's row won for every trace, so an earlier session's tool name,
+      // arguments and reported result were replaced by a later session's -- the
+      // `fileClaims`/`succeeded` a trace-view shows, a Jev assessment and an
+      // exchange summary all read from here.
+      //
+      // Scoping by the session is what `fileTargetsForCalls` and
+      // `activityFactsForCalls` already do; a caller that has no session keeps
+      // the old behaviour.
+      let sql = `SELECT c.external_call_id, c.tool_name, c.arguments_sha, c.reported_result_sha
+        FROM agent_tool_calls c
+        JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
+        WHERE c.external_call_id IN (${marks(list)})`;
+      const params = [...list];
+      if (sessionId) {
+        sql += ' AND (s.external_session_id = ? OR s.id = ?)';
+        params.push(sessionId, sessionId);
+      }
+      sql += ' ORDER BY e.started_at_ms';
+      const rows = q(sql).all(...params);
+      // Within one session a replayed call keeps the newest arguments and result.
       return new Map(rows.map((row) => [row.external_call_id, {
         tool_name: row.tool_name, args: getPayload(row.arguments_sha), result: getPayload(row.reported_result_sha) }]));
     },
