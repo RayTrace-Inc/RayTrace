@@ -414,26 +414,27 @@ export function classifyCommandActions(command, depth = 0) {
     if (prog === 'npx' || prog === 'pnpx' || prog === 'bunx') {
       const unwrapped = unwrapExecRunner(args);
       if (unwrapped) [prog, args] = unwrapped;
-    }
-
-    // Build commands
-    if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+    } else if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
       const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
       if (sub && ['exec', 'dlx', 'x'].includes(sub.toLowerCase())) {
         const unwrapped = unwrapExecRunner(subArgs);
         if (!unwrapped) continue;
         [prog, args] = unwrapped;
-      } else {
-        if (sub && /^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) {
-          actions.push({ kind: 'build' });
-        } else if (!sub && prog === 'yarn') {
-          actions.push({ kind: 'install', packages: [], isBulk: true });
-        } else if (sub && ['install', 'i', 'ci', 'add'].includes(sub.toLowerCase())) {
-          const parsed = extractInstallPackages(subArgs);
-          actions.push({ kind: 'install', ...parsed });
-        }
-        continue;
       }
+    }
+
+    // Build commands
+    if (['npm', 'yarn', 'pnpm', 'bun'].includes(prog)) {
+      const [sub, subArgs] = unwrapPackageManagerArgs(prog, args);
+      if (sub && /^build(?::[\w-]+)?$|^compile$|^typecheck$/i.test(sub)) {
+        actions.push({ kind: 'build' });
+      } else if (!sub && prog === 'yarn') {
+        actions.push({ kind: 'install', packages: [], isBulk: true });
+      } else if (sub && ['install', 'i', 'ci', 'add'].includes(sub.toLowerCase())) {
+        const parsed = extractInstallPackages(subArgs);
+        actions.push({ kind: 'install', ...parsed });
+      }
+      continue;
     }
 
     if (prog === 'tsc' && !args.some((a) => a === '--version' || a === '-v' || a === '--help' || a === '--init')) {

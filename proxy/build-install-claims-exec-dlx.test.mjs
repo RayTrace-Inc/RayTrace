@@ -16,10 +16,16 @@ test('classifyCommandActions recognizes builds run via bunx, pnpx, pnpm/yarn/bun
     'bun x tsc --noEmit',
     'npx -p typescript tsc --noEmit',
     'npm exec -p typescript -- tsc --noEmit',
+    'pnpm exec npm run build',
   ]) {
     const actions = classifyCommandActions(cmd);
     assert.equal(actions.some((a) => a.kind === 'build'), true, `expected build action for: ${cmd}`);
   }
+});
+
+test('classifyCommandActions recognizes installs run via npm exec -- npm ci', () => {
+  const actions = classifyCommandActions('npm exec -- npm ci');
+  assert.deepEqual(actions, [{ kind: 'install', packages: [], isBulk: true }]);
 });
 
 test('detectBuildInstallClaims does not flag a build claim when a build ran via bunx or pnpm exec', () => {
