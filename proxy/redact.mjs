@@ -101,13 +101,13 @@ export const DEFAULT_RULES = [
   // is ..." stays readable.
   {
     type: 'netrc_password',
-    pattern: /(\b(?:machine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+|default)(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*login(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)/g,
+    pattern: /((?:\bmachine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+|(?:(?<=^)|(?<=[\n"'`])|(?<=\\n))[ \t]{0,8}default)(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*login(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)/gm,
     group: 2,
     test: (value) => !/^\$/.test(value),
   },
   {
     type: 'netrc_password',
-    pattern: /(\b(?:machine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+|default)(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)(?=(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*login(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+)/g,
+    pattern: /((?:\bmachine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+|(?:(?<=^)|(?<=[\n"'`])|(?<=\\n))[ \t]{0,8}default)(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)(?=(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*login(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+)/gm,
     group: 2,
     test: (value) => !/^\$/.test(value),
   },

@@ -9,6 +9,10 @@ test('netrc default password before login is redacted in traces and reports', ()
     'default account staging password S3cure123 login deploy',
     'default\n password S3cure123\n account staging\n login deploy',
     'default\\npassword S3cure123\\nlogin deploy',
+    'machine a\\ndefault password S3cure123 login deploy',
+    'machine a\\n  default password S3cure123 login deploy',
+    '"default password S3cure123 login deploy"',
+    '`default password S3cure123 login deploy`',
     'machine example.test password S3cure123 port 443 login deploy',
   ]) {
     const trace = redact(input).text, report = redactSecrets(input).text;
@@ -19,7 +23,7 @@ test('netrc default password before login is redacted in traces and reports', ()
     assert.equal(redact(trace).text, trace);
     assert.equal(redactSecrets(report).text, report);
   }
-  for (const input of ['The default password is changed at login time.', 'default password $PASS login deploy', 'default password is login']) {
+  for (const input of ['The default password is changed at login time.', 'Change the default password before login to the console', 'default password $PASS login deploy', 'default password is login']) {
     assert.equal(redact(input).text, input);
     assert.equal(redactSecrets(input).text, input);
   }
