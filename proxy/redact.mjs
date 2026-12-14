@@ -690,6 +690,27 @@ function closesQuoteAt(text, at, end, isQuote, quote) {
   return quote ? next === quote : isQuote(next);
 }
 
+/** Returns the index in `text` right after the last unquoted shell command
+ * separator (`;`, `&`, `|`, `\n`) before `at`, so per-command auth flag checks
+ * do not leak across chained commands like `curl ... && docker run -u 1000:1000`. */
+export function lastCommandSegmentStart(text, at) {
+  const lineStart = text.lastIndexOf('\n', at) + 1;
+  let segStart = lineStart;
+  let quote = null;
+  for (let p = lineStart; p < at; p += 1) {
+    const ch = text[p];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && p + 1 < at) { p += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\' && p + 1 < at) { p += 1; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === ';' || ch === '&' || ch === '|') segStart = p + 1;
+  }
+  return segStart;
+}
+
 function redactBasicAuth(text, bump) {
   if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
@@ -797,26 +818,10 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
-    const commandStart = text.lastIndexOf('\n', i) + 1;
+    const commandStart = lastCommandSegmentStart(text, i);
     const isCertFlag = CERT_FLAGS.has(flag);
-    let checkStart = commandStart;
-    if (isCertFlag) {
-      let q = 0;
-      for (let p = commandStart; p < i; p += 1) {
-        const ch = text.charCodeAt(p);
-        if (q === 0) {
-          if (ch === 39 || ch === 34) q = ch;
-          else if (ch === 92) p += 1;
-          else if (ch === 124 || ch === 59 || ch === 38) checkStart = p + 1;
-        } else if (ch === q) {
-          q = 0;
-        } else if (q === 34 && ch === 92) {
-          p += 1;
-        }
-      }
-    }
     const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
-    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : text.slice(commandStart, i))) continue;
+    if (!programPattern.test(text.slice(commandStart, i).trimStart())) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
