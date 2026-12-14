@@ -117,13 +117,21 @@ export function normalizeGeminiExchange(row) {
   const arrayStream = Array.isArray(resPayload);
   const events = Array.isArray(resPayload.events) ? resPayload.events : arrayStream ? resPayload : [resPayload];
   const candidateParts = events.flatMap((ev) => ev?.candidates?.[0]?.content?.parts ?? []);
-  const output = [], answerText = textOf(candidateParts);
-  if (answerText) output.push({ type: 'message', role: 'assistant', content: answerText });
+  const output = [];
+  let answerText = '';
+  const flushText = () => {
+    if (answerText) output.push({ type: 'message', role: 'assistant', content: answerText });
+    answerText = '';
+  };
   for (const part of candidateParts) {
+    if (typeof part?.text === 'string' && !part.thought) answerText += part.text;
     if (!part?.functionCall) continue;
+    flushText();
     const raw = part.functionCall.name;
     output.push({ type: 'function_call', call_id: part.functionCall.id || stableCallId(scope, callSlot(part.functionCall, raw), raw, part.functionCall.args), name: normalizeGeminiToolName(raw), arguments: JSON.stringify(part.functionCall.args ?? {}) });
   }
+
+  flushText();
 
   const sysText = textOf(reqPayload.systemInstruction?.parts);
   const model = reqPayload.model || (/\/models\/([^/:]+)/.exec(row.route ?? '')?.[1]) || 'gemini';
