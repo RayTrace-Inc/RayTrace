@@ -167,3 +167,14 @@ test('closing quotes before spaces, pipes, and commas keep trailing rm/echo visi
     assert.equal(reportOut, command, `report altered: ${command} -> ${reportOut}`);
   }
 });
+
+test('quoted secrets starting with a separator are still masked in both redactors', () => {
+  for (const [command, secret] of [
+    ['tool --password ";xY9kk2Lmq8"', ';xY9kk2Lmq8'],
+    ["tool --token '>aB3dE5fG7hJ9'", '>aB3dE5fG7hJ9'],
+    ['password=",Abcd1234xyz!"', ',Abcd1234xyz!'],
+  ]) {
+    assert.equal(redact(command).text.includes(secret), false, `proxy leaked: ${command}`);
+    assert.equal(redactSecrets(command).text.includes(secret), false, `report leaked: ${command}`);
+  }
+});

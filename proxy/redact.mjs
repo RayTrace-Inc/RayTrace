@@ -321,6 +321,14 @@ function secretPrefixStart(text, identEnd, floor) {
   return midMatchStart;
 }
 
+const quoteOpensValue = (text, j, n) => {
+  if (j >= n || !isQuote(text.charCodeAt(j)) || j + 1 >= n) return false;
+  if (isSpace(text.charCodeAt(j + 1), text, j + 1)) return false;
+  let s = j + 1;
+  while (s < n && ';|&)<>,'.includes(text[s])) s += 1;
+  return !(s > j + 1 && (s === n || isSpace(text.charCodeAt(s), text, s)));
+};
+
 /** Linear O(N) assignment-secret redactor. Every character is visited at most
  * once backward (bounded by `scanFloor`) and at most once forward. */
 function redactAssignments(text, bump) {
@@ -363,9 +371,7 @@ function redactAssignments(text, bump) {
     // an opening quote swallowed `.env.example && rm -rf build && echo "done"`,
     // and hiding an `rm -rf` is worse than the gap being fixed. A shell
     // separator (`;`, `&`, `|`, `)`, `<`, `>`) after the quote means the same.
-    const opensValue = j < n && isQuote(text.charCodeAt(j))
-      && j + 1 < n && !isSpace(text.charCodeAt(j + 1), text, j + 1)
-      && !/^[;&|)<>,]/.test(text.charAt(j + 1));
+    const opensValue = quoteOpensValue(text, j, n);
     const openQuote = opensValue ? text.charCodeAt(j) : 0;
     if (openQuote) j += 1;
     else j = qStart;
@@ -506,9 +512,7 @@ function redactSpacedFlags(text, bump) {
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
     const slashes = j - qStart;
-    const opensValue = j < n && isQuote(text.charCodeAt(j))
-      && j + 1 < n && !isSpace(text.charCodeAt(j + 1), text, j + 1)
-      && !/^[;&|)<>,]/.test(text.charAt(j + 1));
+    const opensValue = quoteOpensValue(text, j, n);
     const openQuote = opensValue ? text.charCodeAt(j) : 0;
     const quoted = Boolean(openQuote);
     if (openQuote) j += 1;
