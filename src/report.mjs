@@ -41,6 +41,9 @@ const SECRETS = [
   /\bCLOJARS_[a-f0-9]{60}\b/g, // Clojars deploy token
   /\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g,
   /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe secret and restricted keys
+  /\bsk_[a-f0-9]{48}\b/g, // ElevenLabs API key
+  /\bnapi_[A-Za-z0-9]{40,}\b/g, // Neon API key
+  /\bAPI-[A-Z0-9]{26}\b/g, // Octopus Deploy API key
   /\bwhsec_[A-Za-z0-9]{16,}/g, // Stripe webhook signing secret
   /\bAIza[0-9A-Za-z_-]{35}/g, // Google API key
   /https:\/\/hooks\.slack\.com\/(?:services|triggers)\/[A-Za-z0-9/_-]{20,}/g, // Slack webhook URL
