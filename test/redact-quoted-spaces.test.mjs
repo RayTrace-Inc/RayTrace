@@ -102,3 +102,52 @@ test('the backslash run before a value is accepted at both depths', () => {
     assert.equal(redactSecrets(command).text.includes('escaped value'), false, command);
   }
 });
+
+// ---- review round 4: the two problems in the report patterns ----
+
+test('a bare flag value is masked again, not left readable', () => {
+  // The bare alternative in FLAG_SECRET, STANDALONE_P and GLUED_PASSWORD lost its
+  // capturing group, so `maskQuoted(match, prefix, dbl, sgl, bare)` received the
+  // single-quoted value in `bare` and a plain `--password value` had no value at
+  // all. Lines are redacted one alternative at a time, so any line starting with
+  // the flag was affected.
+  for (const command of [
+    '--password Zq8Lm2Nx4Rt6',
+    '--token abcdefgh12345',
+    'curl --secret Zq8Lm2Nx4Rt6 https://example.test',
+  ]) {
+    const out = redactSecrets(command).text;
+    assert.equal(out.includes('Zq8Lm2Nx4Rt6') || out.includes('abcdefgh12345'), false, `leaked: ${out}`);
+  }
+  // The `-p` forms, where `-p` means a password.
+  for (const command of ['docker login -p Zq8Lm2Nx4Rt6', 'mysql -u root -pZq8Lm2Nx4Rt6']) {
+    assert.equal(redactSecrets(command).text.includes('Zq8Lm2Nx4Rt6'), false, command);
+  }
+});
+
+test('the quoted alternatives cannot swallow a command after the quote', () => {
+  // They used to take a closing quote as an opening one. The same rule the
+  // earlier round added to the assignment patterns has to hold here, and the
+  // value must run to its own closing quote rather than to a separator inside it.
+  for (const command of [
+    'grep -rn "token=" src/app.js && rm -rf build',
+    'echo "api_key=" && rm -rf build',
+    'grep -rn "secret=" . && rm -rf build',
+    '--token "console.log(\'token=\')" && rm -rf build',
+  ]) {
+    const out = redactSecrets(command).text;
+    assert.equal(out.includes('rm -rf build'), true, `command hidden: ${command} -> ${out}`);
+  }
+});
+
+test('a path or variable is readable in every flag form', () => {
+  // `docker login -p <path>` masks its value on main too, quoted or not, so it
+  // is left exactly as it was -- this PR does not change what `-p` does.
+  for (const command of [
+    '--token "./token.txt"',
+    '--password "$db_password"',
+  ]) {
+    const out = redactSecrets(command).text;
+    assert.equal(out, command, `masked a non-secret: ${command} -> ${out}`);
+  }
+});
