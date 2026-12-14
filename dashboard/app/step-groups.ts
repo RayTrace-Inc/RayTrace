@@ -37,7 +37,8 @@ function shellWords(text: string): string[] {
   return [...text.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g)].map((match) => match[1] ?? match[2] ?? match[3]);
 }
 
-const basename = (path: string) => path.replace(/[`'"),;]+$/, '').split('/').filter(Boolean).pop() ?? '';
+const stripTrailingPunctuation = (path: string) => path.replace(/[`'"),;]+$/, '');
+const basename = (path: string) => stripTrailingPunctuation(path).split('/').filter(Boolean).pop() ?? '';
 const looksLikePath = (word: string) => /\/|\.[A-Za-z0-9]{1,8}$/.test(word) && !word.startsWith('-') && !/^\d/.test(word);
 
 /** A regex or glob as plain search terms: "effects?Text|group_?States" -> effectstext, groupstates. */
@@ -111,7 +112,7 @@ export function classify(call: CallVerification, args: Record<string, unknown> |
   const command = str('command') || str('cmd') || (SHELL_TOOLS.test(name) ? call.proposed ?? '' : '');
   if (!command) return none;
   const words = mainCommand(command);
-  const program = words[0]?.split('/').pop() ?? '';
+  const program = words[0]?.replace(/^[(]+/, '').split('/').pop() ?? '';
   const line = words.join(' ');
   if (TESTS.test(line)) {
     const key = line.match(TESTS)![0].replace(/ --?\S+/g, '').trim();
@@ -134,9 +135,9 @@ export function classify(call: CallVerification, args: Record<string, unknown> |
   }
   const edits = /\bsed\s+-i|(?:^|\s)(?:cat|echo|printf)\b[^|]*>\s*\S|\btee\b/.test(command);
   if (edits || READ.has(program) || (program === 'sed' && words.includes('-n'))) {
-    const files = [...new Set(shellWords(command.split(/<<-?\s*['"]?\w+['"]?/)[0]).filter(looksLikePath))];
+    const files = [...new Set(shellWords(command.split(/<<-?\s*['"]?\w+['"]?/)[0]).map(stripTrailingPunctuation).filter(looksLikePath).filter((file) => basename(file)))];
     if (!files.length) return none;
-    return { kind: edits ? 'edit' : 'read', targets: files, display: files.map(basename), wide: false };
+    return { kind: edits ? 'edit' : 'read', targets: files, display: [...new Set(files.map(basename))], wide: false };
   }
   return none;
 }

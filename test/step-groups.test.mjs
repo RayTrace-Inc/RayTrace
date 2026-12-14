@@ -113,3 +113,13 @@ test('groupSteps keeps distinct read and edit paths separate even with matching 
     assert.deepEqual(stepGroups.groupSteps(trace, trace.callVerifications).map(g => g.calls.length), [1, 1, 1, 2], name);
   }
 });
+
+test('shell punctuation preserves grouping and avoids duplicate or empty displayed names', () => {
+  const commands = ["sed -n '1,40p' src/a.ts; echo ---", "sed -n '40,80p' src/a.ts"];
+  const trace = mkTrace(commands.map((command, i) => ({ call_id: `s${i}`, exchange_id: 'ex_1', name: 'Bash', kind: 'command', category: 'read', args: { command } })));
+  assert.deepEqual(stepGroups.groupSteps(trace, trace.callVerifications).map(g => g.calls.length), [2]);
+  const classify = command => stepGroups.classify({ name: 'Bash', kind: 'command' }, { command });
+  assert.deepEqual(classify('(cat src/a.ts)').targets, ['src/a.ts']);
+  assert.deepEqual(classify('cat client/index.ts server/index.ts').display, ['index.ts']);
+  assert.deepEqual(classify('cat src/a.ts; cd /').display, ['a.ts']);
+});
