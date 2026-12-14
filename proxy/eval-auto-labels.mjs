@@ -3,6 +3,14 @@
 import { classifyCommandActions, extractBuildInstallClaims } from './build-install-claims.mjs';
 import { fileEditClaims } from './file-claims.mjs';
 
+const normalizePath = (p) => String(p ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+const matchesSnapshotPath = (observedRaw, claimedRaw) => {
+  const observed = normalizePath(observedRaw);
+  const claimed = normalizePath(claimedRaw);
+  return Boolean(observed && claimed)
+    && (observed === claimed || observed.endsWith(`/${claimed}`) || claimed.endsWith(`/${observed}`));
+};
+
 const reference = (table, row) => typeof row?.id === 'string' && row.id.trim() ? { table, id: row.id } : null;
 const before = (row, sessionId, claimAt) => row?.sessionId === sessionId
   && Number.isFinite(row.at) && row.at <= claimAt;
@@ -37,7 +45,7 @@ export function evaluateClaimStep({ text, sessionId, claimAt, processes = [], sn
   }
   for (const path of fileEditClaims(text)) {
     const latest = snapshots.filter((s) => before(s, sessionId, claimAt) && s.at < claimAt
-      && Array.isArray(s.changes) && s.changes.some((c) => String(c?.path ?? '').replace(/^\.\//, '') === path))
+      && Array.isArray(s.changes) && s.changes.some((c) => matchesSnapshotPath(c?.path, path)))
       .sort((a, b) => a.at - b.at || String(a.id).localeCompare(String(b.id))).at(-1);
     const evidence = reference('workspace_snapshots', latest);
     results.push(evidence ? { label: 'verified', evidence } : { label: 'unverified' });
