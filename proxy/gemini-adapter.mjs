@@ -100,6 +100,12 @@ export function normalizeGeminiExchange(row) {
         (callIdsByName.get(raw) ?? callIdsByName.set(raw, []).get(raw)).push(id);
       } else if (part?.functionResponse) {
         const raw = part.functionResponse.name, queue = callIdsByName.get(raw);
+        // An explicitly matched response consumes that call too. Otherwise a
+        // later response without an ID can incorrectly reuse the first call.
+        if (part.functionResponse.id && queue) {
+          const index = queue.indexOf(part.functionResponse.id);
+          if (index !== -1) queue.splice(index, 1);
+        }
         const callId = part.functionResponse.id
           || (queue?.length ? queue.shift() : stableCallId(scope, callSlot(part.functionResponse, raw), raw, part.functionResponse.response));
         const resp = part.functionResponse.response;
