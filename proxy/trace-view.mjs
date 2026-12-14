@@ -244,9 +244,10 @@ export async function readTraces(db, {
       ...metrics, input: metrics.input ?? inputTokens, output: metrics.output ?? outputTokens, durationMs,
       ...(typeof responseModel === 'string' && responseModel.trim() ? { response_model: responseModel } : {}),
       input_tokens: inputTokens, output_tokens: outputTokens });
-    // Rows are oldest-first, so the last request that produced text is the
-    // turn's final answer, and the last completion is when the turn ended.
-    trace.endedAt = row.completed_at || row.timestamp;
+    // Start order need not be completion order when requests overlap. Capture
+    // health and exports must include the latest observed end of the turn.
+    const endedAt = row.completed_at || row.timestamp;
+    if (!trace.endedAt || Date.parse(endedAt) > Date.parse(trace.endedAt)) trace.endedAt = endedAt;
     try { const text = outcome(row.response?.payload || {}).text; if (text) trace.answer = text; } catch { /* incomplete capture */ }
     const steps = splitExchange(row, replayReason, redactPreview).map((step) => {
       if (!step.title.startsWith('Tool result:')) return step;
