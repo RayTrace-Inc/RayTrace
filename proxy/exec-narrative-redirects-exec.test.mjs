@@ -13,6 +13,10 @@ test('non-writing stderr and /dev/null redirects on cat, echo, and printf do not
   assert.equal(describeCommand('cat README.md 2>/dev/null > out.txt'), 'wrote out.txt');
   assert.equal(describeCommand('cat README.md >/dev/null >> out.txt'), 'wrote out.txt');
   assert.equal(describeCommand('echo ok > out.txt'), 'wrote out.txt');
+  assert.equal(describeCommand('echo x 2>src/config.json'), 'wrote src/config.json');
+  assert.equal(describeCommand('cat README.md 2>errors.log'), 'wrote errors.log');
+  assert.equal(describeCommand('cat README.md 2>>errors.log'), 'wrote errors.log');
+  assert.equal(describeCommand('echo x 2>nul'), 'printed "x"');
 });
 
 test('pnpm exec and yarn exec name the binary they execute', () => {

@@ -644,7 +644,6 @@ function describeClause(clause) {
       if (ch !== '>') continue;
       // `2>&1` copies a descriptor; it writes no file, and `&1` is not a name.
       if (clause.slice(i).match(/^>&?\d+(?=\s|$)/)) continue;
-      const prefix = clause.slice(0, i).match(/(?:^|\s)(\d+|&)$/)?.[1];
       let t = i + 1;
       while (clause[t] === '>' || clause[t] === ' ' || clause[t] === '\t') t += 1;
       // `>|` is the noclobber override: the same write as `>`, one more
@@ -652,9 +651,8 @@ function describeClause(clause) {
       if (clause[t] === '|') t += 1;
       while (clause[t] === ' ' || clause[t] === '\t') t += 1;
       const target = shellWordAt(clause, t);
-      // Non-stdout redirects (e.g. `2>/dev/null`) and `/dev/null` discard sinks
-      // are not project writes; continue scanning for a real stdout redirect.
-      if ((prefix && /^[2-9]$/.test(prefix)) || /^\/dev\/null$|^nul$/i.test(target ?? '')) continue;
+      // Null-device redirects discard output, while other descriptors may write files.
+      if (/^\/dev\/null$|^nul$/i.test(target ?? '')) continue;
       at = t; break;
     }
     if (at !== -1) {
