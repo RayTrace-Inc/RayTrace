@@ -1386,9 +1386,12 @@ export function extractCommandTargets(command) {
 
       let curlOp = null;
       if (base === 'curl' || base === 'wget') {
-        if (/^(?:-o|-O|--output|--output-document|-P|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
+        const shortWrite = (base === 'curl' && /^-[A-Za-z]*o$/.test(prevFlag ?? ''))
+          || (base === 'wget' && /^-[A-Za-z]*[OP]$/.test(prevFlag ?? ''));
+        const shortRead = base === 'curl' && /^-[A-Za-z]*[TdF]$/.test(prevFlag ?? '');
+        if (shortWrite || /^(?:--output|--output-document|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
           || /^(?:--output|--output-document|--directory-prefix)=/.test(effectiveToken)) curlOp = 'write';
-        else if (/^(?:-T|--upload-file|--data(?:-binary|-raw|-urlencode)?|-d|-F)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.includes('@')) curlOp = 'read';
+        else if (shortRead || /^(?:--upload-file|--data(?:-binary|-raw|-urlencode)?)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.includes('@')) curlOp = 'read';
       } else if (base === 'dd') {
         if (effectiveToken.startsWith('of=')) curlOp = 'write';
         else if (effectiveToken.startsWith('if=')) curlOp = 'read';
