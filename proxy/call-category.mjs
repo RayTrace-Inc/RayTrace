@@ -282,7 +282,9 @@ const TIMEOUT_VALUE_FLAGS = new Set(['-k', '-s', '--kill-after', '--signal']);
 const PKG_VALUE_FLAGS = new Set(['-C', '--cwd', '--dir', '--prefix', '-F', '--filter', '--workspace', '--userconfig', '--cache', '--registry']);
 const NPM_VALUE_FLAGS = new Set([...PKG_VALUE_FLAGS, '-w']);
 const PY_RUNNER_VALUE_FLAGS = new Set(['-C', '--directory', '--project', '-p', '--python', '--with', '--with-editable', '--with-requirements', '--package', '--extra', '--group', '--env-file', '--config-file', '--index', '--index-url', '--extra-index-url', '--find-links', '-f']);
-const MAKE_VALUE_FLAGS = new Set(['-C', '--directory', '-f', '--file', '--makefile', '-I', '--include-dir', '-o', '--old-file', '--assume-old', '-W', '--what-if', '--new-file', '--assume-new', '-O', '--output-sync', '-E', '--eval']);
+const MAKE_VALUE_FLAGS = new Set(['-C', '--directory', '-f', '--file', '--makefile', '-I', '--include-dir', '-o', '--old-file', '--assume-old', '-W', '--what-if', '--new-file', '--assume-new', '-E', '--eval']);
+const JUST_VALUE_FLAGS = new Set(['-f', '--justfile', '-d', '--working-directory', '--dotenv-filename', '--dotenv-path', '--shell', '--shell-arg']);
+const TASK_VALUE_FLAGS = new Set(['-t', '--taskfile', '-d', '--dir', '--output']);
 const DOCKER_VALUE_FLAGS = new Set(['-f', '--file', '-p', '--project-name', '--project-directory', '--env-file', '--profile', '-H', '--host', '-c', '--context', '-l', '--log-level', '--config']);
 const stripFlags = (args, valued) => {
   const out = [];
@@ -327,12 +329,12 @@ const afterSubcommand = (args, valued = null) => {
   }
   return [];
 };
-const makeTarget = (args) => {
+const makeTarget = (args, valueFlags) => {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === '--') return args[i + 1];
     if (arg.startsWith('-')) {
-      if (!arg.includes('=') && MAKE_VALUE_FLAGS.has(arg) && i + 1 < args.length) i += 1;
+      if (!arg.includes('=') && valueFlags.has(arg) && i + 1 < args.length) i += 1;
       else if ((arg === '-j' || arg === '--jobs') && /^\d+$/.test(args[i + 1] ?? '')) i += 1;
       continue;
     }
@@ -629,7 +631,8 @@ function inPlaceEdits(program, args) {
   if (program === 'dotnet') return sub === 'test' ? 'test' : ['build', 'restore', 'publish', 'add'].includes(sub) ? 'build' : sub === 'run' ? 'run' : VAGUE;
   if (program === 'vite' || program === 'next') return sub === 'build' ? 'build' : sub === 'lint' ? 'test' : 'run';
   if (['make', 'gmake', 'just', 'task'].includes(program)) {
-    const target = makeTarget(args);
+    const valueFlags = program === 'just' ? JUST_VALUE_FLAGS : program === 'task' ? TASK_VALUE_FLAGS : MAKE_VALUE_FLAGS;
+    const target = makeTarget(args, valueFlags);
     return target ? scriptCategory(target) ?? VAGUE : 'build';
   }
   if (['docker', 'podman', 'docker-compose'].includes(program)) {

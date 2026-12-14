@@ -52,6 +52,14 @@ test('uv and poetry runner invocations skip launcher flags and preserve inner co
 });
 
 test('make/gmake and docker compose skip directory, file, and job flags cleanly', () => {
+  assert.equal(shellCategory('task -f test'), 'test');
+  assert.equal(shellCategory('task --force test'), 'test');
+  assert.equal(shellCategory('make -O test'), 'test');
+  assert.equal(shellCategory('make --output-sync test'), 'test');
+  assert.equal(shellCategory('make -Oline test'), 'test');
+  assert.equal(shellCategory('make --output-sync=line test'), 'test');
+  assert.equal(shellCategory('just -f Justfile test'), 'test');
+  assert.equal(shellCategory('task -t Taskfile.yml test'), 'test');
   assert.equal(shellCategory('make -C backend test'), 'test');
   assert.equal(shellCategory('make --directory backend test'), 'test');
   assert.equal(shellCategory('make -f Makefile.test test'), 'test');
