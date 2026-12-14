@@ -219,6 +219,13 @@ export const DEFAULT_RULES = [
     group: 2,
   },
   { type: 'jwt', pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g },
+  // Digest authentication uses comma-separated parameters, not one token.
+  // Its response hash is a credential even when earlier fields are readable.
+  {
+    type: 'digest_authorization',
+    pattern: /((?<![\w-])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?Digest\s+[^\r\n]{0,4096}?\bresponse\s*=\s*(?:\\*["'])?)([a-f0-9]{32,128})(?![a-z0-9])/gi,
+    group: 2,
+  },
   {
     type: 'authorization',
     // `Authorization: <scheme> credentials`. The scheme is a vendor's word:
