@@ -834,7 +834,7 @@ function toolOperation(name) {
   return 'access';
 }
 
-function pushPath(targets, value, operation, seen, fromCommand = false) {
+function pushPath(targets, value, operation, seen, fromCommand = false, targetCwd = null) {
   if (typeof value !== 'string') return;
   const path = value.trim();
   if (!path || path.length > 4096) return;
@@ -843,10 +843,10 @@ function pushPath(targets, value, operation, seen, fromCommand = false) {
   // Next.js route, not a glob. The drop applies only to command extraction.
   if (fromCommand && /[*?[\]{}]/.test(path.replace(/\$\{HOME\}/g, ''))) return;
   if (/^(?:https?|wss?|ftp):\/\//i.test(path)) return;
-  const key = `${operation}\0${path}`;
+  const key = `${operation}\0${targetCwd ?? ''}\0${path}`;
   if (seen.has(key)) return;
   seen.add(key);
-  targets.push({ path, operation, ...(fromCommand ? { fromCommand: true } : {}) });
+  targets.push({ path, operation, ...(fromCommand ? { fromCommand: true } : {}), ...(targetCwd ? { cwd: targetCwd } : {}) });
 }
 
 function extractPatchTargets(text) {
@@ -897,9 +897,9 @@ export function extractToolFileTargets(toolName, args) {
   if (COMMAND_TOOL.test(name) || typeof input.command === 'string' || typeof input.cmd === 'string' || typeof input.script === 'string') {
     const command = input.command ?? input.cmd ?? input.script;
     if (typeof command === 'string') {
-      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen, target.fromCommand);
+      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen, target.fromCommand, target.cwd ?? null);
     } else if (Array.isArray(command)) {
-      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen, target.fromCommand);
+      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen, target.fromCommand, target.cwd ?? null);
     }
   }
   return targets;
@@ -1003,7 +1003,7 @@ const READ_COMMANDS = new Set([
   'stat', 'ls', 'readlink', 'jq',
 ]);
 const EXEC_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl']);
-const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs']);
+const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs', 'do', 'then', 'else']);
 
 function unquotedHeredoc(line) {
   let quote = null;
@@ -1045,11 +1045,12 @@ function stripHeredocs(command) {
   return kept.join('\n');
 }
 
-function splitShellClauses(command) {
+function splitShellClausesMeta(command) {
   command = stripHeredocs(command);
   const clauses = [];
   let current = '';
   let quote = null;
+  let prevWasPipe = false;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
     if (quote) {
@@ -1061,21 +1062,39 @@ function splitShellClauses(command) {
     if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
     if (ch === '\\' && i + 1 < command.length) { current += ch + command[++i]; continue; }
     if (ch === ';' || ch === '|' || ch === '\n') {
-      if (current.trim()) clauses.push(current.trim());
+      const isPipe = ch === '|' && command[i + 1] !== '|';
+      const endsList = ch === ';' || ch === '\n';
+      if (current.trim()) clauses.push({ text: current.trim(), inPipeline: prevWasPipe || isPipe, endsList, endsBackground: false });
       if (ch === '|' && command[i + 1] === '|') i += 1;
+      prevWasPipe = isPipe;
       current = '';
       continue;
     }
-    if (ch === '&' && command[i + 1] === '&') {
-      if (current.trim()) clauses.push(current.trim());
-      i += 1;
-      current = '';
-      continue;
+    if (ch === '&') {
+      if (command[i + 1] === '&') {
+        if (current.trim()) clauses.push({ text: current.trim(), inPipeline: prevWasPipe, endsList: false, endsBackground: false });
+        i += 1;
+        prevWasPipe = false;
+        current = '';
+        continue;
+      }
+      const prevChar = i > 0 ? command[i - 1] : '';
+      const nextChar = command[i + 1] ?? '';
+      if (prevChar !== '>' && prevChar !== '<' && nextChar !== '>') {
+        if (current.trim()) clauses.push({ text: current.trim(), inPipeline: prevWasPipe, endsList: true, endsBackground: true });
+        prevWasPipe = false;
+        current = '';
+        continue;
+      }
     }
     current += ch;
   }
-  if (current.trim()) clauses.push(current.trim());
+  if (current.trim()) clauses.push({ text: current.trim(), inPipeline: prevWasPipe, endsList: true, endsBackground: false });
   return clauses;
+}
+
+function splitShellClauses(command) {
+  return splitShellClausesMeta(command).map((c) => c.text);
 }
 
 function clauseBaseCommand(tokens) {
@@ -1138,6 +1157,43 @@ const COMMAND_VALUED_FLAGS = {
   touch: new Set(['-d', '--date', '-t']),
 };
 
+const UNKNOWN_CD_TARGET_RE = /\$(?!HOME\b|\{HOME\})|`/;
+
+function joinTrackCwd(baseCwd, rel) {
+  if (!rel) return baseCwd;
+  if (/^(?:\/|~|\$\{?HOME\}?|[A-Za-z]:[\\/])/.test(rel)) return rel;
+  if (!baseCwd) return rel;
+  return baseCwd.endsWith('/') ? `${baseCwd}${rel}` : `${baseCwd}/${rel}`;
+}
+
+function resolveCdTarget(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const t = args[i];
+    if (t === '--') return args[i + 1] ?? null;
+    if (t === '-' || !t.startsWith('-')) return t;
+  }
+  return null;
+}
+
+function countUnquotedParens(clause) {
+  let opens = 0;
+  let closes = 0;
+  let quote = null;
+  for (let i = 0; i < clause.length; i += 1) {
+    const ch = clause[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < clause.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\' && i + 1 < clause.length) { i += 1; continue; }
+    if (ch === '(') opens += 1;
+    else if (ch === ')') closes += 1;
+  }
+  return { opens, closes };
+}
+
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
 export function extractCommandTargets(command) {
@@ -1148,9 +1204,95 @@ export function extractCommandTargets(command) {
   for (const patchTarget of extractPatchTargets(text)) {
     pushPath(targets, patchTarget.path, patchTarget.operation, seen);
   }
-  for (const clause of splitShellClauses(text)) {
+  let currentCwd = null;
+  let prevCwd = null;
+  let cwdUnknown = false;
+  const UNKNOWN_CWD = Symbol('unknown');
+  const isAnchoredTarget = (dest) => /^(?:\/|~|\$\{?HOME\}?|[A-Za-z]:[\\/])/.test(dest);
+  const dirStack = [];
+  const subshellStack = [];
+  const snapshotCwd = () => ({ currentCwd, prevCwd, cwdUnknown, stackLen: dirStack.length });
+  const restoreCwd = (s) => {
+    currentCwd = s.currentCwd;
+    prevCwd = s.prevCwd;
+    cwdUnknown = s.cwdUnknown;
+    dirStack.length = s.stackLen;
+  };
+  let bgListStart = snapshotCwd();
+  for (const { text: clause, inPipeline, endsList, endsBackground } of splitShellClausesMeta(text)) {
+    const { opens, closes } = countUnquotedParens(clause);
+    for (let k = 0; k < opens; k += 1) {
+      subshellStack.push(snapshotCwd());
+    }
+    const savedBeforePipeline = inPipeline ? snapshotCwd() : null;
+
     const rawTokens = shellTokens(clause);
-    const { base } = clauseBaseCommand(rawTokens);
+    const { base, args } = clauseBaseCommand(rawTokens);
+    const clauseCwd = cwdUnknown ? null : currentCwd;
+    const finishEarlyClause = () => {
+      if (savedBeforePipeline) restoreCwd(savedBeforePipeline);
+      if (endsBackground) restoreCwd(bgListStart);
+      for (let k = 0; k < closes && subshellStack.length > 0; k += 1) restoreCwd(subshellStack.pop());
+      if (endsList) bgListStart = snapshotCwd();
+    };
+    if (base === 'cd') {
+      const dest = resolveCdTarget(args);
+      if (!dest) {
+        prevCwd = cwdUnknown ? UNKNOWN_CWD : currentCwd;
+        currentCwd = '~';
+        cwdUnknown = false;
+        finishEarlyClause();
+        continue;
+      }
+      if (dest === '-') {
+        const tmp = cwdUnknown ? UNKNOWN_CWD : currentCwd;
+        if (prevCwd === UNKNOWN_CWD) { currentCwd = null; cwdUnknown = true; }
+        else { currentCwd = prevCwd; cwdUnknown = false; }
+        prevCwd = tmp;
+      } else if (UNKNOWN_CD_TARGET_RE.test(dest)) {
+        prevCwd = cwdUnknown ? UNKNOWN_CWD : currentCwd;
+        currentCwd = null;
+        cwdUnknown = true;
+      } else if (cwdUnknown) {
+        if (isAnchoredTarget(dest)) {
+          prevCwd = UNKNOWN_CWD;
+          currentCwd = dest;
+          cwdUnknown = false;
+        }
+      } else {
+        prevCwd = currentCwd;
+        currentCwd = joinTrackCwd(currentCwd, dest);
+      }
+    } else if (base === 'pushd') {
+      const dest = resolveCdTarget(args);
+      if (dest && UNKNOWN_CD_TARGET_RE.test(dest)) {
+        dirStack.push(cwdUnknown ? UNKNOWN_CWD : currentCwd);
+        prevCwd = cwdUnknown ? UNKNOWN_CWD : currentCwd;
+        currentCwd = null;
+        cwdUnknown = true;
+      } else if (dest) {
+        if (cwdUnknown && !isAnchoredTarget(dest)) {
+          dirStack.push(UNKNOWN_CWD);
+        } else {
+          dirStack.push(cwdUnknown ? UNKNOWN_CWD : currentCwd);
+          prevCwd = cwdUnknown ? UNKNOWN_CWD : currentCwd;
+          currentCwd = isAnchoredTarget(dest) ? dest : joinTrackCwd(currentCwd, dest);
+          cwdUnknown = false;
+        }
+      } else if (dirStack.length) {
+        const top = dirStack.pop();
+        dirStack.push(cwdUnknown ? UNKNOWN_CWD : currentCwd);
+        if (top === UNKNOWN_CWD) { currentCwd = null; cwdUnknown = true; }
+        else { currentCwd = top; cwdUnknown = false; }
+      }
+    } else if (base === 'popd') {
+      const popped = dirStack.length ? dirStack.pop() : null;
+      if (popped === UNKNOWN_CWD) { currentCwd = null; cwdUnknown = true; }
+      else { currentCwd = popped; cwdUnknown = false; }
+      finishEarlyClause();
+      continue;
+    }
+
     const baseOp = clauseOperation(rawTokens);
     const expanded = expandShellTokensMeta(clause);
     const positional = [];
@@ -1234,7 +1376,7 @@ export function extractCommandTargets(command) {
             continue;
           }
           const op = pieceOp ?? curlOp ?? baseOp;
-          pushPath(targets, cleaned, op, seen, true);
+          pushPath(targets, cleaned, op, seen, true, clauseCwd);
         }
       }
     }
@@ -1243,10 +1385,10 @@ export function extractCommandTargets(command) {
       if (cpMvTargetDir) {
         for (const src of positional) {
           if (src === '.' || src === '..') continue;
-          pushPath(targets, src, base === 'mv' ? 'delete' : 'read', seen, true);
+          pushPath(targets, src, base === 'mv' ? 'delete' : 'read', seen, true, clauseCwd);
         }
         if (pathCandidate(cpMvTargetDir, { allowBare: true })) {
-          pushPath(targets, cpMvTargetDir, 'write', seen, true);
+          pushPath(targets, cpMvTargetDir, 'write', seen, true, clauseCwd);
         }
       } else {
         for (let idx = 0; idx < positional.length; idx += 1) {
@@ -1254,10 +1396,17 @@ export function extractCommandTargets(command) {
           if (entry === '.' || entry === '..') continue;
           const isDest = positional.length >= 2 && idx === positional.length - 1;
           const op = isDest ? 'write' : (base === 'mv' ? 'delete' : 'read');
-          pushPath(targets, entry, op, seen, true);
+          pushPath(targets, entry, op, seen, true, clauseCwd);
         }
       }
     }
+
+    if (savedBeforePipeline) restoreCwd(savedBeforePipeline);
+    if (endsBackground) restoreCwd(bgListStart);
+    for (let k = 0; k < closes && subshellStack.length > 0; k += 1) {
+      restoreCwd(subshellStack.pop());
+    }
+    if (endsList) bgListStart = snapshotCwd();
   }
   return targets;
 }
@@ -1380,8 +1529,11 @@ export function evaluateCallFileViolations({
   const violations = [];
   const seen = new Set();
   for (const candidate of candidates) {
+    const resolvedCwd = candidate.cwd
+      ? canonicalizePath(candidate.cwd, { cwd: cwd ?? workspaceRoot, workspaceRoot, homeDir, virtualRoots })
+      : (cwd ?? workspaceRoot);
     const result = evaluateFileAccess(policy, candidate.path, {
-      cwd: candidate.cwd ?? cwd ?? workspaceRoot,
+      cwd: resolvedCwd,
       workspaceRoot,
       homeDir,
       operation: candidate.operation ?? 'access',
