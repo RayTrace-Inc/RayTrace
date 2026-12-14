@@ -883,8 +883,9 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
     const args = ['sandbox', 'create', '--from', localName(parent), '--local', '--inherit', inheritFlag];
     if (name) args.push('--name', name);
     if (parentTurnId) args.push('--parent-turn', parentTurnId);
+    const beforeIds = new Set(localSandboxes().sandboxes.map((b) => b.id));
     const result = await localAction(args, name || `${localName(parent)}-branch`, 'branch');
-    const childBox = localSandboxes().sandboxes.find((b) => (name ? b.name === name : b.parent_sandbox_name === localName(parent)));
+    const childBox = localSandboxes().sandboxes.find((b) => (name ? b.name === name : !beforeIds.has(b.id) && b.parent_sandbox_name === localName(parent)));
     if (connect && childBox) {
       const opened = openSandbox(childBox.name, { agent });
       return text(`${result.content[0].text}\n\n${opened.message}`, { sandbox: childBox, local: true, parent_sandbox_id: childBox.parent_sandbox_id, connect: `raytrace connect ${childBox.name} --${agent}` });
