@@ -7,7 +7,7 @@ import { readTraces } from '../proxy/trace-view.mjs';
 import { isFailedTestDescendant } from '../proxy/test-claims.mjs';
 import { isFailedBuildDescendant } from '../proxy/build-install-claims.mjs';
 import { paths } from './paths.mjs';
-import { localPolicyResolver } from './traces.mjs';
+import { localEgressResolver, localPolicyResolver } from './traces.mjs';
 
 export const DATASET_SCHEMA_VERSION = '1.0.0';
 
@@ -190,6 +190,7 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
         evidence: true,
         includeActivity: true,
         policyForSandbox: deps.policyForSandbox ?? localPolicyResolver(),
+        egressForSandbox: deps.egressForSandbox ?? localEgressResolver(),
         redactPreview: (value) => redactor.redactValue(value).value,
       });
       // The person's own labels live in this store, not in the trace view.
