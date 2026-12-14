@@ -599,7 +599,8 @@ export function summarize(trace) {
     }
   }
   let cost = null;
-  for (const r of trace.requests ?? []) if (r.cost != null) cost = (cost ?? 0) + r.cost;
+  let costKnown = 0;
+  for (const r of trace.requests ?? []) if (r.cost != null) { cost = (cost ?? 0) + r.cost; costKnown += 1; }
   return {
     commands,
     failed: commands.filter((c) => c.failed).length,
@@ -618,12 +619,14 @@ export function summarize(trace) {
     injectionEvents,
     injection,
     cost,
+    costKnown,
+    requestCount: (trace.requests ?? []).length,
   };
 }
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, fileViolations, egressViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, egressViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost, costKnown, requestCount } = summarize(trace);
   let secretCount = 0;
   const redact = (value) => {
     const res = redactSecrets(value);
@@ -631,7 +634,8 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     return res.text;
   };
   const lines = [MARKER, '### RayTrace run report', ''];
-  lines.push(`**Status:** ${trace.status ?? 'unknown'} · **Model:** ${trace.model ?? 'unknown'} · **Cost:** ${cost != null ? `$${cost.toFixed(4)}` : 'unknown'}`);
+  const costLabel = cost == null ? 'unknown' : `$${cost.toFixed(4)}${costKnown < requestCount ? ` (partial: ${costKnown}/${requestCount} requests)` : ''}`;
+  lines.push(`**Status:** ${trace.status ?? 'unknown'} · **Model:** ${trace.model ?? 'unknown'} · **Cost:** ${costLabel}`);
   lines.push(`**Commands:** ${commands.length} · **Failed:** ${failed} · **Files changed:** ${files.length}`);
   if (injectionEvents) {
     const safeLabel = (label) => oneLine(redact(label), 100)
