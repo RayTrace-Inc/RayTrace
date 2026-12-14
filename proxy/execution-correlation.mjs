@@ -56,7 +56,7 @@ function longestCommonSubstringLength(a, b) {
 // stripped before comparing, or it dilutes even an exact match's score.
 // Claude Code additionally wraps Bash calls in a shell snapshot + eval carrying
 // `export RAYTRACE_CALL_ID=<id>\n<actual command>`.
-const SHELL_WRAPPER_PREFIX = /^(?:(?:\/[^\s/]+)*\/env\s+|env\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)+\s+/i;
+const SHELL_WRAPPER_PREFIX = /^(?:(?:\/[^\s/]+)*\/env\s+|env\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
 const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\s;]+/i;
 const CLAUDE_EVAL_HEAD = /\beval\s+(['"])export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\r\n;]+/i;
 
@@ -107,15 +107,7 @@ function proposedCommandText(candidateArgs) {
   return flattenText(candidateArgs).trim();
 }
 
-/** Similarity in [0, 1]. For substantial commands we normalize against the
- * executed command's own length (so extra metadata fields in candidate args do
- * not drag down a match). For short commands (< 20 chars) or common pipeline
- * utilities that are shorter than the proposed command, we normalize against
- * max(executed, proposed command) so a pipeline child like `tail -5` or
- * `python3 -` cannot steal a much longer proposed command. */
-export function similarity(executedCommand, candidateArgs) {
-  const command = stripCommandWrapper(executedCommand);
-  const proposed = proposedCommandText(candidateArgs);
+function scoreCommand(command, proposed) {
   if (!command || !proposed) return 0;
   const lcs = longestCommonSubstringLength(command, proposed);
   if (command.length < TINY_EXECUTED_LEN && lcs < command.length) {
@@ -125,6 +117,22 @@ export function similarity(executedCommand, candidateArgs) {
     return lcs / Math.max(command.length, proposed.length);
   }
   return lcs / command.length;
+}
+
+/** Similarity in [0, 1]. For substantial commands we normalize against the
+ * executed command's own length (so extra metadata fields in candidate args do
+ * not drag down a match). For short commands (< 20 chars) or common pipeline
+ * utilities that are shorter than the proposed command, we normalize against
+ * max(executed, proposed command) so a pipeline child like `tail -5` or
+ * `python3 -` cannot steal a much longer proposed command. */
+export function similarity(executedCommand, candidateArgs) {
+  const raw = String(executedCommand ?? '').toLowerCase().trim();
+  const stripped = stripCommandWrapper(executedCommand);
+  const proposed = proposedCommandText(candidateArgs);
+  if (!raw || !proposed) return 0;
+  const strippedScore = scoreCommand(stripped, proposed);
+  if (stripped === raw) return strippedScore;
+  return Math.max(strippedScore, scoreCommand(raw, proposed));
 }
 
 const MATCH_THRESHOLD = 0.6; // below this, treat as "no confident match"

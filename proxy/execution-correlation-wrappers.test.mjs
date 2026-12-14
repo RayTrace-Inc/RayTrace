@@ -16,6 +16,28 @@ test('similarity and matchExecutionToCall strip /usr/bin, env, bare shell, and s
   }
 });
 
+test('verbatim shell commands still score 1 and non-c shell flags do not strip or false-match', () => {
+  for (const cmd of [
+    'bash -x deploy.sh',
+    'bash -n deploy.sh',
+    'sh -c ls',
+    'bash -lc "npm test"',
+  ]) {
+    assert.equal(similarity(cmd, { command: cmd }), 1, cmd);
+    const match = matchExecutionToCall(
+      { id: 'exec_v', command: cmd, timestamp: 1_100 },
+      [{ call_id: 'call_v', timestamp: 1_000, args: { command: cmd } }],
+    );
+    assert.equal(match?.call_id, 'call_v', cmd);
+  }
+
+  const syntaxCheck = matchExecutionToCall(
+    { id: 'exec_n', command: 'bash -n deploy.sh', timestamp: 1_100 },
+    [{ call_id: 'call_run', timestamp: 1_000, args: { command: './deploy.sh' } }],
+  );
+  assert.equal(syntaxCheck, null);
+});
+
 test('similarity preserves escaped quotes inside Claude eval hook wrappers', () => {
   const executed = 'eval "export RAYTRACE_CALL_ID=c1\nnode -e \\"console.log(1)\\""';
   const args = { command: 'node -e "console.log(1)"' };
