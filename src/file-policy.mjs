@@ -873,9 +873,9 @@ export function extractToolFileTargets(toolName, args) {
   if (COMMAND_TOOL.test(name) || typeof input.command === 'string' || typeof input.cmd === 'string' || typeof input.script === 'string') {
     const command = input.command ?? input.cmd ?? input.script;
     if (typeof command === 'string') {
-      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen);
+      for (const target of extractCommandTargets(command)) pushPath(targets, target.path, target.operation, seen, target.fromCommand);
     } else if (Array.isArray(command)) {
-      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen);
+      for (const target of extractCommandTargets(command.map(String).join(' '))) pushPath(targets, target.path, target.operation, seen, target.fromCommand);
     }
   }
   return targets;

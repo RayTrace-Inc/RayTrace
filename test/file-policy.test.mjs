@@ -945,8 +945,15 @@ rules:
     extractCommandTargets('sed -Ei s/a/b/ secrets/app.yml').some((t) => t.path === 'secrets/app.yml' && t.operation === 'write'),
   );
 
-  // Existing operations: [access] rules continue matching shell commands.
+  // Existing operations: [access] rules continue matching shell commands (both via args-only and command).
   const accessOnly = policy('version: 1\nuse_defaults: false\nrules:\n  - pattern: "secrets/**"\n    action: deny\n    operations: [access]\n');
+  assert.equal(evaluateCallFileViolations({
+    toolName: 'Bash',
+    args: { command: 'cat secrets/prod.key' },
+    filePolicy: accessOnly,
+    workspaceRoot: '/workspace',
+    virtualRoots: SANDBOX_VIRTUAL_ROOTS,
+  }).length, 1);
   assert.equal(evaluateCallFileViolations({
     toolName: 'Bash',
     args: { command: 'cat secrets/prod.key' },
