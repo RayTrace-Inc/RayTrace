@@ -282,7 +282,7 @@ const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|-
 const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
-// Reuse the trace redactor's credential-file and Digest response rules so
+// Reuse the trace redactor's credential-file and (proxy) Digest response rules so
 // report output and stored traces mask the same values.
 const CREDENTIAL_FILE_RULES = DEFAULT_RULES
   .filter((rule) => ['netrc_password', 'docker_auth', 'xml_password', 'digest_authorization'].includes(rule.type) && rule.group)
