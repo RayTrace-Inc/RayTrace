@@ -1679,6 +1679,20 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
   /** Redacts every string inside a JSON-like value (tool arguments, tool
    * results, HTTP headers), using parent object keys when values hold bare
    * credentials while leaving keys, numbers and structure alone. */
+  /**
+   * Splits a masked command line back into `count` arguments.
+   *
+   * The command line is the argv joined with single spaces, and redaction only
+   * ever replaces a token with `[REDACTED]`, which holds no space. So splitting
+   * on spaces restores the original boundaries unless an argument itself held a
+   * space; when the split does not land on `count` parts the caller keeps the
+   * per-element result, which is no worse than before.
+   */
+  function splitMaskedCommand(maskedText, count) {
+    const parts = maskedText.split(' ');
+    return parts.length === count ? parts : null;
+  }
+
   function redactValue(value) {
     const counts = {};
     const merge = (more) => { for (const [type, n] of Object.entries(more)) counts[type] = (counts[type] ?? 0) + n; };
@@ -1693,9 +1707,57 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
       if (!node || typeof node !== 'object') return node;
       if (seen.has(node)) return seen.get(node);
       if (Array.isArray(node)) {
+        // An argv array carries a call the same way a command line does, and the
+        // flags only mean something next to their value:
+        //
+        //   ["docker","login","-u","deploy","-p",SECRET]
+        //   ["redis-cli","-a",SECRET,"PING"]
+        //
+        // Redacting each element on its own saw `-p` and the secret as two
+        // unrelated strings, so nothing matched and the secret reached the DB,
+        // the FTS index, every export and the cloud upload untouched. So the
+        // array is first read as one command line, and only the elements that
+        // command line masked are replaced -- everything else keeps the value
+        // its own scan gave it.
         const copy = [];
         seen.set(node, copy);
-        for (const child of node) copy.push(walk(child, typeof child === 'string' ? parentKey : null));
+        const asCommand = node.every((child) => typeof child === 'string') ? node.join(' ') : null;
+        const masked = asCommand == null ? null : redactText(asCommand);
+        // The joined read is what sees `-p SECRET` as a flag and its value. It is
+        // not the whole answer: joining flattens an element's own structure, so
+        // an argument that holds a whole command --
+        //
+        //   ["ssh", "-o", "ProxyCommand=curl -u admin:PASS host"]
+        //
+        // -- has no boundary left to stop at and the join finds nothing. Each
+        // element is therefore also scanned on its own, and the two results are
+        // merged: the join wins where it masked something, the element's own text
+        // fills the rest.
+        // The joined read is the only one that knows `-p` and the element after
+        // it are a flag and its value, so it is asked first. Its counts are
+        // merged **once** here, not per element: they cover the whole array, so
+        // merging them inside the loop reported `github_token: 4` for two
+        // tokens. They are shown as evidence, so they have to be right.
+        if (masked && masked.count > 0) merge(masked.counts);
+        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length) : null;
+        for (let index = 0; index < node.length; index += 1) {
+          const original = node[index];
+          const joined = parts ? parts[index] : original;
+          // Only an element the join *changed* comes from the join. Everything
+          // else goes through `walk`, which keeps the parent key -- that is what
+          // makes `{ password: ["--token", TOKEN] }` mask on the key path.
+          // Taking the whole array from the join skipped those rules.
+          if (joined === original) {
+            copy.push(walk(original, typeof original === 'string' ? parentKey : null));
+            continue;
+          }
+          // Masked by the join. Settle it once against the element rules too:
+          // the join has no boundary inside this element, so a secret the
+          // element rules catch after a `=` or a space is still here.
+          const settled = redactText(joined);
+          if (settled.text !== joined) merge(settled.counts);
+          copy.push(settled.text);
+        }
         return copy;
       }
       const copy = {};
