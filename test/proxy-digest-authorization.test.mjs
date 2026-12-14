@@ -17,6 +17,21 @@ test('proxy Digest response is masked by both trace and report redactors', () =>
   }
 });
 
+test('multiline Digest headers are masked by both trace and report redactors', () => {
+  for (const input of [
+    `Authorization:\n Digest username="a", response="${hash}"`,
+    `Authorization: Digest\n username="a", response="${hash}"`,
+    `Proxy-Authorization:\n Digest username="a", response="${hash}"`,
+    `Proxy-Authorization: Digest\n username="a", response="${hash}"`,
+  ]) {
+    const trace = redact(input).text, report = redactSecrets(input).text;
+    assert.ok(!trace.includes(hash), trace);
+    assert.ok(!report.includes(hash), report);
+    assert.match(trace, /\[REDACTED:digest_authorization\]/);
+    assert.match(report, /\[REDACTED\]/);
+  }
+});
+
 test('long whitespace in Digest headers has bounded processing time', () => {
   const samples = [
     'Proxy-Authorization: Digest ' + ' '.repeat(50_000) + 'x',

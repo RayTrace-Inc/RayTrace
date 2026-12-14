@@ -223,7 +223,7 @@ export const DEFAULT_RULES = [
   // Its response hash is a credential even when earlier fields are readable.
   {
     type: 'digest_authorization',
-    pattern: /((?<![\w-])(?:Proxy-)?Authorization(?:\\*["'])?[ \t]{0,64}[:=][ \t]{0,64}(?:\\*["'])?Digest[ \t]{1,64}[^\r\n]{0,4096}?\bresponse[ \t]{0,64}=[ \t]{0,64}(?:\\*["'])?)([a-f0-9]{32,128})(?![a-z0-9])/gi,
+    pattern: /((?<![\w-])(?:Proxy-)?Authorization(?:\\*["'])?\s{0,64}[:=]\s{0,64}(?:\\*["'])?Digest\s{1,64}[^\r\n]{0,4096}?\bresponse\s{0,64}=\s{0,64}(?:\\*["'])?)([a-f0-9]{32,128})(?![a-z0-9])/gi,
     group: 2,
   },
   {
