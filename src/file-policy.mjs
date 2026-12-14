@@ -121,6 +121,19 @@ function splitKeyValue(text) {
 
 function unquote(text) {
   const value = String(text ?? '').trim();
+  if (value.startsWith('"') || value.startsWith("'")) {
+    const quote = value[0];
+    let closed = false;
+    for (let i = 1; i < value.length; i += 1) {
+      if (quote === '"' && value[i] === '\\') { i += 1; continue; }
+      if (value[i] !== quote) continue;
+      if (quote === "'" && value[i + 1] === "'") { i += 1; continue; }
+      if (i !== value.length - 1) throw new FilePolicyError('Unexpected text after quoted policy value.');
+      closed = true;
+      break;
+    }
+    if (!closed) throw new FilePolicyError('Unterminated quoted policy value.');
+  }
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
     return value.slice(1, -1).replace(/\\(["\\nrt])/g, (_, escaped) => (
       escaped === 'n' ? '\n' : escaped === 'r' ? '\r' : escaped === 't' ? '\t' : escaped
@@ -155,6 +168,7 @@ function splitInlineList(text) {
     if (char === '"' || char === "'") { quote = char; continue; }
     if (char === ',') { parts.push(body.slice(start, index).trim()); start = index + 1; }
   }
+  if (quote) throw new FilePolicyError('Unterminated quoted policy list item.');
   parts.push(body.slice(start).trim());
   return parts.filter(Boolean).map(unquote);
 }
@@ -163,7 +177,7 @@ function parseScalar(text) {
   const value = String(text ?? '').trim();
   if (!value) return null;
   if (value.startsWith('[') && value.endsWith(']')) return splitInlineList(value);
-  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) return unquote(value);
+  if (value.startsWith('"') || value.startsWith("'")) return unquote(value);
   if (/^(?:true|false)$/i.test(value)) return value.toLowerCase() === 'true';
   if (/^(?:null|~)$/i.test(value)) return null;
   if (/^-?\d+$/.test(value)) return Number(value);
