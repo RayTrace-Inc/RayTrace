@@ -834,18 +834,31 @@ test('OpenCode background title-generation opens no turn and repairs existing mi
       store.close();
     }
 
+    const beforeOpen = openEvidenceStore(dbFile, { readOnly: true });
+    const recorded = {
+      turns: beforeOpen.db.prepare('SELECT * FROM agent_turns ORDER BY id').all(),
+      exchanges: beforeOpen.db.prepare('SELECT * FROM agent_exchanges ORDER BY id').all(),
+    };
+    beforeOpen.close();
     // Reopening writable repairs the legacy misclassified turn without deleting the raw exchange.
     const reopened = openEvidenceStore(dbFile);
     try {
-      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM agent_turns WHERE id = 'legacy-bg-turn'").n, 0);
+      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM agent_turns WHERE id = 'legacy-bg-turn'").n, 1);
       assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM search_events WHERE id = 'turn:legacy-bg-turn'").n, 0);
-      assert.equal(one(reopened, "SELECT turn_id FROM agent_exchanges WHERE id = 'oc-bg-live'").turn_id, null);
-      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM agent_turns").n, 2, 'legitimate user prompts (including quoted wrapper without title system prompt) remain');
+      assert.equal(one(reopened, "SELECT turn_id FROM agent_exchanges WHERE id = 'oc-bg-live'").turn_id, 'legacy-bg-turn');
+      assert.equal(one(reopened, "SELECT COUNT(*) AS n FROM agent_turns").n, 3, 'legitimate user prompts (including quoted wrapper without title system prompt) remain');
       const traces = await readTraces(reopened, { includeHistory: true });
       assert.equal(traces.length, 2);
+      assert.equal((await readTraces(reopened, { turnId: 'legacy-bg-turn' })).length, 1);
     } finally {
       reopened.close();
     }
+    const again = openEvidenceStore(dbFile);
+    try {
+      assert.deepEqual(again.db.prepare('SELECT * FROM agent_turns ORDER BY id').all(), recorded.turns);
+      assert.deepEqual(again.db.prepare('SELECT * FROM agent_exchanges ORDER BY id').all(), recorded.exchanges);
+      assert.equal(one(again, "SELECT COUNT(*) AS n FROM search_events WHERE id = 'turn:legacy-bg-turn'").n, 0);
+    } finally { again.close(); }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

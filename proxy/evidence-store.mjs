@@ -295,8 +295,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   }
 
   function backfillSearchIndex() {
-    // Unlink legacy turns whose every exchange is a background job (such as OpenCode title generation)
-    // while keeping raw exchanges and payloads intact.
+    // Suppress only derived search rows for legacy background-only turns.
     const backgroundTurnCandidates = q(`SELECT DISTINCT t.id
       FROM agent_turns t
       JOIN agent_payloads p ON p.sha = t.user_prompt_sha
@@ -304,22 +303,20 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         OR p.content LIKE '"Generate a concise, single-line task title%'
         OR p.content LIKE '"Write a brief catch-up for a user returning to this Codex task.%')
         AND NOT EXISTS (SELECT 1 FROM human_labels WHERE trace_id = t.id)`).all();
+    const backgroundTurns = new Set();
     if (backgroundTurnCandidates.length) {
       const turnExchangeRows = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
         JOIN agent_sessions s ON s.id = e.session_id LEFT JOIN agent_turns t ON t.id = e.turn_id
         WHERE e.turn_id = ?`);
-      const unlinkTurnExchanges = q('UPDATE agent_exchanges SET turn_id = NULL WHERE turn_id = ?');
       const detachSearchRows = q("UPDATE search_events SET turn_id = NULL WHERE turn_id = ? AND kind != 'turn'");
       const deleteSearchTurn = q("DELETE FROM search_events WHERE id = 'turn:' || ? OR (turn_id = ? AND kind = 'turn')");
-      const deleteTurn = q('DELETE FROM agent_turns WHERE id = ?');
       transaction(() => {
         for (const { id: turnId } of backgroundTurnCandidates) {
           const rows = turnExchangeRows.all(turnId).map(hydrate);
           if (!rows.length || !rows.every((row) => isBackgroundRequest(row.request?.payload))) continue;
-          unlinkTurnExchanges.run(turnId);
+          backgroundTurns.add(turnId);
           detachSearchRows.run(turnId);
           deleteSearchTurn.run(turnId, turnId);
-          deleteTurn.run(turnId);
         }
       });
     }
@@ -336,7 +333,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     if (!calls.length && !turns.length && !errors.length) return 0;
     return transaction(() => {
       for (const call of calls) indexCall(call.id);
-      for (const turn of turns) indexTurn(turn.id);
+      for (const turn of turns) if (!backgroundTurns.has(turn.id)) indexTurn(turn.id);
       for (const row of errors) indexProxyErrorRow(row);
       return calls.length + turns.length + errors.length;
     });
