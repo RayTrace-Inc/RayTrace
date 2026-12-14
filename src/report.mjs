@@ -76,6 +76,9 @@ const SECRETS = [
   /\bNRAK-[A-Z0-9]{27}\b/g, // New Relic User API key
   /\bxa[ap]t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g, // Axiom API/personal token
   /\bvcp_[A-Za-z0-9]{48,}\b/g, // Vercel access token
+  /\bvc[ki]_[A-Za-z0-9]{48,}\b/g, // Vercel secret/integration token
+  /\bABSK[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=_-])/g, // AWS Bedrock API key
+  /\bcmVmdGtuOjAxOj[A-Za-z0-9+/=_-]{40,}(?![A-Za-z0-9+/=_-])/g, // JFrog reference token
   /\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}/g, // PyPI upload token
   /(?<![A-Za-z0-9_-])sdk-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\b/g, // LaunchDarkly SDK key
   /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, // HashiCorp Vault token
