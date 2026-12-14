@@ -1159,6 +1159,7 @@ export function extractCommandTargets(command) {
     let prevFlag = null;
     let sedScriptPending = base === 'sed';
     let seenCommand = false;
+    let cpMvTargetDir = null;
 
     for (const tokenObj of expanded) {
       const token = tokenObj.text;
@@ -1168,6 +1169,24 @@ export function extractCommandTargets(command) {
       if (!tokenObj.quoted && /^(?:\d*)<$/.test(token)) { pendingRedirectOp = 'read'; prevFlag = null; continue; }
       const tokenRedirect = pendingRedirectOp;
       pendingRedirectOp = null;
+
+      if ((base === 'cp' || base === 'mv') && !tokenRedirect) {
+        if (!seenCommand && token === base) { seenCommand = true; prevFlag = null; continue; }
+        if (token.startsWith('--target-directory=')) {
+          cpMvTargetDir = token.slice('--target-directory='.length).trim();
+          prevFlag = null;
+          continue;
+        }
+        if (prevFlag === '-t' || prevFlag === '--target-directory') {
+          cpMvTargetDir = token;
+          prevFlag = null;
+          continue;
+        }
+        if (prevFlag === '-S' || prevFlag === '--suffix') {
+          prevFlag = null;
+          continue;
+        }
+      }
 
       if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
         if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
@@ -1200,15 +1219,17 @@ export function extractCommandTargets(command) {
       prevFlag = null;
 
       if (!tokenObj.quoted && token.startsWith('<<')) continue;
+      const isCpMv = base === 'cp' || base === 'mv';
       const pieces = tokenObj.quoted ? [{ text: token, redirectOp: null }] : splitRedirectPieces(token);
       for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
         const allowBare = !INLINE_CODE_RUNNERS.has(base)
-          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed')));
+          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed' || isCpMv)));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-          if (!pathCandidate(cleaned, { allowBare })) continue;
-          if (!pieceOp && !curlOp && (base === 'cp' || base === 'mv')) {
+          const isDirDot = isCpMv && !pieceOp && !curlOp && (cleaned === '.' || cleaned === '..');
+          if (!isDirDot && !pathCandidate(cleaned, { allowBare })) continue;
+          if (!pieceOp && !curlOp && isCpMv) {
             positional.push(cleaned);
             continue;
           }
@@ -1218,11 +1239,23 @@ export function extractCommandTargets(command) {
       }
     }
 
-    if (positional.length > 0 && (base === 'cp' || base === 'mv')) {
-      for (let idx = 0; idx < positional.length; idx += 1) {
-        const isDest = positional.length >= 2 && idx === positional.length - 1;
-        const op = isDest ? 'write' : (base === 'mv' ? 'delete' : 'read');
-        pushPath(targets, positional[idx], op, seen, true);
+    if ((cpMvTargetDir || positional.length > 0) && (base === 'cp' || base === 'mv')) {
+      if (cpMvTargetDir) {
+        for (const src of positional) {
+          if (src === '.' || src === '..') continue;
+          pushPath(targets, src, base === 'mv' ? 'delete' : 'read', seen, true);
+        }
+        if (pathCandidate(cpMvTargetDir, { allowBare: true })) {
+          pushPath(targets, cpMvTargetDir, 'write', seen, true);
+        }
+      } else {
+        for (let idx = 0; idx < positional.length; idx += 1) {
+          const entry = positional[idx];
+          if (entry === '.' || entry === '..') continue;
+          const isDest = positional.length >= 2 && idx === positional.length - 1;
+          const op = isDest ? 'write' : (base === 'mv' ? 'delete' : 'read');
+          pushPath(targets, entry, op, seen, true);
+        }
       }
     }
   }
