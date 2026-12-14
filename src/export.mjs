@@ -103,6 +103,7 @@ export function formatTraceJson(trace) {
         };
       }),
       evidence: trace.evidence ?? [],
+      ...(trace.captureHealth ? { capture_health: trace.captureHealth } : {}),
       claim_flags: trace.claimFlags ?? [],
       file_claims: (trace.events ?? []).flatMap((event) => (event.fileClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
       test_claims: (trace.events ?? []).flatMap((event) => (event.testClaims ?? []).map((claim) => ({ ...claim, exchange_id: event.exchange_id ?? null, output_index: event.output_index ?? null }))),
