@@ -1643,7 +1643,7 @@ export function redactStdinSecrets(text, bump = () => {}, replacement = marker('
  * these too, so a command whose secret the trace masks is masked there as well.
  */
 const SQL_PASSWORD_CLAUSE = /(\b(?:(?:CREATE|ALTER)\s+(?:USER|ROLE)\b[^\r\n;]{1,120}?\bPASSWORD|\bIDENTIFIED\s+BY)\s+')(?!\[REDACTED|\$)([^'\r\n]{6,})(')/gi;
-const SQL_PASSWORD_FN = /(\bPASSWORD\s*\(\s*')(?!\[REDACTED|\$)([^'\r\n]{6,})('\s*\))/gi;
+const SQL_PASSWORD_FN = /(\bSET\s+PASSWORD\b[^\r\n;]{0,120}?=\s*PASSWORD\s*\(\s*')(?!\[REDACTED|\$)([^'\r\n]{6,})('\s*\))/gi;
 
 function redactSqlPasswords(text, bump, replacement) {
   let out = text.replace(SQL_PASSWORD_CLAUSE, (_, prefix, _secret, suffix) => {

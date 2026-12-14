@@ -26,11 +26,14 @@ test('SQL password clauses and redis-cli CONFIG SET requirepass/masterauth are m
   }
 });
 
-test('SQL variable references, non-secret redis config, and prose stay readable', () => {
+test('SQL variable references, non-secret redis config, and prose/code stay readable', () => {
   for (const command of [
     'psql -c "ALTER USER app WITH PASSWORD \'$DB_PASS\'"',
     'redis-cli CONFIG SET maxmemory 256mb',
     'echo "the password is secret and must not be shared"',
+    "Input::password('password')",
+    "z.string().password('Must be 8 characters')",
+    "page.locator(password('#login-pass'))",
   ]) {
     for (const text of both(command)) {
       assert.equal(text, command, `masked readable input: ${command} -> ${text}`);
