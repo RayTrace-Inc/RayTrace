@@ -409,6 +409,30 @@ export function netFileChanges(calls, { includeUnsnapshotted = true } = {}) {
   return files;
 }
 
+/**
+ * The connections the sandbox refused, newest-attribution-wins per subject.
+ *
+ * `network[]` on a call is `{subject, port, effect, ...}` (proxy/schema). Only
+ * `deny` and `blocked` are violations; `allow` is what the run was supposed to
+ * do, and an `outcomes.refused_by_policy` count is a refusal even when the
+ * effect was recorded per-connection rather than per-call.
+ */
+function collectEgressViolations(calls) {
+  const byKey = new Map();
+  for (const call of calls) {
+    for (const fact of call.network ?? []) {
+      if (!fact || !fact.subject) continue;
+      const refused = Number(fact.outcomes?.refused_by_policy) > 0;
+      if (fact.effect !== 'deny' && fact.effect !== 'blocked' && !refused) continue;
+      const action = fact.effect === 'deny' ? 'deny' : (fact.effect === 'blocked' ? 'blocked' : 'refused');
+      const key = `${action}\0${fact.subject}\0${fact.port ?? ''}`;
+      if (byKey.has(key)) continue;
+      byKey.set(key, { action, subject: fact.subject, port: fact.port ?? null, call: call.name ?? null });
+    }
+  }
+  return [...byKey.values()];
+}
+
 /** What the comment says, worked out from a trace (proxy/trace-view.mjs). */
 export function summarize(trace) {
   const calls = trace.callVerifications ?? [];
@@ -453,6 +477,10 @@ export function summarize(trace) {
     fileViolations,
     policyWarnings: fileViolations.filter((v) => v.action === 'warn').length,
     policyDenies: fileViolations.filter((v) => v.action === 'deny').length,
+    // A refused connection is a policy violation too, and it was invisible: the
+    // comment showed a run with no file violations and said nothing about the
+    // egress the sandbox denied or blocked.
+    egressViolations: collectEgressViolations(calls),
     // What the agent said it did that the evidence does not back
     // (src/claim-warnings.mjs): the exports and the dashboard already show
     // these; the pull-request comment is where a reviewer reads the run.
@@ -465,7 +493,7 @@ export function summarize(trace) {
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, fileViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, egressViolations, policyWarnings, policyDenies, claims, injectionEvents, injection, cost } = summarize(trace);
   let secretCount = 0;
   const redact = (value) => {
     const res = redactSecrets(value);
@@ -510,6 +538,16 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
       lines.push(`- ${cell(oneLine(redact(f.path), 200))}${f.status ? ` ${f.status}` : ''}${size}`);
     }
     if (files.length > MAX_FILES) lines.push(`- …and ${files.length - MAX_FILES} more`);
+    lines.push('', '</details>', '');
+  }
+  if (egressViolations.length) {
+    lines.push(`**Egress policy:** ${egressViolations.length} refused connection${egressViolations.length === 1 ? '' : 's'}`, '');
+    lines.push(`<details><summary>Refused connections (${egressViolations.length})</summary>`, '');
+    for (const violation of egressViolations.slice(0, MAX_VIOLATIONS)) {
+      const port = violation.port != null ? `:${violation.port}` : '';
+      lines.push(`- ⛔ ${violation.action} ${cell(oneLine(redact(violation.subject), 200))}${port}`);
+    }
+    if (egressViolations.length > MAX_VIOLATIONS) lines.push(`- …and ${egressViolations.length - MAX_VIOLATIONS} more`);
     lines.push('', '</details>', '');
   }
   if (fileViolations.length) {

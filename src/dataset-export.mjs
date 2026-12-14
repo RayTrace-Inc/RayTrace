@@ -123,8 +123,19 @@ export function buildDatasetRecords(trace, humanLabel = null) {
     const callFlags = perCall.get(v.call_id) ?? [], claimedWithoutHappening = callFlags.length > 0;
     const argsKey = v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
     const violations = v.file_violations ?? [];
-    const riskLevel = violations.some((x) => x.action === 'deny') ? 'high'
-      : (violations.some((x) => x.action === 'warn') || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
+    const egress = v.network ?? [];
+    // A refused connection is a policy violation the same way a denied file
+    // write is, and it was not counted: `risk_level` came back 'none' for a call
+    // whose egress the sandbox had denied or blocked. A dataset consumer reading
+    // the label saw a clean turn. `network` keeps its facts (that is the evidence);
+    // this only makes the summary agree with them.
+    // A per-connection refusal count is the same violation in a different shape:
+    // the sandbox counted the refusal rather than recording one effect.
+    const deniedEgress = egress.some((x) => x?.effect === 'deny' || x?.effect === 'blocked'
+      || Number(x?.outcomes?.refused_by_policy) > 0);
+    const flaggedEgress = deniedEgress || egress.some((x) => x?.effect === 'warn');
+    const riskLevel = (violations.some((x) => x.action === 'deny') || deniedEgress) ? 'high'
+      : (violations.some((x) => x.action === 'warn') || flaggedEgress || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
     return {
       schema_version: DATASET_SCHEMA_VERSION, trace_id: trace.id, call_id: v.call_id,
       exchange_id: v.exchange_id ?? null, output_index: v.output_index ?? null,
