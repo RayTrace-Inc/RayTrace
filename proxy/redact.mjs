@@ -357,7 +357,16 @@ function redactAssignments(text, bump) {
     const qStart = j;
     while (j < n && text.charCodeAt(j) === 92) j += 1;
     const slashes = j - qStart;
-    const openQuote = j < n && isQuote(text.charCodeAt(j)) ? text.charCodeAt(j) : 0;
+    // A quote opens a value only when something is directly inside it. In
+    // `grep "token=" .env.example` the quote comes right after `=` and the next
+    // character is a space, so that quote closes the shell word -- reading it as
+    // an opening quote swallowed `.env.example && rm -rf build && echo "done"`,
+    // and hiding an `rm -rf` is worse than the gap being fixed. A shell
+    // separator (`;`, `&`, `|`, `)`, `<`, `>`) after the quote means the same.
+    const opensValue = j < n && isQuote(text.charCodeAt(j))
+      && j + 1 < n && !isSpace(text.charCodeAt(j + 1), text, j + 1)
+      && !/^[;&|)<>]/.test(text.charAt(j + 1));
+    const openQuote = opensValue ? text.charCodeAt(j) : 0;
     if (openQuote) j += 1;
     else j = qStart;
 

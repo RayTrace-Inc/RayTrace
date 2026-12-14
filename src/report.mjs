@@ -82,7 +82,12 @@ const SECRETS = [
   /(?<=\bAccountKey=)[A-Za-z0-9+/]{86}==/g, // Azure storage account key; the name stays
   /(?<=[?&](?:sig|X-Amz-Signature|X-Goog-Signature)=)[A-Za-z0-9%+/_-]{20,}={0,2}/gi, // pre-signed URL signature
 ];
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"([^"\r\n]{8,})(?:"|$)|'([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
+// A quote opens a value only when something is directly inside it. `grep -rn
+// "api_key=" src/config.js` has a space after the quote, so that quote is the
+// closing quote of the shell word -- treating it as an opening one swallowed the
+// rest of the command, and hiding an `rm -rf` or an upload is worse than the gap
+// being fixed. The lookahead also covers `;&|)<>`, the shell separators.
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?=[^\s;&|)<>])([^"\r\n]{8,})(?:"|$)|'(?=[^\s;&|)<>])([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -100,19 +105,19 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // quoted branch reads to the closing quote; the unquoted branch stops at a
 // space. `\\*["']` matches a quote with the run in front of it, so the value
 // starts at the quote at either escaping depth.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\$|-|[./~])([^\s"'&\\]{8,}))/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"([^"\r\n]{8,})\\*"?|\\*'([^'\r\n]{8,})\\*'?|(?!\[REDACTED|\$|-|[./~])[^\s"'&\\]{8,})/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
-const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\$|-|[./~])([^\s"'&\\]{8,}))/gi;
+const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:\\*"([^"\r\n]{8,})\\*"?|\\*'([^'\r\n]{8,})\\*'?|(?!\[REDACTED|\$|-|[./~])[^\s"'&\\]{8,})/gi;
 const PASSWORD_FLAG_CONTEXT = /\b(?:docker|podman|nerdctl|buildah)\s+login\b|\bmysql(?:dump|admin)?\b|\bmariadb\b|\bsshpass\b/i;
 // `-pSECRET` glued to the flag: mysql, mariadb and sshpass only.
 // The value may itself be quoted (`-p'a b c'`). This is a regular expression
 // with the same groups `maskQuoted` already reads for the spaced rows -- the
 // double- and single-quoted alternatives first, then the bare one -- so the
 // quote is put back in the replacement instead of being dropped.
-const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\s)([^\s"'&\\]{8,}))/gi;
+const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:\\*"([^"\r\n]{8,})\\*"?|\\*'([^'\r\n]{8,})\\*'?|(?!\[REDACTED|\s)[^\s"'&\\]{8,})/gi;
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
-const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+)(?:"([^"\r\n]{8,})"?|'([^'\r\n]{8,})'?|(?!\[REDACTED|\$)([^\s"'&\\]{8,}))/gi;
+const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s+)(?:\\*"([^"\r\n]{8,})\\*"?|\\*'([^'\r\n]{8,})\\*'?|(?!\[REDACTED|\$)[^\s"'&\\]{8,})/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
 const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,
@@ -248,11 +253,26 @@ function redactSecretsSingleLine(input) {
   let count = 0;
   let out = redactCommandSecrets(input, () => { count += 1; }, '[REDACTED]');
   for (const pattern of SECRETS) out = out.replace(pattern, () => { count += 1; return '[REDACTED]'; });
-  const ENV_REF = /^\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})$/;
+  // A variable reference is not a secret. The test is the *shape of the name*,
+  // not the case of its first letter: `$db_password`, `$DB_PASS` and `${db_pass}`
+  // are all references, while `$uperS3cretPw9` is a literal password that happens
+  // to start with `$` -- mixed case, and the existing `PASSWORD=$uperS3cretPw9`
+  // test pins that it must still mask. So a reference is a name that is all upper
+  // case or all lower case, and nothing else.
+  const ENV_REF = /^\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}?$/;
   const PLACEHOLDER_VAL = /^(?:your[_-]?token(?:[_-]?here(?:[_-]?please)?)?|example|placeholder|changeme)$/i;
+  // The bare branch refuses a value that starts with `-`, `.`, `/` or `~`. The
+  // quoted branches had no such guard, so `--token "./token.txt"` was masked
+  // while main left it readable -- a path is not a secret.
+  const PATH_VAL = /^(?:[-./~]|\w+\.\w+$)/;
   const maskQuoted = (match, prefix, dbl, sgl, bare) => {
     const val = dbl ?? sgl ?? bare;
     if (!val || /^\[REDACTED/i.test(val) || ENV_REF.test(val) || PLACEHOLDER_VAL.test(val)) return match;
+    // The guards the bare branch applies through its lookahead. A quoted path or
+    // variable is as readable as a bare one, so they belong here too.
+    if (dbl != null || sgl != null) {
+      if (PATH_VAL.test(val) && !/\s/.test(val)) return match;
+    }
     count += 1;
     if (dbl != null) return match.endsWith('"') ? `${prefix}"[REDACTED]"` : `${prefix}"[REDACTED]`;
     if (sgl != null) return match.endsWith("'") ? `${prefix}'[REDACTED]'` : `${prefix}'[REDACTED]`;
