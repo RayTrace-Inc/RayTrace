@@ -981,23 +981,42 @@ const READ_COMMANDS = new Set([
 const EXEC_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'python', 'python3', 'node', 'bun', 'deno', 'ruby', 'perl']);
 const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'time', 'nice', 'nohup', 'command', 'builtin', 'exec', 'xargs']);
 
+function unquotedHeredoc(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < line.length) { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\' && i + 1 < line.length) { i += 1; continue; }
+    if (ch === '<' && line[i + 1] === '<' && line[i + 2] !== '<') {
+      const rest = line.slice(i);
+      const m = /^<<(-?)\s*(?:['"\\]*)([A-Za-z_][A-Za-z0-9_-]*)['"]?(?:\s|$)/.exec(rest);
+      if (!m) return null;
+      const before = line.slice(0, i);
+      const isShellBody = /(?:^|[|;&(\s])(?:(?:ba|z|da|k)?sh|ssh|eval)\b/.test(before);
+      return { stripTabs: m[1] === '-', endTag: m[2], keepBody: isShellBody };
+    }
+  }
+  return null;
+}
+
 function stripHeredocs(command) {
   const lines = String(command ?? '').split(/\r?\n/);
   const kept = [];
-  let endTag = null;
-  let stripTabs = false;
+  let active = null;
   for (const line of lines) {
-    if (endTag !== null) {
-      const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
-      if (candidate === endTag) endTag = null;
+    if (active !== null) {
+      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === active.endTag) { active = null; continue; }
+      if (active.keepBody) kept.push(line);
       continue;
     }
     kept.push(line);
-    const m = line.match(/<<(-?)\s*(?:['"\\]*)([A-Za-z_][A-Za-z0-9_-]*)['"]?(?:\s|$)/);
-    if (m && !line.includes('<<<')) {
-      stripTabs = m[1] === '-';
-      endTag = m[2];
-    }
+    active = unquotedHeredoc(line);
   }
   return kept.join('\n');
 }
@@ -1087,10 +1106,12 @@ function splitRedirectPieces(token) {
   return out;
 }
 
-const BARE_VALUED_FLAGS = new Set([
-  '-c', '--format', '--printf', '-n', '--lines', '--bytes',
-  '-e', '-f', '-s', '--suffix', '-m', '--mode',
-]);
+const COMMAND_VALUED_FLAGS = {
+  head: new Set(['-n', '-c', '--lines', '--bytes']),
+  tail: new Set(['-n', '-c', '--lines', '--bytes']),
+  stat: new Set(['-c', '--format', '--printf']),
+  sed: new Set(['-e', '-f']),
+};
 
 /** Paths a shell command appears to touch. This is a reporting aid, not a
  * sandbox: the kernel's recorded operations are the stronger witness. */
@@ -1141,7 +1162,7 @@ export function extractCommandTargets(command) {
         continue;
       }
 
-      if (!tokenRedirect && prevFlag && BARE_VALUED_FLAGS.has(prevFlag) && (BARE_FILE_COMMANDS.has(base) || base === 'sed')) {
+      if (!tokenRedirect && prevFlag && COMMAND_VALUED_FLAGS[base]?.has(prevFlag)) {
         prevFlag = null;
         continue;
       }

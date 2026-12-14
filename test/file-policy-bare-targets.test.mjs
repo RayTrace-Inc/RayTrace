@@ -21,6 +21,8 @@ rules:
 test('bare filenames in rm, tee, redirect, cat, and sed are caught by file policy', () => {
   for (const [command, expectedPath, expectedOp] of [
     ['rm package.json', '/work/proj/package.json', 'delete'],
+    ['rm -f package.json', '/work/proj/package.json', 'delete'],
+    ['rm -f ./secrets.yaml', '/work/proj/secrets.yaml', 'delete'],
     ['echo {} > package.json', '/work/proj/package.json', 'write'],
     ['echo x | tee secrets.yaml', '/work/proj/secrets.yaml', 'write'],
     ['cat secrets.yaml', '/work/proj/secrets.yaml', 'read'],
@@ -36,6 +38,37 @@ test('bare filenames in rm, tee, redirect, cat, and sed are caught by file polic
     assert.equal(violations[0].operation, expectedOp);
     assert.equal(violations[0].action, 'deny');
   }
+});
+
+test('non-valued flags on rm/cat/tail/wc and shell heredocs still catch targets', () => {
+  const pol = parseFilePolicy('');
+  const opts = { filePolicy: pol, workspaceRoot: '/work/proj', homeDir: '/home/u', virtualRoots: ['/'] };
+  for (const [command, expectedOp, expectedSubstr] of [
+    ['cat -n /srv/app/.env', 'read', '/srv/app/.env'],
+    ['tail -f logs/server.log', 'read', '/work/proj/logs/server.log'],
+    ['wc -c data/users.csv', 'read', '/work/proj/data/users.csv'],
+    ['bash <<EOF\nrm -rf build/out\nEOF', 'delete', '/work/proj/build/out'],
+    ["ssh host <<'EOF'\ncat ~/.ssh/id_rsa\nEOF", 'read', '/home/u/.ssh/id_rsa'],
+  ]) {
+    const pol2 = command.includes('EOF') && !command.includes('ssh')
+      ? parseFilePolicy("version: 1\nuse_defaults: false\nrules:\n  - pattern: 'build/**'\n    action: deny\n    operations: [delete]\n")
+      : command.includes('tail') || command.includes('wc')
+        ? parseFilePolicy("version: 1\nuse_defaults: false\ndefault_action: deny\n")
+        : pol;
+    const violations = evaluateCallFileViolations({ command, ...opts, filePolicy: pol2 });
+    assert.ok(
+      violations.some((v) => v.operation === expectedOp && v.path === expectedSubstr),
+      `missed ${command}: ${JSON.stringify(violations)}`,
+    );
+  }
+
+  const quotedLessThan = evaluateCallFileViolations({
+    command: 'echo "a << b"\ncat secrets.yaml',
+    filePolicy: POLICY,
+    workspaceRoot: '/work/proj',
+  });
+  assert.equal(quotedLessThan.length, 1);
+  assert.equal(quotedLessThan[0].path, '/work/proj/secrets.yaml');
 });
 
 test('sed script is not reported as a file path and echo text stays clean', () => {
