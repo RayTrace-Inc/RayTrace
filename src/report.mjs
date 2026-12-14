@@ -81,6 +81,9 @@ const SECRETS = [
   /\bhv[sbr]\.[A-Za-z0-9_-]{24,}/g, // HashiCorp Vault token
   /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g, // Telegram bot token, also in the Bot API URL
   /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g, // Discord webhook URL
+  /https:\/\/chat\.googleapis\.com\/v1\/spaces\/[A-Za-z0-9_-]+\/messages\?[^\s"'`<>]*\btoken=[A-Za-z0-9_.%-]+(?:&[^\s"'`<>]*)?/g, // Google Chat webhook URL
+  /https:\/\/[A-Za-z0-9-]+\.webhook\.office\.com\/webhookb2\/[A-Za-z0-9-]+@[A-Za-z0-9-]+\/IncomingWebhook\/[A-Za-z0-9]+\/[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)?/g, // Microsoft Teams webhook URL
+  /\bmrp_[A-Za-z0-9]{27,}\b/g, // Modrinth personal access token
   /\bya29\.[A-Za-z0-9_-]{30,}/g, // Google OAuth access token
   /\bATATT3xFfGF0[A-Za-z0-9_-]{30,}\b/g, // Atlassian API token
   /\bfigd_[A-Za-z0-9_-]{32,}\b/g, // Figma personal access token

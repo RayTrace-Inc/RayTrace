@@ -183,6 +183,9 @@ export const DEFAULT_RULES = [
   // api.telegram.org/bot<token>/sendMessage, api.telegram.org/file/bot<token>/...
   { type: 'telegram_bot_token', pattern: /(?:\b|(?<=telegram\.org\/(?:file\/)?bot))\d{5,16}:A[A-Za-z0-9_-]{34}(?![A-Za-z0-9_-])/g },
   { type: 'discord_webhook', pattern: /https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{60,}/g },
+  { type: 'google_chat_webhook', pattern: /https:\/\/chat\.googleapis\.com\/v1\/spaces\/[A-Za-z0-9_-]+\/messages\?[^\s"'`<>]*\btoken=[A-Za-z0-9_.%-]+(?:&[^\s"'`<>]*)?/g },
+  { type: 'teams_webhook', pattern: /https:\/\/[A-Za-z0-9-]+\.webhook\.office\.com\/webhookb2\/[A-Za-z0-9-]+@[A-Za-z0-9-]+\/IncomingWebhook\/[A-Za-z0-9]+\/[A-Za-z0-9-]+(?:\/[A-Za-z0-9-]+)?/g },
+  { type: 'modrinth_token', pattern: /\bmrp_[A-Za-z0-9]{27,}\b/g },
   { type: 'google_oauth_token', pattern: /\bya29\.[A-Za-z0-9_-]{30,}/g },
   { type: 'atlassian_token', pattern: /\bATATT3xFfGF0[A-Za-z0-9_-]{30,}\b/g },
   { type: 'figma_token', pattern: /\bfigd_[A-Za-z0-9_-]{32,}\b/g },
