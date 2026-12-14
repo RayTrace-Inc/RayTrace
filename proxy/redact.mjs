@@ -542,24 +542,6 @@ function opensQuoteAt(text, at, end, isQuote) {
   return run.next - at + 1;
 }
 
-/**
- * Whether `at` starts a *live* quote: a quote, or an even run of backslashes
- * followed by one. `\"` is a literal backslash and a quote that follows it does
- * open a value; `\"` (an odd run) is an escaped quote, which is the quote's own
- * character and belongs to the text around it.
- *
- * `glued` asks this, not `opensQuoteAt`: a value that starts on an escaped
- * quote is still a spaced value, and treating it as glued is what the `-p`
- * rows rejected before the vaule was ever read.
- */
-function startsLiveQuote(text, at, end, isQuote) {
-  if (at >= end) return false;
-  const c = text.charCodeAt(at);
-  if (isQuote(c)) return true;
-  if (c !== 92) return false;
-  const run = backslashRun(text, at, end);
-  return !run.escapes && run.next < end && isQuote(text.charCodeAt(run.next));
-}
 
 /** Whether the quote at `at` is the one that closes a value opened at `quote`. */
 function closesQuoteAt(text, at, end, isQuote, quote) {
