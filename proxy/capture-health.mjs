@@ -23,7 +23,12 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   if(markers.some(e=>['collection_gap','collection_error'].includes(e.kind))) base.history='gaps_detected';
   else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
-    const synced=covering.length && covering.every(s=>checkpoints.some(c=>c.source_instance_id===s.collector_id && Number(c.forwarded_through_ms)>=to));
+    // Every stream overlapping the interval must be forwarded through its
+    // portion, not just streams that cover the entire interval.
+    const overlapping=streams.filter(s=>!Number.isFinite(s.started_ms) || (s.started_ms<=to && (s.ended_ms??Infinity)>=from));
+    const synced=covering.length && overlapping.every(s=>s.clock_measured && Number.isFinite(s.started_ms) &&
+      Number(s.heartbeat_ms)>=Math.min(to,s.ended_ms??Infinity) &&
+      checkpoints.some(c=>c.source_instance_id===s.collector_id && Number(c.forwarded_through_ms)>=Math.min(to,s.ended_ms??Infinity)));
     if(synced && !markers.some(e=>e.kind==='collector_disconnected')) base.history='no_known_gaps';
   }
   return base;
