@@ -38,11 +38,13 @@ function seeded() {
   return db;
 }
 
-// Rejected: a known field with a bad or empty value, or an empty term. An
-// unknown field is *not* here -- `-foo:bar` is a text exclusion on `main`, and
-// events can hold strings like `localhost:3000`.
-const INVALID = ['-outcome:fail', '-kind:calls', '-tool:', '-""', 'tool:', 'outcome:fail', '-foo:bar'];
-const TEXT_EXCLUSIONS = ['-localhost:3000'];
+// Rejected: a known field with a bad or empty value, an empty term, and a
+// *negated* unknown field. The last one is the subtle case -- running the rest
+// of `-foo:bar` would widen the result, which is exactly the bug.
+const INVALID = ['-outcome:fail', '-kind:calls', '-tool:', '-""', 'tool:', 'outcome:fail', '-foo:bar', '-localhost:3000'];
+// A negated unknown field written as a phrase is an explicit text exclusion, so
+// it narrows instead of being rejected.
+const TEXT_EXCLUSIONS = ['-"localhost:3000"'];
 
 test('an invalid filter or term matches nothing instead of everything', (t) => {
   const db = seeded();
@@ -55,16 +57,17 @@ test('an invalid filter or term matches nothing instead of everything', (t) => {
   }
 });
 
-test('a negated unknown field narrows the text search instead of widening it', (t) => {
+test('a quoted exclusion narrows instead of widening the result', (t) => {
   const db = seeded();
   t.after(() => db.close());
-  // `-foo:bar` and `-localhost:3000` are text exclusions, both documented on
-  // `main`. They must not return everything -- which is what the filter-path
-  // fail-open did -- and they must not be rejected either.
+  // `-"localhost:3000"` is the explicit phrase form: a text exclusion, not a
+  // field. It must narrow, and it must not be rejected.
   for (const q of TEXT_EXCLUSIONS) {
     const result = runSearch(db, { q });
-    assert.ok(result.errors.length > 0, `${q} lost its warning`);
-    assert.ok(result.total <= 3, `${q} widened the result`);
+    // The seeded events hold no `localhost:3000`, so excluding the phrase keeps
+    // all three and excludes none -- the point is that it is not rejected.
+    assert.equal(result.total, 3, `${q} was not answered as text`);
+    assert.equal(result.rejections?.length ?? 0, 0);
   }
 });
 
