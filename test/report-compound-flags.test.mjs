@@ -41,6 +41,9 @@ test('the same names as a plain assignment, without a flag, stay readable when t
     'tool --password-stdin',
     'tool --password-stdin ' + SECRET,
     'tool --max-password-age 90',
+    'pg_dump --no-password production_db',
+    'psql --no-password analytics -c "select 1"',
+    'kubectl --tls-secret my-tls-cert',
   ]) {
     for (const text of both(command)) assert.equal(text, command, `masked a non-secret: ${command} -> ${text}`);
   }
@@ -58,6 +61,8 @@ test('a custom header whose name ends in a credential word is masked', () => {
   // `X-Request-Key: abc` is not a credential; `x-api-key` keeps its own rule.
   for (const command of [
     'X-Request-Key: abc',
+    'X-Idempotency-Key: order-retry-1',
+    'X-Cache-Key: users-list-page',
     'curl -H "X-Custom-Key: $MY_KEY" https://x.test',
   ]) {
     for (const text of both(command)) assert.equal(text, command, `masked a non-secret: ${command} -> ${text}`);

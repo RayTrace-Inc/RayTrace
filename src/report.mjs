@@ -124,7 +124,7 @@ const JSON_NAMED_SECRET = /(\\{0,4}"(?:(?:api[_-]?key|access[_-]?key|auth[_-]?to
 // quoted branch reads to the closing quote; the unquoted branch stops at a
 // space. `\\*["']` matches a quote with the run in front of it, so the value
 // starts at the quote at either escaping depth.
-const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}[\w-]{0,40}?(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*\'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
+const FLAG_SECRET = /(?<=^|[\s(])((?:-{1,2}(?!-|no-|tls-secret(?:\s|$))[\w-]{0,40}?(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|token|secret|client[_-]?secret|private[_-]?key|secret[_-]?key|credential|credentials|bearer|password|passwd|pwd))\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*\'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
 // `-p` is the parents/patch flag in most tools (`mkdir -p`, `git add -p`), so a
 // spaced `-p <value>` only counts where it means a password.
 const STANDALONE_P = /(?<=^|[\s(])(-p\s+)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*\'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^\'\r\n]{8,})\\*\'?|((?!\[REDACTED|\$|-|[./~])[^\s"\'&\\]{8,}))/gi;
@@ -408,7 +408,7 @@ function redactSecretsSingleLine(input) {
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(X_HEADER_SECRET, (match, prefix, value) => {
-    if (!value || /^\[REDACTED/i.test(value) || ENV_REF.test(value) || PLACEHOLDER_VAL.test(value)) return match;
+    if (!value || /^\[REDACTED/i.test(value) || ENV_REF.test(value) || PLACEHOLDER_VAL.test(value) || !looksLikeSecretValue(value)) return match;
     count += 1;
     return `${prefix}[REDACTED]`;
   });

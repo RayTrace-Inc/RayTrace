@@ -547,7 +547,9 @@ function redactSpacedFlags(text, bump) {
     let j = nameEnd;
     while (j < n && (text.charCodeAt(j) === 32 || text.charCodeAt(j) === 9)) j += 1;
     if (j === nameEnd || j >= n) continue;
-    const name = text.slice(nameStart, nameEnd).replace(/[_.-]/g, '');
+    const rawName = text.slice(nameStart, nameEnd).toLowerCase();
+    if (rawName.startsWith('no-') || rawName === 'tls-secret') continue;
+    const name = rawName.replace(/[_.-]/g, '');
     if (!SPACED_SECRET_FLAG.test(name)) continue;
     // An optional quote, JSON-escaped or not, then the value.
     const qStart = j;
