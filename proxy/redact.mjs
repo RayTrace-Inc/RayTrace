@@ -729,9 +729,9 @@ const FLAG_SECRETS = [
   // `--pass "correct horse battery"` kept `horse battery` readable.
   { flag: '--pass', programs: /^curl$/, exact: true, quoted: true },
   // `aws secretsmanager update-secret --secret-string PASS`. `file://…` and
-  // `s3://…` are references to where the value is, not the value.
-  { flag: '--secret-string', programs: /^aws$/, exact: true, reference: /^[a-z][a-z0-9+.-]*:\/\//i },
-  { flag: '--secret-binary', programs: /^aws$/, exact: true, reference: /^[a-z][a-z0-9+.-]*:\/\//i },
+  // `fileb://…` are AWS CLI file references, not secrets.
+  { flag: '--secret-string', programs: /^aws$/, exact: true, reference: /^fileb?:\/\//i },
+  { flag: '--secret-binary', programs: /^aws$/, exact: true, reference: /^fileb?:\/\//i },
   // `gh secret set NAME --body VALUE`; `secret` must be gh's subcommand, so an
   // issue titled "secret" keeps its `--body`.
   { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, exact: true },
@@ -1015,7 +1015,7 @@ const RCLONE_SECRET_KEY = /^(?:pass|password|token|secret_access_key|client_secr
 // --secret-string`. The subcommand is what makes the value a secret, so a read
 // (`get-parameter`, `secret show`, `--with-decryption`) stays readable.
 const WRITES_SECRET_VALUE = /\b(?:keyvault\s+secret\s+set|ssm\s+put-parameter|secretsmanager\s+(?:create|put)-secret)\b/;
-const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*(?:\\?["'])?)(?!\[REDACTED:|\$|@|[a-z][a-z0-9+.-]*:\/\/)(?:(?<=\\")(?:[^"\\\r\n]|\\(?!")){6,}(?=\\")|(?:[^\s"'&\\]|\\(?!")){6,})/g;
+const SECRET_VALUE_FLAG = /(?<=(?:^|[\s(])(?:--value|--secret-string)(?:=|\s)\s*(?:\\?["'])?)(?!\[REDACTED:|\$|@|fileb?:\/\/)(?:(?<=\\")(?:[^"\\\r\n]|\\(?!")){6,}(?=\\")|(?:[^\s"'&\\]|\\(?!")){6,})/g;
 
 /**
  * Where a command's positional words hold a secret. Each handler gets the

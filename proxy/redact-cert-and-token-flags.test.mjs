@@ -41,7 +41,7 @@ test('a certificate operand with a drive colon and an aws file reference stay re
   for (const command of [
     'curl --cert C:/certs/client.pem https://api.test',
     'aws secretsmanager create-secret --secret-string file://secret.json',
-    'aws secretsmanager create-secret --secret-string s3://bucket/secret.txt',
+    'aws secretsmanager create-secret --secret-binary fileb://secret.bin',
   ]) {
     for (const text of both(command)) assert.equal(text, command, `masked a reference: ${command} -> ${text}`);
   }
@@ -82,5 +82,16 @@ test('the same commands are untouched when there is no secret', () => {
     'aws secretsmanager describe-secret --secret-id mydb',
   ]) {
     for (const text of both(command)) assert.equal(text, command, `masked a non-secret: ${command} -> ${text}`);
+  }
+});
+
+test('URL values behind --value and --secret-string stay masked in both redactors', () => {
+  for (const command of [
+    'az keyvault secret set --vault-name v --name n --value https://hooks.internal.test/t/9f8e7d6c5b4a3928',
+    'aws secretsmanager create-secret --name n --secret-string https://api.internal.test/hook/9f8e7d6c5b4a3928',
+  ]) {
+    for (const text of both(command)) {
+      assert.equal(text.includes('9f8e7d6c5b4a3928'), false, `kept URL secret: ${command} -> ${text}`);
+    }
   }
 });
