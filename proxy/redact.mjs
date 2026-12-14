@@ -114,7 +114,7 @@ export const DEFAULT_RULES = [
   // Docker's config.json stores registry logins as base64("user:password").
   {
     type: 'docker_auth',
-    pattern: /(\\*"auth\\*"\s*:\s*\\*")([A-Za-z0-9+/]{8,}={0,2})(?=\\*")/g,
+    pattern: /(\\{0,4}"auth\\{0,4}"\s*:\s*\\{0,4}")([A-Za-z0-9+/]{8,}={0,2})(?=\\{0,4}")/g,
     group: 2,
     test: (value) => /^[^:\s]+:\S/.test(Buffer.from(value, 'base64').toString('utf8')),
   },
@@ -626,10 +626,25 @@ function redactSpacedFlags(text, bump) {
  * `arguments` are a JSON string of a JSON string. Both redactors then read a
  * value that was not there and left the secret in place.
  */
+// The run end is memoised for the scan: `opensQuoteAt` is asked at every
+// backslash in the line, and each answer is the same run of backslashes. Without
+// the cache `'\\\\'.repeat(40000)` was quadratic -- every position rescanned
+// the rest of the run.
+let runCache = { text: null, start: 0, end: 0 };
 function backslashRun(text, at, end) {
+  // One run answers every position inside it: `opensQuoteAt` is asked at every
+  // backslash in a line of them, and rescanning the rest of the run each time is
+  // quadratic. The whole run is measured once against `text.length`, and the
+  // caller's `end` only clips the answer.
+  if (runCache.text === text && at >= runCache.start && at < runCache.end) {
+    const stop = Math.min(runCache.end, end);
+    return { next: stop, escapes: (stop - at) % 2 === 1 };
+  }
   let k = at;
-  while (k < end && text.charCodeAt(k) === 92) k += 1;
-  return { next: k, escapes: (k - at) % 2 === 1 };
+  while (k < text.length && text.charCodeAt(k) === 92) k += 1;
+  runCache = { text, start: at, end: k };
+  const stop = Math.min(k, end);
+  return { next: stop, escapes: (stop - at) % 2 === 1 };
 }
 
 /** Whether `at` opens a quote, counting the escaping backslashes in front of it. */
