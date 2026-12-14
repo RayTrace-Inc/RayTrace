@@ -132,8 +132,10 @@ test('an ordinary colon in a search term still finds the event', () => {
       assert.equal(result.hits[0]?.id ?? result.hits[0]?.call_id, id, `wrong hit for: ${q}`);
       assert.match(result.errors.join(' '), /Unknown field/, `lost the warning for: ${q}`);
     }
-    // And the exclusion form works, because events can hold that string.
-    assert.equal(runSearch(db, { q: '-localhost:3000' }).total, 2);
+    // A negated unknown field fails closed rather than widening the result;
+    // a quoted exclusion like `-"localhost:3000"` narrows as free text.
+    assert.equal(runSearch(db, { q: '-localhost:3000' }).total, 0);
+    assert.equal(runSearch(db, { q: '-"localhost:3000"' }).total, 2);
   } finally {
     db.close();
   }
