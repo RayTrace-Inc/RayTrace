@@ -98,6 +98,62 @@ test('two identical calls in one request still get their own ids', () => {
   assert.notEqual(ids[0], ids[1]);
 });
 
+test('the same command in two turns keeps one id each, and its own result', () => {
+  // Agents run the same command constantly -- `npm test`, `ls`, `git status` --
+  // so this is the common case, not an edge one. Numbering every appearance in
+  // the history got it wrong: the first call took the *last* slot, both results
+  // ended up on one id, and the id the first call was issued never appeared.
+  const run = (span, contents, parts) => ({
+    provider: 'gemini', session_id: 'sess-A', span_id: span,
+    request: { payload: { contents } },
+    response: { payload: { candidates: [{ content: { parts } }] } },
+  });
+
+  // Turn 1 issues the first `npm test`.
+  const turn1 = run('ex-1', [{ role: 'user', parts: [{ text: 'go' }] }], call('npm test'));
+  const issued1 = callId(turn1);
+
+  // Turn 2 repeats the history with turn 1's call and result, then issues the
+  // same command again.
+  const turn2 = run('ex-2', [
+    { role: 'user', parts: [{ text: 'go' }] },
+    { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test' } } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: 'pass' } } }] },
+  ], call('npm test'));
+  const issued2 = callId(turn2);
+  assert.notEqual(issued1, issued2, 'two separate calls shared one id');
+
+  // Turn 3 repeats both, so the history carries two calls and two results. Each
+  // result has to land on the id of the turn that issued it.
+  const turn3 = run('ex-3', [
+    { role: 'user', parts: [{ text: 'go' }] },
+    { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test' } } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: 'pass' } } }] },
+    { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'npm test' } } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: 'pass' } } }] },
+    { role: 'assistant', parts: [{ text: 'both green' }] },
+  ], []);
+  const results = normalizeGeminiExchange(turn3).request.payload.input
+    .filter((item) => item.type === 'function_call_output').map((item) => item.call_id);
+  assert.deepEqual(results, [issued1, issued2]);
+});
+
+test('an id issued in one turn is the id its result carries in the next', () => {
+  const run = (span, contents, parts) => ({
+    provider: 'gemini', session_id: 'sess-A', span_id: span,
+    request: { payload: { contents } },
+    response: { payload: { candidates: [{ content: { parts } }] } },
+  });
+  const turn1 = run('ex-1', [{ role: 'user', parts: [{ text: 'go' }] }], call('git status'));
+  const issued = callId(turn1);
+  const turn2 = run('ex-2', [
+    { role: 'user', parts: [{ text: 'go' }] },
+    { role: 'model', parts: [{ functionCall: { name: 'run_shell_command', args: { command: 'git status' } } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'run_shell_command', response: { output: 'clean' } } }] },
+  ], []);
+  assert.equal(resultId(turn2), issued);
+});
+
 test('an id Gemini sent is used as it is', () => {
   const row = exchange([], [{ functionCall: { id: 'call_abc123', name: 'run_shell_command', args: {} } }]);
   assert.equal(callId(row), 'call_abc123');

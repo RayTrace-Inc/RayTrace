@@ -62,36 +62,27 @@ export function normalizeGeminiExchange(row) {
   // its tool name and its arguments. The counter is kept only to tell two
   // identical calls in one conversation apart, and it advances by content so a
   // repeated history does not shift the numbering.
-  // The slot separates two identical calls in one conversation; the tool name
-  // and the arguments are already in the hash, so a call keeps the same id
-  // wherever it reappears. A counter cannot do that: it restarts at 0 for every
-  // request, so `ls` in one request and `rm -rf /` in another both took slot 0
-  // and collided, while the *same* call resent in a later turn drifted.
+  // The slot separates two identical calls in one conversation. Counting the
+  // *identical calls* walked so far does both jobs the id needs:
   //
-  // The repeat index is per conversation, seeded from the contents so that a
-  // repeated history numbers the same way: the first `ls` is 0 in every request
-  // that contains it, the second `ls` is 1 in every request that contains both.
-  const repeatsSoFar = (key) => {
-    let seen = 0;
-    for (const turn of reqPayload.contents ?? []) {
-      const parts = Array.isArray(turn?.parts) ? turn.parts : [];
-      for (const part of parts) {
-        const sig = part?.functionCall ?? part?.functionResponse;
-        if (!sig || sig.id) continue;
-        if (`${sig.name}|${JSON.stringify(sig.args ?? sig.response ?? '')}` === key) seen += 1;
-      }
-    }
-    return seen;
-  };
+  //   - the first `npm test` is slot 0 in the turn that issued it and slot 0 in
+  //     every later request that repeats it, so its id does not drift and its
+  //     `functionResponse` still pairs;
+  //   - the second `npm test` is slot 1 in both, so two identical calls keep
+  //     their own ids instead of collapsing into one.
+  //
+  // Counting every appearance in the whole history (what this did before) gets
+  // the second case wrong: the first call then takes the *last* slot, two
+  // results share an id, and the earlier call's id is never issued.
+  //
+  // Responses are not counted. A `functionResponse` is not a call, and counting
+  // it shifted the numbering away from the ids the calls had been issued.
   const repeats = new Map();
   const callSlot = (signature, raw) => {
-    const key = `${raw}|${JSON.stringify(signature.args ?? signature.response ?? '')}`;
-    const taken = repeats.get(key) ?? 0;
-    repeats.set(key, taken + 1);
-    if (taken > 0) return taken;
-    // First use in this request: the number of times the call already appears
-    // earlier in the contents is where this one belongs.
-    return Math.max(0, repeatsSoFar(key) - 1);
+    const key = `${raw}|${JSON.stringify(signature.args ?? '')}`;
+    const slot = repeats.get(key) ?? 0;
+    repeats.set(key, slot + 1);
+    return slot;
   };
 
   const input = [], callIdsByName = new Map();
