@@ -176,7 +176,13 @@ function isSegmentTestRunner(words, depth = 0) {
     return script ? isTestRunnerCommand(script, depth + 1) : false;
   }
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
-    const rest = args.filter((a) => !a.startsWith('-'));
+    let i = 0;
+    while (i < args.length && args[i].startsWith('-')) {
+      const flag = args[i++];
+      if (flag === '--') break;
+      if (!flag.includes('=') && NPM_VALUED.has(flag) && i < args.length) i += 1;
+    }
+    const rest = args.slice(i);
     return rest.length > 0 && isSegmentTestRunner(rest, depth);
   }
   if (LAUNCHERS.has(prog)) {
@@ -197,8 +203,8 @@ function isSegmentTestRunner(words, depth = 0) {
       if (!flag.includes('=') && LAUNCHER_VALUED_FLAGS.has(flag) && index < args.length) index += 1;
     }
     const rest = args.slice(index);
-    // `hatch run test` / `pdm run test` / `uv run --frozen pytest`: skip launcher flags.
-    return rest.length > 0 && (isSegmentTestRunner(rest, depth) || (rest.length === 1 && TEST_SCRIPT.test(rest[0])));
+    // `hatch run test` / `hatch run test -v` / `pdm run test:unit -k auth` / `uv run --frozen pytest`.
+    return rest.length > 0 && (isSegmentTestRunner(rest, depth) || TEST_SCRIPT.test(rest[0]));
   }
   if (TEST_RUNNERS.has(prog)) return true;
   if (/^(python[\d.]*|py)$/.test(prog)) {
@@ -218,20 +224,26 @@ function isSegmentTestRunner(words, depth = 0) {
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(prog)) {
     const plain = [];
     for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '--') {
+        for (let j = i + 1; j < args.length; j += 1) plain.push({ word: args[j], index: j });
+        break;
+      }
       if (NPM_VALUED.has(args[i])) { i += 1; continue; }
-      if (!args[i].startsWith('-')) plain.push(args[i]);
+      if (!args[i].startsWith('-')) plain.push({ word: args[i], index: i });
     }
     // `yarn workspace web test`, `pnpm --filter web test`: drop the workspace name.
-    if (prog === 'yarn' && (plain[0] === 'workspace')) plain.splice(0, 2);
-    if (prog === 'yarn' && (plain[0] === 'workspaces') && plain[1] === 'foreach') plain.splice(0, 2);
-    const sub = plain[0];
+    if (prog === 'yarn' && plain[0]?.word === 'workspace') plain.splice(0, 2);
+    if (prog === 'yarn' && plain[0]?.word === 'workspaces' && plain[1]?.word === 'foreach') plain.splice(0, 2);
+    const sub = plain[0]?.word;
     if (!sub) return false;
     if (sub === 'test' || sub === 't') return true;
-    if (sub === 'run' || sub === 'run-script') return Boolean(plain[1] && TEST_SCRIPT.test(plain[1]));
-    // `npm exec jest`, `pnpm exec vitest run`, `yarn dlx vitest`, and yarn/pnpm/bun
-    // running a binary directly (`yarn jest`).
-    if (['exec', 'dlx', 'x'].includes(sub)) return plain.length > 1 && isSegmentTestRunner(plain.slice(1), depth);
-    return prog !== 'npm' && isSegmentTestRunner(plain, depth);
+    if (sub === 'run' || sub === 'run-script') return Boolean(plain[1]?.word && TEST_SCRIPT.test(plain[1].word));
+    // `npm exec -- node --test`, `pnpm exec node --test`, `yarn dlx vitest`, and
+    // yarn/pnpm/bun running a binary directly (`pnpm node --test`, `yarn jest`).
+    if (['exec', 'dlx', 'x'].includes(sub)) {
+      return plain.length > 1 && isSegmentTestRunner(args.slice(plain[1].index), depth);
+    }
+    return prog !== 'npm' && isSegmentTestRunner(args.slice(plain[0].index), depth);
   }
   if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew', 'rake'].includes(prog)) {
     return args.some((a) => /^(?:test|spec)$/i.test(a));
