@@ -596,18 +596,28 @@ async function waitFor(job, ms, step = () => {}) {
 const output = (job) => readFileSync(job.log, 'utf8').split('\n').filter((line) => line.trim()).join('\n');
 
 /** `agent`: the coding agent to open a terminal with once it is ready, or false for none. */
+/**
+ * Why a local sandbox cannot be made on this platform, or null when it can. On native Windows
+ * the VM runs in a WSL2 distribution, as with `raytrace sandbox create --local` (#38), so only
+ * a machine without one is refused.
+ */
+export function localPlatformRefusal(platform = process.platform, advice = windowsWslAdvice) {
+  if (platform !== 'win32') return null;
+  const wsl = advice();
+  if (wsl.distribution) return null;
+  return `No local sandbox was created: on Windows the local sandbox VM runs in a WSL2 Linux distribution, and none is ready. ${wsl.detail} ${wsl.fix} Or use a cloud sandbox.`;
+}
+
 async function createLocal(root, name, installLima, agent, step) {
-  if (process.platform === 'win32') {
-    const wsl = windowsWslAdvice();
-    throw new ToolError(`No local sandbox was created: native Windows cannot run the local sandbox VM (use a WSL2 Linux distribution or a cloud sandbox). ${wsl.detail} ${wsl.fix}`);
-  }
+  const refusal = localPlatformRefusal();
+  if (refusal) throw new ToolError(refusal);
   const busy = [...jobs.values()].find((job) => job.code === null);
   if (busy) throw new ToolError(`Local sandbox ${busy.name} is still being ${busy.kind === 'create' ? 'created' : 'changed'}; wait for it first (sandbox_status ${busy.name}).`);
   // Checked here, before the CLI starts: a quick answer for the common mistakes.
   name = sandboxName(name ? { name } : {}, root);
   if (!findLima()?.binary && !installLima) {
     throw new ToolError(`No local sandbox was created: local sandboxes run in a Linux VM made with Lima (open source, Apache-2.0), which is not installed. `
-      + `Ask the user whether to download Lima ${LIMA_VERSION} (about 25-40 MB, into ~/.raytrace/lima, no admin rights; the first sandbox then also downloads an Ubuntu image). `
+      + `Ask the user whether to download Lima ${LIMA_VERSION} (about 25-40 MB, into ~/.raytrace/lima${process.platform === 'win32' ? ' inside the WSL2 distribution' : ''}, no admin rights; the first sandbox then also downloads an Ubuntu image). `
       + 'If they agree, call create_sandbox again with local: true and install_lima: true. Or they can install Lima themselves: https://lima-vm.io/docs/installation/');
   }
   const job = runCli(['sandbox', 'create', '--local', '--name', name, ...(installLima ? ['--yes'] : [])], { cwd: root, name, kind: 'create' });
