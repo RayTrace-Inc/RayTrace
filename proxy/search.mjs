@@ -192,6 +192,13 @@ export function parseSearchQuery(input = '') {
   //   - an empty term (`-""`), whose negation matched everything.
   const rejections = [];
   const [head, pipeText] = splitPipe(String(input ?? ''));
+  // An unfinished phrase or quoted field must not turn into a different
+  // literal filter, especially when negated: that could return unrelated rows.
+  if ((head.match(/"/g) ?? []).length % 2 !== 0) {
+    const message = 'Unterminated quoted search term.';
+    errors.push(message);
+    rejections.push(message);
+  }
   const text = [];
   const filters = [];
   for (const token of tokenize(head)) {
