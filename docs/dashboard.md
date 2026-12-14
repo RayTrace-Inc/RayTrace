@@ -187,8 +187,10 @@ What gets masked:
   JWTs, `Authorization` headers, session cookies and private key files.
 - Long random-looking values right after words like `key`, `token`, `secret`
   or `password` (`API_KEY=...`). A name or flag that can only hold a credential,
-  such as `GITHUB_TOKEN=`, `--token` or `--api-key`, is masked even when the
-  value is short. Everyday settings such as `max_tokens=4096` or
+  such as `GITHUB_TOKEN=`, `--token` or `--api-key`, is masked from 8
+  characters rather than 16, as long as the value looks like a secret (for
+  instance, it mixes letters and digits). Shorter values and plain words are
+  not masked. Everyday settings such as `max_tokens=4096` or
   `--password-file` are left alone.
 - Credentials passed to command-line tools: login passwords and tokens given
   as flags or arguments (`curl -u user:pass`, `vault login`, `cargo login`),
