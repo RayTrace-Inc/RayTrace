@@ -817,7 +817,7 @@ function pushPath(targets, value, operation, seen, fromCommand = false) {
   if (typeof value !== 'string') return;
   const path = value.trim();
   if (!path || path.length > 4096) return;
-  if (/[*?[\]{}]/.test(path)) return; // a glob is not a file the call touched
+  if (/[*?[\]{}]/.test(path.replace(/\$\{HOME\}/g, ''))) return; // a glob is not a file the call touched
   if (/^(?:https?|wss?|ftp):\/\//i.test(path)) return;
   const key = `${operation}\0${path}`;
   if (seen.has(key)) return;
@@ -930,7 +930,7 @@ function pathCandidate(token) {
   const bare = token.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
   if (!bare || COMMANDS.has(bare)) return false;
   if (SYSTEM_PREFIXES.test(bare)) return false;
-  if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('./') || bare.startsWith('../')) return true;
+  if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('${HOME}') || bare.startsWith('./') || bare.startsWith('../')) return true;
   if (bare.includes('/')) return true;
   return SENSITIVE_NAMES.test(bare);
 }
