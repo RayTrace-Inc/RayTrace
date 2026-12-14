@@ -922,7 +922,7 @@ const COMMANDS = new Set([
   'curl', 'wget', 'ssh', 'scp', 'rsync', 'tar', 'zip', 'unzip', 'gzip', 'gunzip',
 ]);
 
-function pathCandidate(token) {
+function pathCandidate(token, { allowBare = false } = {}) {
   if (!token || token.length > 4096) return false;
   if (token.startsWith('-') || token.includes('://') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) return false;
   if (token === '.' || token === '..') return false;
@@ -932,6 +932,7 @@ function pathCandidate(token) {
   if (SYSTEM_PREFIXES.test(bare)) return false;
   if (bare.startsWith('/') || bare.startsWith('~') || bare.startsWith('$HOME') || bare.startsWith('${HOME}') || bare.startsWith('./') || bare.startsWith('../')) return true;
   if (bare.includes('/')) return true;
+  if (allowBare) return !/^\{.*\}$/.test(bare) && (bare.includes('.') || SENSITIVE_NAMES.test(bare));
   return SENSITIVE_NAMES.test(bare);
 }
 
@@ -960,6 +961,11 @@ function expandShellTokens(command, depth = 0) {
 
 const DELETE_COMMANDS = new Set(['rm', 'unlink', 'rmdir', 'shred']);
 const WRITE_COMMANDS = new Set(['touch', 'mkdir', 'tee', 'truncate']);
+const BARE_FILE_COMMANDS = new Set([
+  ...DELETE_COMMANDS,
+  ...WRITE_COMMANDS,
+  'cat', 'head', 'tail', 'less', 'more', 'stat', 'file', 'readlink', 'wc',
+]);
 const READ_COMMANDS = new Set([
   'cat', 'head', 'tail', 'less', 'more', 'grep', 'rg', 'egrep', 'fgrep',
   'wc', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'xxd', 'hexdump', 'strings', 'file',
@@ -1070,6 +1076,8 @@ export function extractCommandTargets(command) {
     const positional = [];
     let pendingRedirectOp = null;
     let prevFlag = null;
+    let sedScriptPending = base === 'sed';
+    let seenCommand = false;
 
     for (const token of expanded) {
       if (/^(?:\d*|&)?>>?$/.test(token)) { pendingRedirectOp = 'write'; prevFlag = null; continue; }
@@ -1078,7 +1086,20 @@ export function extractCommandTargets(command) {
       pendingRedirectOp = null;
 
       if (token.startsWith('-') && !token.includes('=')) {
-        prevFlag = token;
+        if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
+        prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
+        continue;
+      }
+
+      if (!seenCommand && !tokenRedirect && token === base) {
+        seenCommand = true;
+        prevFlag = null;
+        continue;
+      }
+
+      if (base === 'sed' && !tokenRedirect && sedScriptPending && (prevFlag === '-e' || prevFlag === null)) {
+        sedScriptPending = false;
+        prevFlag = null;
         continue;
       }
 
@@ -1091,9 +1112,10 @@ export function extractCommandTargets(command) {
 
       for (const piece of splitRedirectPieces(token)) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
+        const allowBare = Boolean(pieceOp) || (!curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed'));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
-          if (!pathCandidate(cleaned)) continue;
+          if (!pathCandidate(cleaned, { allowBare })) continue;
           if (!pieceOp && !curlOp && (base === 'cp' || base === 'mv')) {
             positional.push(cleaned);
             continue;

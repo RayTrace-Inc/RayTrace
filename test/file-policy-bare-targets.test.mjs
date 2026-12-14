@@ -1,0 +1,55 @@
+// Bare filenames in file commands (`rm package.json`, `tee secrets.yaml`,
+// `cat secrets.yaml`, `sed -i 's/a/b/' package.json`) and redirect targets
+// (`echo {} > package.json`) must be evaluated by file policy, while `sed`
+// scripts themselves must not be treated as file paths.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { evaluateCallFileViolations, parseFilePolicy } from '../src/file-policy.mjs';
+
+const POLICY = parseFilePolicy(`
+version: 1
+use_defaults: false
+rules:
+  - pattern: package.json
+    action: deny
+  - pattern: secrets.yaml
+    action: deny
+`);
+
+test('bare filenames in rm, tee, redirect, cat, and sed are caught by file policy', () => {
+  for (const [command, expectedPath, expectedOp] of [
+    ['rm package.json', '/work/proj/package.json', 'delete'],
+    ['echo {} > package.json', '/work/proj/package.json', 'write'],
+    ['echo x | tee secrets.yaml', '/work/proj/secrets.yaml', 'write'],
+    ['cat secrets.yaml', '/work/proj/secrets.yaml', 'read'],
+    ["sed -i 's/a/b/' package.json", '/work/proj/package.json', 'write'],
+  ]) {
+    const violations = evaluateCallFileViolations({
+      command,
+      filePolicy: POLICY,
+      workspaceRoot: '/work/proj',
+    });
+    assert.equal(violations.length, 1, `missed: ${command} -> ${JSON.stringify(violations)}`);
+    assert.equal(violations[0].path, expectedPath);
+    assert.equal(violations[0].operation, expectedOp);
+    assert.equal(violations[0].action, 'deny');
+  }
+});
+
+test('sed script is not reported as a file path and echo text stays clean', () => {
+  const sedTargets = evaluateCallFileViolations({
+    command: "sed -i 's/a/b/' README.md",
+    filePolicy: parseFilePolicy("version: 1\nuse_defaults: false\nrules:\n  - pattern: 's/**'\n    action: deny\n"),
+    workspaceRoot: '/work/proj',
+  });
+  assert.equal(sedTargets.length, 0);
+
+  const echoClean = evaluateCallFileViolations({
+    command: 'echo package.json',
+    filePolicy: POLICY,
+    workspaceRoot: '/work/proj',
+  });
+  assert.equal(echoClean.length, 0);
+});
