@@ -250,7 +250,8 @@ export function formatTraceMarkdown(trace) {
     }
     lines.push('');
   }
-  const destinations = [...new Set((trace.callVerifications ?? []).flatMap((call) => call.network ?? []))].sort();
+  const refusedDestinations = new Set((trace.callVerifications ?? []).flatMap((call) => call.egress_refused ?? []));
+  const destinations = [...new Set([...(trace.callVerifications ?? []).flatMap((call) => call.network ?? []), ...refusedDestinations])].sort();
   const deniedDestinations = new Set(trace.egress_policy?.denied ?? []);
   if (destinations.length || trace.egress_policy_error) {
     lines.push('## Network destinations');
@@ -259,7 +260,9 @@ export function formatTraceMarkdown(trace) {
       lines.push(`- **egress policy unreadable** — This run was not judged against any egress policy. ${inlineCode(trace.egress_policy_error)}`);
     }
     for (const destination of destinations) {
-      lines.push(`- ${inlineCode(destination)}${deniedDestinations.has(destination) ? ' — **denied by egress policy**' : ''}`);
+      const label = deniedDestinations.has(destination) ? ' — **denied by egress policy**'
+        : refusedDestinations.has(destination) ? ' — **refused by egress policy**' : '';
+      lines.push(`- ${inlineCode(destination)}${label}`);
     }
     lines.push('');
   }

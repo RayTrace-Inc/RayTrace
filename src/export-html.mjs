@@ -220,11 +220,14 @@ function networkSection(calls, egressPolicy = null, egressError = null) {
   const unreadable = egressError
     ? `<p class="muted">${badge('egress policy unreadable', 'failed')} This run was not judged against any egress policy. <code>${escapeHtml(egressError)}</code></p>`
     : '';
-  const destinations = new Set(calls.flatMap((c) => c.network ?? []));
+  const refused = new Set(calls.flatMap((c) => c.egress_refused ?? []));
+  const destinations = new Set([...calls.flatMap((c) => c.network ?? []), ...refused]);
   if (!destinations.size) return `${unreadable}<p class="muted">No network destinations were recorded.</p>`;
   const denied = new Set(egressPolicy?.denied ?? []);
-  return `${unreadable}<ul class="plain">${[...destinations].sort().map((d) =>
-    `<li><code>${escapeHtml(d)}</code>${denied.has(d) ? ` ${badge('denied', 'failed')}` : ''}</li>`).join('')}</ul>`;
+  return `${unreadable}<ul class="plain">${[...destinations].sort().map((d) => {
+    const tag = denied.has(d) ? ` ${badge('denied', 'failed')}` : refused.has(d) ? ` ${badge('refused', 'failed')}` : '';
+    return `<li><code>${escapeHtml(d)}</code>${tag}</li>`;
+  }).join('')}</ul>`;
 }
 
 const STYLE = `
