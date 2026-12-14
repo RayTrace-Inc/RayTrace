@@ -78,21 +78,25 @@ export function injectionSignals(text) {
   return [...found.values()];
 }
 
-/** The text of a recorded tool result, in any provider's shape. */
-export function toolResultText(item) {
-  const value = item?.output ?? item?.content ?? item?.result ?? item?.parts
-    ?? item?.functionResponse?.response?.output
-    ?? item?.functionResponse?.response?.content
-    ?? item?.functionResponse?.response?.result
-    ?? item?.functionResponse?.response
-    ?? '';
+function extractTextValue(value) {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) {
-    return value.map((part) => {
-      if (typeof part === 'string') return part;
-      const text = part?.text?.value ?? part?.text ?? part?.content ?? part?.output ?? part?.result ?? '';
-      return typeof text === 'string' ? text : '';
-    }).filter(Boolean).join('\n');
+    return value.map((part) => extractTextValue(part)).filter(Boolean).join('\n');
   }
-  try { return JSON.stringify(value); } catch { return ''; }
+  if (value && typeof value === 'object') {
+    const direct = value.output ?? value.content ?? value.result ?? value.parts
+      ?? value.text?.value ?? value.text
+      ?? value.functionResponse?.response?.output
+      ?? value.functionResponse?.response?.content
+      ?? value.functionResponse?.response?.result
+      ?? value.functionResponse?.response;
+    if (direct !== undefined) return extractTextValue(direct);
+    try { return JSON.stringify(value); } catch { return ''; }
+  }
+  return '';
+}
+
+/** The text of a recorded tool result, in any provider's shape. */
+export function toolResultText(item) {
+  return extractTextValue(item);
 }
