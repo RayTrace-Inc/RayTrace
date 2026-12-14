@@ -547,6 +547,9 @@ export async function envProfile(id, profileRef, flags = {}) {
 }
 
 export async function create(flags, { preflight = local.preflight } = {}) {
+  for (const key of ['from', 'from-master']) {
+    if (flags[key] != null && !flags[key].trim()) throw new UsageError(`--${key} requires a non-empty sandbox source.`);
+  }
   if (flags.from && flags['from-master']) {
     throw new UsageError('Pick one: --from <parent-id> or --from-master <master>.');
   }

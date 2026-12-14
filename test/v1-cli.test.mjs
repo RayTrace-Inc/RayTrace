@@ -303,3 +303,13 @@ test('MCP v1.0.0: create_sandbox supports size, blank master, parent+inherit, an
     assert.match(outText, /env prod/);
   }
 });
+
+test('blank sandbox sources never fall back to packaging the current checkout', async (t) => {
+  for (const flag of ['--from', '--from-master']) {
+    for (const value of ['', '   ']) {
+      const result = await runCli(t, ['sandbox', 'create', flag, value]);
+      assert.equal(result.code, 2, result.stderr);
+      assert.ok(result.stderr.includes(flag), result.stderr);
+    }
+  }
+});
