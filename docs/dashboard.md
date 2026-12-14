@@ -182,16 +182,25 @@ feature (or with masking turned off) don't leak secrets when you export them.
 
 What gets masked:
 
-- Common key formats: GitHub, AWS, OpenAI, Anthropic, Stripe and Slack tokens,
-  JWTs, `Authorization` headers and private key files.
+- Known key formats from dozens of providers, such as GitHub, GitLab, AWS,
+  OpenAI, Anthropic, Stripe, Slack, Docker Hub, Sentry and Supabase tokens, plus
+  JWTs, `Authorization` headers, session cookies and private key files.
 - Long random-looking values right after words like `key`, `token`, `secret`
-  or `password` (`API_KEY=...`). Everyday settings such as `max_tokens=4096`
-  are left alone.
+  or `password` (`API_KEY=...`). A name or flag that can only hold a credential,
+  such as `GITHUB_TOKEN=`, `--token` or `--api-key`, is masked even when the
+  value is short. Everyday settings such as `max_tokens=4096` or
+  `--password-file` are left alone.
+- Credentials passed to command-line tools: login passwords and tokens given
+  as flags or arguments (`curl -u user:pass`, `vault login`, `cargo login`),
+  and secrets piped into commands that read them from stdin
+  (`docker login --password-stdin`, `gh auth login --with-token`).
 - Secret values, credential-bearing URLs (`scheme://user:pass@host`), and
   high-entropy values from your project's `.env` file (ordinary settings such as
   `NODE_ENV=production` or timezones stay readable).
 
-Git commit hashes and UUIDs are never touched. You can change the behaviour in
+Git commit hashes and UUIDs stay readable, unless they sit under a name that
+can only hold a credential (`DD_API_KEY=`, `--api-key`), where a hex or UUID
+value is a provider key. You can change the behaviour in
 `~/.raytrace/config.env`, then `raytrace stop && raytrace start`:
 
 | Setting | What it does |
