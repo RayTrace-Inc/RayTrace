@@ -20,3 +20,15 @@ test('reportedSuccess returns false for non-zero exit_code and Script failed res
   assert.equal(toolResultFacts(zeroItem).exitCode, 0);
   assert.equal(reportedSuccess(zeroItem), true);
 });
+
+test('toolResultFacts and reportedSuccess ignore exit_code inside JSON string command output', () => {
+  const catReport = { type: 'function_call_output', output: '{"exit_code": 1, "tests": []}' };
+  assert.equal(toolResultFacts(catReport).exitCode, null);
+  assert.equal(toolResultStatus(catReport), 'Result received');
+  assert.equal(reportedSuccess(catReport), true);
+
+  const apiResponse = { type: 'tool_result', content: '{"status":"ok","exit_code":2}' };
+  assert.equal(toolResultFacts(apiResponse).exitCode, null);
+  assert.equal(toolResultStatus(apiResponse), 'Result received');
+  assert.equal(reportedSuccess(apiResponse), true);
+});

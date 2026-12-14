@@ -107,7 +107,7 @@ export function toolResultFacts(item) {
     if (typeof metadata.duration_seconds === 'number') facts.wallMs = Math.round(metadata.duration_seconds * 1000);
     return facts;
   }
-  const directCode = item?.exit_code ?? (parsed && typeof parsed.exit_code === 'number' ? parsed.exit_code : undefined);
+  const directCode = item?.exit_code ?? (output && typeof output === 'object' && !Array.isArray(output) ? output.exit_code : undefined);
   if (typeof directCode === 'number') {
     facts.exitCode = directCode;
     return facts;
