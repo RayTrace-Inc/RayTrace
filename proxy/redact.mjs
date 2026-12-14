@@ -107,7 +107,7 @@ export const DEFAULT_RULES = [
   },
   {
     type: 'netrc_password',
-    pattern: /(\bmachine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)(?=(?:\s|\\[nrt])+login(?:\s|\\[nrt]))/g,
+    pattern: /(\b(?:machine(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+|default)(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*password(?:\s|\\[nrt])+)((?:[^\s\\]|\\(?![nrt]))+)(?=(?:\s|\\[nrt])+(?:(?:account|port)(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+(?:\s|\\[nrt])+)*login(?:\s|\\[nrt])+(?:[^\s\\]|\\(?![nrt]))+)/g,
     group: 2,
     test: (value) => !/^\$/.test(value),
   },
