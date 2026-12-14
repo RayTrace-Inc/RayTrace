@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { openEvidenceStore } from './evidence-store.mjs';
+import { readTraces } from './trace-view.mjs';
 
 function seeded(t) {
   const dir = mkdtempSync(join(tmpdir(), 'raytace-scope-'));
@@ -82,4 +83,51 @@ test('no session keeps the old behaviour for callers that have none', (t) => {
 test('an id that is not in the session is not answered from another one', (t) => {
   const store = seeded(t);
   assert.equal(store.toolCallContexts(['call_0'], { sessionId: 'external-missing' }).size, 0);
+});
+
+test('readTraces scopes toolCallContexts for non-sandbox sessions without losing args or succeeded', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytace-scope-readtraces-'));
+  const store = openEvidenceStore(join(dir, 'evidence.db'));
+  t.after(() => { try { store.close(); } catch {} rmSync(dir, { recursive: true, force: true }); });
+
+  const ts = Date.now();
+  // Session A (non-sandbox) writes file_a with Write (failed), reusing call_0.
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex-a1', trace_id: 'turn-a', session_id: 'claude-sess-a',
+    session_started_at: new Date(ts - 5000).toISOString(), provider: 'anthropic', route: '/v1/messages', method: 'POST',
+    timestamp: new Date(ts - 4000).toISOString(), completed_at: new Date(ts - 3900).toISOString(),
+    metrics: { cost: null, input_tokens: 10, output_tokens: 10 },
+    request: { headers: {}, bytes: 20, sha256: 'ra1', payload: { model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: 'write a' }] } },
+    response: { status: 200, headers: {}, bytes: 20, sha256: 'sa1', payload: { content: [{ type: 'tool_use', id: 'call_0', name: 'Write', input: { file_path: 'a.txt', content: 'a' } }] } },
+  });
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex-a2', trace_id: 'turn-a', session_id: 'claude-sess-a',
+    session_started_at: new Date(ts - 5000).toISOString(), provider: 'anthropic', route: '/v1/messages', method: 'POST',
+    timestamp: new Date(ts - 3000).toISOString(), completed_at: new Date(ts - 2900).toISOString(),
+    metrics: { cost: null, input_tokens: 10, output_tokens: 10 },
+    request: {
+      headers: {}, bytes: 20, sha256: 'ra2',
+      payload: { model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_0', is_error: true, content: 'permission denied' }] }] },
+    },
+    response: { status: 200, headers: {}, bytes: 20, sha256: 'sa2', payload: { content: [{ type: 'text', text: 'failed' }] } },
+  });
+
+  // Session B (newer, non-sandbox) also uses call_0 for Read (succeeded).
+  store.recordExchange({
+    event_type: 'model.exchange', span_id: 'ex-b1', trace_id: 'turn-b', session_id: 'claude-sess-b',
+    session_started_at: new Date(ts - 2000).toISOString(), provider: 'anthropic', route: '/v1/messages', method: 'POST',
+    timestamp: new Date(ts - 1000).toISOString(), completed_at: new Date(ts - 900).toISOString(),
+    metrics: { cost: null, input_tokens: 10, output_tokens: 10 },
+    request: { headers: {}, bytes: 20, sha256: 'rb1', payload: { model: 'claude-sonnet-4-6', messages: [{ role: 'user', content: 'read b' }] } },
+    response: { status: 200, headers: {}, bytes: 20, sha256: 'sb1', payload: { content: [{ type: 'tool_use', id: 'call_0', name: 'Read', input: { file_path: 'b.txt' } }] } },
+  });
+
+  const traces = await readTraces(store, { includeHistory: true });
+  assert.equal(traces.length, 2);
+  const traceA = traces.find((tr) => tr.callVerifications?.some((c) => c.name === 'Write'));
+  assert.ok(traceA, 'missing Write trace');
+  const callA = traceA.callVerifications[0];
+  assert.equal(callA.name, 'Write');
+  assert.deepEqual(JSON.parse(callA.args), { file_path: 'a.txt', content: 'a' });
+  assert.equal(callA.succeeded, false);
 });

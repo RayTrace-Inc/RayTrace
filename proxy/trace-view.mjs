@@ -329,7 +329,8 @@ export async function readTraces(db, {
     const snapshots = await db.snapshotsForCalls(allCallIds, sessionScope);
     const activityFacts = db?.activityFactsForCalls ? await db.activityFactsForCalls(allCallIds, sessionScope) : new Map();
     const fileTargets = db?.fileTargetsForCalls ? await db.fileTargetsForCalls(allCallIds, sessionScope) : new Map();
-    const toolContexts = db?.toolCallContexts ? await db.toolCallContexts(allCallIds, sessionScope) : new Map();
+    const toolSessionId = traceOrigins.find((o) => o.session_id)?.session_id || trace.sandboxId || null;
+    const toolContexts = db?.toolCallContexts ? await db.toolCallContexts(allCallIds, { sessionId: toolSessionId }) : new Map();
     let activeFilePolicy = filePolicy;
     let activeWorkspaceRoot = workspaceRoot;
     let activeHomeDir = homeDir;
