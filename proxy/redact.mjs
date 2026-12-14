@@ -326,7 +326,7 @@ const quoteOpensValue = (text, j, n) => {
   if (isSpace(text.charCodeAt(j + 1), text, j + 1)) return false;
   let s = j + 1;
   while (s < n && ';|&)<>,'.includes(text[s])) s += 1;
-  return !(s > j + 1 && (s === n || isSpace(text.charCodeAt(s), text, s)));
+  return !(s > j + 1 && (s === n || isSpace(text.charCodeAt(s), text, s) || isQuote(text.charCodeAt(s))));
 };
 
 /** Linear O(N) assignment-secret redactor. Every character is visited at most
