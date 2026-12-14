@@ -540,18 +540,20 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   }
   const latestSession = q(`SELECT e.session_id FROM agent_exchanges e JOIN agent_sessions s ON s.id = e.session_id
     WHERE e.turn_id IS NOT NULL AND ${ROUTES} ORDER BY s.started_at_ms DESC, e.started_at_ms DESC LIMIT 1`);
+  // Exchange IDs are opaque, not timestamps. For equal millisecond times,
+  // preserve capture order so an answer cannot sort before its tool call.
   const turnExchangesQuery = (scoped) => q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
-    WHERE ${ROUTES} ${scoped ? 'AND e.session_id = ?' : ''} ORDER BY e.started_at_ms DESC LIMIT ?`);
+    WHERE ${ROUTES} ${scoped ? 'AND e.session_id = ?' : ''} ORDER BY e.started_at_ms DESC, e.rowid DESC LIMIT ?`);
   const recentAll = turnExchangesQuery(false);
   const recentBySession = turnExchangesQuery(true);
   const recentByExternalId = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
-    WHERE ${ROUTES} AND s.external_session_id = ? ORDER BY e.started_at_ms DESC LIMIT ?`);
+    WHERE ${ROUTES} AND s.external_session_id = ? ORDER BY e.started_at_ms DESC, e.rowid DESC LIMIT ?`);
   const exchangesForTurn = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
     WHERE ${ROUTES} AND e.turn_id = COALESCE((SELECT id FROM agent_turns WHERE id = ?),
-      (SELECT turn_id FROM agent_exchanges WHERE id = ?)) ORDER BY e.started_at_ms ASC, e.id ASC LIMIT ?`);
+      (SELECT turn_id FROM agent_exchanges WHERE id = ?)) ORDER BY e.started_at_ms ASC, e.rowid ASC LIMIT ?`);
   const selectExchange = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id LEFT JOIN agent_turns t ON t.id = e.turn_id WHERE e.id = ?`);
 
