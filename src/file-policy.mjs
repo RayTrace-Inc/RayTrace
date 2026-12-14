@@ -512,10 +512,7 @@ function resolveDangling(pathValue) {
 function resolveWithParents(pathValue) {
   const root = parse(pathValue).root;
   let current = root;
-  const segments = process.platform === 'win32'
-    ? pathValue.slice(root.length).split(/[\\/]+/)
-    : pathValue.slice(root.length).split('/');
-  for (const part of segments) {
+  for (const part of pathValue.slice(root.length).split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') { current = dirname(current); continue; }
     current = resolveDangling(join(current, part));
@@ -555,10 +552,11 @@ export function canonicalizePath(candidatePath, {
   workspaceRoot = process.cwd(),
   homeDir = null,
   virtualRoots = [],
+  platform = process.platform,
 } = {}) {
   const home = homeDir || process.env.HOME || homedir();
   const withHome = expandHomeTokens(candidatePath, home);
-  const expanded = process.platform === 'win32' ? stripWin32DevicePrefix(withHome) : withHome;
+  const expanded = platform === 'win32' ? stripWin32DevicePrefix(withHome) : withHome;
   if (!expanded) return '';
   const base = cwd || workspaceRoot || process.cwd();
   // Guest (POSIX) paths on a Windows host are canonicalized lexically:
@@ -569,7 +567,7 @@ export function canonicalizePath(candidatePath, {
   // the host to follow them in); upgrade if guest fs is ever mounted.
   const posixStyle = expanded.startsWith('/')
     || (!isAbsoluteLike(expanded) && typeof base === 'string' && base.startsWith('/'));
-  if (posixStyle && process.platform === 'win32') return posix.resolve(base, expanded);
+  if (posixStyle && platform === 'win32') return posix.resolve(base, expanded);
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
   const virtual = (virtualRoots ?? []).some((root) => {
     if (!root) return false;
@@ -581,6 +579,8 @@ export function canonicalizePath(candidatePath, {
   });
   if (virtual) return absolute;
   try {
+    // Windows collapses `..` lexically before following links.
+    if (platform === 'win32') return resolveDangling(absolute);
     const rawAbsolute = isAbsoluteLike(expanded) ? expanded : `${resolve(base)}${sep}${expanded}`;
     return resolveWithParents(rawAbsolute);
   } catch {
