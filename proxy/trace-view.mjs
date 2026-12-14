@@ -22,7 +22,7 @@ import { normalizeGeminiExchange } from './gemini-adapter.mjs';
 import { normalizeOpenCodeExchange } from './opencode-adapter.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
-function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
+function toolKind(name) { const lower = String(name ?? '').toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
 function event(kind, title, detail, time, raw) { return { kind, title, detail, time, raw: JSON.stringify(raw, null, 2) }; }
 function publicOutput(item) {
   // Reasoning items can contain opaque/private model state. Keep only the
@@ -311,8 +311,9 @@ export async function readTraces(db, {
           const rawItem = (reported && typeof reported === 'object')
             ? { ...reported, call_id: origin.call_id }
             : { call_id: origin.call_id, output: reported };
+          const labelName = origin.name || origin.call_id || 'tool';
           trace.events.push({
-            ...event(toolKind(origin.name), `Tool result: ${origin.name}`,
+            ...event(toolKind(labelName), `Tool result: ${labelName}`,
               toolResultStatus(rawItem), trace.endedAt, rawItem),
             exchange_id: origin.exchange_id,
             output_index: origin.output_index
