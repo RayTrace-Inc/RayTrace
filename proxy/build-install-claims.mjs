@@ -224,24 +224,23 @@ function splitShellClauses(command) {
 }
 
 function tokenizeClause(clause) {
-  const cleaned = clause
-    .replace(/\s*\d*>&\d+/g, '')
-    // `>|` is the noclobber override: the same redirect as `>`, one more
-    // character. Without the `\|?` the `|` was left behind as an argument, so
-    // `npm install >| log.txt` reported a package called `>` and stopped being
-    // a bulk install.
-    .replace(/\s*\d*>>?\|?\s*\S+/g, '')
-    .replace(/\s*<\s*\S+/g, '')
-    .trim();
   const tokens = [];
   let token = '';
   let hasToken = false;
   let quote = null;
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const ch = cleaned[i];
+  let skipRedirectTarget = false;
+  const flush = () => {
+    if (!hasToken) return;
+    if (skipRedirectTarget) skipRedirectTarget = false;
+    else tokens.push(token);
+    token = '';
+    hasToken = false;
+  };
+  for (let i = 0; i < clause.length; i += 1) {
+    const ch = clause[i];
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < cleaned.length && (cleaned[i + 1] === '"' || cleaned[i + 1] === '\\')) {
-        token += cleaned[i + 1];
+      if (ch === '\\' && quote === '"' && i + 1 < clause.length && (clause[i + 1] === '"' || clause[i + 1] === '\\')) {
+        token += clause[i + 1];
         i += 1;
       } else if (ch === quote) {
         quote = null;
@@ -256,24 +255,35 @@ function tokenizeClause(clause) {
       hasToken = true;
       continue;
     }
-    if (ch === '\\' && i + 1 < cleaned.length) {
-      token += cleaned[i + 1];
+    if (ch === '\\' && i + 1 < clause.length) {
+      token += clause[i + 1];
       i += 1;
       hasToken = true;
       continue;
     }
-    if (/\s/.test(ch)) {
-      if (hasToken) {
-        tokens.push(token);
-        token = '';
-        hasToken = false;
+    if (!hasToken) {
+      const fdDup = /^\d*>&\d+/.exec(clause.slice(i));
+      if (fdDup) {
+        i += fdDup[0].length - 1;
+        continue;
       }
+    }
+    const redir = /^(?:\d*>>?\|?|<)/.exec(clause.slice(i));
+    if (redir && (!hasToken || /^\d+$/.test(token) || redir[0][0] === '>' || redir[0][0] === '<')) {
+      if (hasToken && !/^\d+$/.test(token)) flush();
+      else { token = ''; hasToken = false; }
+      i += redir[0].length - 1;
+      skipRedirectTarget = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
       continue;
     }
     token += ch;
     hasToken = true;
   }
-  if (hasToken) tokens.push(token);
+  flush();
   let afterPrefix = false;
   while (tokens.length) {
     const head = tokens[0];
