@@ -817,7 +817,10 @@ function pushPath(targets, value, operation, seen, fromCommand = false) {
   if (typeof value !== 'string') return;
   const path = value.trim();
   if (!path || path.length > 4096) return;
-  if (/[*?[\]{}]/.test(path.replace(/\$\{HOME\}/g, ''))) return; // a glob is not a file the call touched
+  // A glob word in a shell command is not a file the call touched, but a file
+  // tool's `file_path` is a literal path: `/work/proj/app/[id]/page.tsx` is a
+  // Next.js route, not a glob. The drop applies only to command extraction.
+  if (fromCommand && /[*?[\]{}]/.test(path.replace(/\$\{HOME\}/g, ''))) return;
   if (/^(?:https?|wss?|ftp):\/\//i.test(path)) return;
   const key = `${operation}\0${path}`;
   if (seen.has(key)) return;
