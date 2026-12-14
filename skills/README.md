@@ -9,7 +9,14 @@ Two agent skills for [RayTrace](https://www.raytracer.si). Each skill is a folde
 
 ## Install
 
-Copy each skill folder, not only the markdown file.
+**Claude Code plugin.** The quickest way. It installs both skills and the MCP server together:
+
+```text
+/plugin marketplace add RayTrace-Inc/RayTrace
+/plugin install raytrace@raytrace
+```
+
+**Copy them yourself.** Copy each skill folder, not only the markdown file.
 
 - **Claude Code:** `~/.claude/skills/` for every project, or `.claude/skills/` for one project.
 - **Cursor:** `~/.cursor/skills/` or `.cursor/skills/`.
