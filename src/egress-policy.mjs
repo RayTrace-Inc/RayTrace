@@ -22,23 +22,39 @@ function stripComment(line) {
   return line;
 }
 
-function parseScalar(raw) {
+function parseScalar(raw, lineNo = null) {
   const s = String(raw ?? '').trim();
   if (!s) return '';
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
+  if (s.startsWith('"') || s.startsWith("'")) {
+    const quote = s[0];
+    let closed = false;
+    for (let i = 1; i < s.length; i += 1) {
+      if (quote === '"' && s[i] === '\\') { i += 1; continue; }
+      if (s[i] !== quote) continue;
+      if (i !== s.length - 1) {
+        throw new Error(`${lineNo ? `egress policy line ${lineNo}: ` : ''}unexpected text after quoted value`);
+      }
+      closed = true;
+      break;
+    }
+    if (!closed) {
+      throw new Error(`${lineNo ? `egress policy line ${lineNo}: ` : ''}unterminated quoted value`);
+    }
+    return s.slice(1, -1);
+  }
   if (/^\d+$/.test(s)) return Number(s);
   if (s === 'true') return true;
   if (s === 'false') return false;
   return s;
 }
 
-function parseValue(raw) {
+function parseValue(raw, lineNo = null) {
   const s = String(raw ?? '').trim();
   if (s.startsWith('[') && s.endsWith(']')) {
     const inner = s.slice(1, -1).replace(/,\s*$/, '').trim();
-    return inner ? inner.split(',').map((item) => parseScalar(item)) : [];
+    return inner ? inner.split(',').map((item) => parseScalar(item, lineNo)) : [];
   }
-  return parseScalar(s);
+  return parseScalar(s, lineNo);
 }
 
 function parseIpv4(ip) {
@@ -171,7 +187,7 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
     } else {
       listKey = null;
       listIndent = -1;
-      current[k] = parseValue(v);
+      current[k] = parseValue(v, lineNo);
     }
   };
 
@@ -197,14 +213,14 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
       if (key === 'rules') {
         if (val && val !== '[]') throw new Error(`egress policy line ${lineNo}: "rules" must be a list`);
         inRules = true;
-      } else doc[key] = parseScalar(val);
+      } else doc[key] = parseScalar(val, lineNo);
     } else if (!inRules) {
       throw new Error(`egress policy line ${lineNo}: unexpected indentation outside "rules"`);
     } else if (trimmed.startsWith('-')) {
       const afterDash = trimmed.slice(1).trim();
       if (current && listKey && (indent > listIndent || (indent === listIndent && !afterDash.includes(':')))) {
         if (!afterDash) throw new Error(`egress policy line ${lineNo}: expected list item value`);
-        current[listKey].push(parseScalar(afterDash));
+        current[listKey].push(parseScalar(afterDash, lineNo));
         continue;
       }
       flush();
@@ -222,12 +238,16 @@ export function parseEgressPolicy(text, { sourcePath = null } = {}) {
   }
   flush();
 
+  const version = Number(doc.version);
+  if (!Number.isInteger(version) || version !== 1) {
+    throw new Error(`egress policy: unsupported version "${doc.version}" (expected 1)`);
+  }
   const mode = String(doc.mode).toLowerCase();
   if (!MODES.has(mode)) throw new Error(`egress policy: mode must be "enforce" or "audit" (got "${doc.mode}")`);
   const fallback = String(doc.default).toLowerCase();
   if (!ACTIONS.has(fallback)) throw new Error(`egress policy: default must be "allow" or "deny" (got "${doc.default}")`);
   const warnings = mode === 'enforce' ? ['mode "enforce" is not active yet: egress connections are not blocked and always report enforced: false.'] : [];
-  return { version: Number(doc.version) || 1, mode, default: fallback, rules: doc.rules, warnings, sourcePath };
+  return { version, mode, default: fallback, rules: doc.rules, warnings, sourcePath };
 }
 
 /** Finds `.raytrace/egress.yaml` (or `RAYTRACE_EGRESS_POLICY`). */
