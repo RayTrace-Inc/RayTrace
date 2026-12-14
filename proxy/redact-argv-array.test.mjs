@@ -18,7 +18,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { redactValue } from './redact.mjs';
-import { redactArgv } from '../src/report.mjs';
 
 const SECRET = 'Zq8Lm2Nx4Rt6Pw9';
 
@@ -41,16 +40,6 @@ test('an argv array is redacted as the command it spells', () => {
   }
 });
 
-test('the report masks an argv array too, and keeps it an array', () => {
-  for (const argv of LEAKING) {
-    const { text, count } = redactArgv(argv);
-    assert.equal(Array.isArray(text), true, 'report no longer returns an array');
-    assert.equal(text.length, argv.length, 'the element count changed');
-    assert.equal(leaky(text), false, `report kept the secret in ${JSON.stringify(argv)}`);
-    assert.ok(count > 0, `report counted nothing for ${JSON.stringify(argv)}`);
-  }
-});
-
 test('the mask lands on the value, not on the flag', () => {
   const { value } = redactValue(['docker', 'login', '-p', SECRET]);
   assert.deepEqual(value.slice(0, 3), ['docker', 'login', '-p']);
@@ -63,9 +52,7 @@ test('the mask lands on the value, not on the flag', () => {
 test('an argv with nothing secret is unchanged', () => {
   for (const argv of [['ls', '-la'], ['git', 'status'], ['npm', 'run', 'build']]) {
     assert.deepEqual(redactValue(argv).value, argv);
-    assert.deepEqual(redactArgv(argv).text, argv);
     assert.equal(redactValue(argv).count, 0);
-    assert.equal(redactArgv(argv).count, 0);
   }
 });
 
@@ -75,7 +62,6 @@ test('an argument that holds a space is left to the per-element scan', () => {
   // one does not, and must not be corrupted.
   const argv = ['git', 'commit', '-m', 'a message with spaces'];
   assert.deepEqual(redactValue(argv).value, argv);
-  assert.deepEqual(redactArgv(argv).text, argv);
 });
 
 test('a mixed array keeps its non-string elements', () => {
@@ -139,5 +125,11 @@ test('the redaction counts are not inflated by the joined read', () => {
   const token = 'ghp_9f8e7d6c5b4a39281706abcdef123456';
   const both = redactValue(['--token', token, '--token', token]);
   assert.equal(both.count, 2, `inflated: ${JSON.stringify(both.counts)}`);
-  assert.equal(both.count, 2);
+
+  // When an argument holds a space, `splitMaskedCommand` falls back to the
+  // per-element walk; `masked.counts` must not be merged on that path.
+  const ghToken = 'ghp_9f8e7d6c5b4a39281706abcdef1234567890';
+  const spaced = redactValue(['bash', '-c', `echo ${ghToken}`]);
+  assert.equal(spaced.counts.github_token, 1, `inflated: ${JSON.stringify(spaced.counts)}`);
+  assert.equal(spaced.count, 1, `inflated: ${JSON.stringify(spaced.counts)}`);
 });

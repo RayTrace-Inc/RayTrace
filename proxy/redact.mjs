@@ -1735,11 +1735,10 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // fills the rest.
         // The joined read is the only one that knows `-p` and the element after
         // it are a flag and its value, so it is asked first. Its counts are
-        // merged **once** here, not per element: they cover the whole array, so
-        // merging them inside the loop reported `github_token: 4` for two
-        // tokens. They are shown as evidence, so they have to be right.
-        if (masked && masked.count > 0) merge(masked.counts);
+        // merged **once** here, and only when `parts` is usable (non-null):
+        // otherwise the fallback `walk` counts the same secret again.
         const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length) : null;
+        if (parts) merge(masked.counts);
         for (let index = 0; index < node.length; index += 1) {
           const original = node[index];
           const joined = parts ? parts[index] : original;

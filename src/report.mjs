@@ -225,45 +225,6 @@ const USER_SECRETS_FLAGS_WITH_VALUE = /^(?:--?project|--?p|--?id|--?configfile|-
 const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!(?:v|verbose|h|help)(?![\w-]))\w[\w-]*)(?:=(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)|[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+))[ \t]+|--?(?:v|verbose|h|help)[ \t]+)*(?!-)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&]+)[ \t]+)(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|((?!\[REDACTED|\$)[^\s"'&;|<>]{8,}))/gi;
 
 /** The text with anything that looks like a secret replaced, and how many were. */
-/**
- * Redacts one argv array -- a command line spelled as elements.
- *
- * `String(array)` joins it with commas, which no rule matches, so
- * `["docker","login","-p",SECRET]` came back with the secret in place while the
- * same words separated by spaces were masked. The array is read as the command
- * it is, then the boundaries are put back.
- *
- * This is separate from `redactSecrets`, which is a string function:
- * `formatReport` only ever passes strings (`c.proposed`, summaries, paths), and
- * a dead `Array.isArray` branch there was flagged in review.
- */
-export function redactArgv(text) {
-  if (Array.isArray(text)) {
-    const asCommand = text.every((part) => typeof part === 'string');
-    // The joined read is the one that sees `-p SECRET` as a flag and its value.
-    // It cannot be trusted to put the array back together, though: splitting the
-    // masked line on single spaces only lands on the original element count when
-    // no argument itself held a space, and when it does not we fall back.
-    const masked = asCommand ? redactSecrets(text.join(' ')) : null;
-    const parts = masked ? masked.text.split(' ') : null;
-    if (parts && parts.length === text.length) return { text: parts, count: masked.count };
-    // The fallback is per element, so a secret inside one argument is still
-    // caught -- `["ssh","-o","ProxyCommand=curl -u admin:PASS host"]` -- and each
-    // element keeps its own text. The count has to be summed here: it used to be
-    // reported as 0, so a caller reading `count` was told nothing had been masked
-    // on the path that had just masked something.
-    let count = masked ? masked.count : 0;
-    const perElement = text.map((part) => {
-      if (typeof part !== 'string') return part;
-      const one = redactSecrets(part);
-      count += one.count;
-      return one.text;
-    });
-    return { text: perElement, count };
-  }
-  return redactSecrets(text);
-}
-
 export function redactSecrets(text) {
   let count = 0;
   const out = withLineContinuations(String(text ?? ''), (normalized) => {
