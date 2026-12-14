@@ -1188,13 +1188,22 @@ export function extractCommandTargets(command) {
         }
       }
 
+      let gluedCurl = null;
       if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
-        if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
-        prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
-        continue;
+        const glued = (base === 'curl' && /^(-[oTdF])(.+)$/.exec(token))
+          || (base === 'wget' && /^(-O)(.+)$/.exec(token));
+        if (glued) {
+          prevFlag = glued[1];
+          gluedCurl = glued[2];
+        } else {
+          if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
+          prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
+          continue;
+        }
       }
+      const effectiveToken = gluedCurl ?? token;
 
-      if (!seenCommand && !tokenRedirect && token === base) {
+      if (!seenCommand && !tokenRedirect && effectiveToken === base) {
         seenCommand = true;
         prevFlag = null;
         continue;
@@ -1213,14 +1222,14 @@ export function extractCommandTargets(command) {
 
       let curlOp = null;
       if (base === 'curl' || base === 'wget') {
-        if (/^(?:-o|-O|--output|--output-document)(?:=|$)/.test(prevFlag ?? '') || /^(?:--output|--output-document)=/.test(token)) curlOp = 'write';
-        else if (/^(?:-T|--upload-file|--data(?:-binary|-raw|-urlencode)?|-d|-F)(?:=|$)/.test(prevFlag ?? '') || token.includes('@')) curlOp = 'read';
+        if (/^(?:-o|-O|--output|--output-document)(?:=|$)/.test(prevFlag ?? '') || /^(?:--output|--output-document)=/.test(effectiveToken)) curlOp = 'write';
+        else if (/^(?:-T|--upload-file|--data(?:-binary|-raw|-urlencode)?|-d|-F)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.includes('@')) curlOp = 'read';
       }
       prevFlag = null;
 
-      if (!tokenObj.quoted && token.startsWith('<<')) continue;
+      if (!tokenObj.quoted && effectiveToken.startsWith('<<')) continue;
       const isCpMv = base === 'cp' || base === 'mv';
-      const pieces = tokenObj.quoted ? [{ text: token, redirectOp: null }] : splitRedirectPieces(token);
+      const pieces = tokenObj.quoted ? [{ text: effectiveToken, redirectOp: null }] : splitRedirectPieces(effectiveToken);
       for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
         const allowBare = !INLINE_CODE_RUNNERS.has(base)
