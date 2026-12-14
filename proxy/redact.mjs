@@ -778,7 +778,12 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
 
     // curl -u/--user/--proxy-user user:password, at the start of a word.
     if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)))) continue; // '-'
-    const flag = FLAGS.find((f) => text.startsWith(f, i));
+    const flag = FLAGS.find((f) => {
+      if (!text.startsWith(f, i)) return false;
+      if (!f.startsWith('--')) return true;
+      const next = text.charCodeAt(i + f.length);
+      return next === 61 || CODE_SPACE(next) || CODE_QUOTE(next);
+    });
     if (!flag) continue;
     // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
     // `docker exec -u root:root` name a user and a group, not a password, and

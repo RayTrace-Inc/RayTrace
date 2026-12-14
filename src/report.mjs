@@ -151,8 +151,8 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@
 // backslashes the value started on a character the pattern could not consume and
 // the password stayed in the report. `\\*["\']` now matches a quote together with
 // the run in front of it, so the value can start at the quote at either depth.
-const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u|--user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
-const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U|--proxy-user)(?:\s*=\s*|\s*)(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u(?:\s*=\s*|\s*)|--user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U(?:\s*=\s*|\s*)|--proxy-user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
 // curl and wget may be reached through an absolute path (`/usr/bin/curl`), a
 // `.exe` suffix or quotes, and through a short list of words that only wrap a
 // command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
