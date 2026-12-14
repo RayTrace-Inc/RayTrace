@@ -39,9 +39,40 @@ function resultText(value) {
   return value == null ? '' : JSON.stringify(value);
 }
 
+const rawCallId = (raw) => raw?.call_id ?? raw?.tool_call_id ?? raw?.tool_use_id ?? null;
+
+function findResultForCall(events, resultsByCall, call) {
+  if (call?.exchange_id && call?.call_id) {
+    const callIdx = events.findIndex((event) => {
+      if (!event.title?.startsWith('Tool call:')) return false;
+      if (event.exchange_id !== call.exchange_id) return false;
+      if (call.output_index != null && event.output_index != null && event.output_index !== call.output_index) return false;
+      return rawCallId(parsed(event.raw)) === call.call_id;
+    });
+    if (callIdx >= 0) {
+      let skip = 0;
+      for (let i = 0; i < callIdx; i += 1) {
+        if (events[i].title?.startsWith('Tool call:') && events[i].exchange_id === call.exchange_id && rawCallId(parsed(events[i].raw)) === call.call_id) {
+          skip += 1;
+        }
+      }
+      for (let i = callIdx + 1; i < events.length; i += 1) {
+        if (events[i].title?.startsWith('Tool result:')) {
+          const raw = parsed(events[i].raw);
+          if (rawCallId(raw) === call.call_id) {
+            if (skip === 0) return raw;
+            skip -= 1;
+          }
+        }
+      }
+      return null;
+    }
+  }
+  return resultsByCall.get(call?.call_id) ?? null;
+}
+
 /** What the agent was told back for one call, from the trace's events. */
-function reported(resultsByCall, callId) {
-  const raw = resultsByCall.get(callId);
+function reported(raw) {
   if (!raw) return null;
   const text = resultText(raw.output ?? raw.content);
   const status = toolResultStatus(raw);
@@ -62,7 +93,7 @@ export function recapOutline(trace) {
   // What the agent wrote in the response that proposed a call: its own account of why.
   const notesByExchange = new Map();
   for (const event of events) {
-    if (event.title?.startsWith('Tool result:')) { const raw = parsed(event.raw); if (raw?.call_id) resultsByCall.set(raw.call_id, raw); }
+    if (event.title?.startsWith('Tool result:')) { const raw = parsed(event.raw); const id = rawCallId(raw); if (id) resultsByCall.set(id, raw); }
     else if (event.title === 'Model answer' && event.exchange_id && event.detail) {
       notesByExchange.set(event.exchange_id, [...(notesByExchange.get(event.exchange_id) ?? []), event.detail]);
     }
@@ -72,6 +103,7 @@ export function recapOutline(trace) {
     const note = !told.has(call.exchange_id) ? (notesByExchange.get(call.exchange_id) ?? []).join(' ') : '';
     told.add(call.exchange_id);
     const changes = call.snapshot?.changed ? (call.snapshot.changes ?? []) : [];
+    const agentWasTold = reported(findResultForCall(events, resultsByCall, call));
     // Only a sandbox can contradict the agent: outside one, nothing independent watched.
     const observed = !trace.sandboxId ? undefined
       : call.kernel_confirmed || call.verified ? { ran: true, ...(call.exit_code != null ? { exit_code: call.exit_code } : {}) }
@@ -79,7 +111,7 @@ export function recapOutline(trace) {
     return {
       step: index + 1, tool: call.name, asked: clip(call.proposed ?? call.name, 220),
       ...(note ? { agent_said_before: clip(note, 260) } : {}),
-      ...(reported(resultsByCall, call.call_id) ? { agent_was_told: reported(resultsByCall, call.call_id) } : {}),
+      ...(agentWasTold ? { agent_was_told: agentWasTold } : {}),
       ...(observed ? { sandbox_observed: observed } : {}),
       ...(changes.length ? { files_changed: changes.slice(0, 6).map((change) => `${change.status} ${change.path}`), ...(changes.length > 6 ? { more_files: changes.length - 6 } : {}) } : {}),
     };
