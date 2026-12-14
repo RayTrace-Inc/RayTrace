@@ -41,8 +41,8 @@ function seeded() {
 // Rejected: a known field with a bad or empty value, or an empty term. An
 // unknown field is *not* here -- `-foo:bar` is a text exclusion on `main`, and
 // events can hold strings like `localhost:3000`.
-const INVALID = ['-outcome:fail', '-kind:calls', '-tool:', '-""', 'tool:', 'outcome:fail'];
-const TEXT_EXCLUSIONS = ['-foo:bar', '-localhost:3000'];
+const INVALID = ['-outcome:fail', '-kind:calls', '-tool:', '-""', 'tool:', 'outcome:fail', '-foo:bar'];
+const TEXT_EXCLUSIONS = ['-localhost:3000'];
 
 test('an invalid filter or term matches nothing instead of everything', (t) => {
   const db = seeded();
@@ -139,23 +139,20 @@ test('an ordinary colon in a search term still finds the event', () => {
   }
 });
 
-test('an unknown field is not answered as free text', () => {
-  // Review case. `foo:bar` is a typo, not a phrase to search for. It used to
-  // fall through to the free-text list, so `foo:bar` searched for the literal
-  // `foo:bar` (no event holds it) and matched nothing *for that reason* -- and
-  // its negation, `-foo:bar`, matched every row. Dropping it and reporting the
-  // error is the only shape where neither direction can be answered wrongly.
+test('a positive unknown field keeps searching as free text with its warning', () => {
   const parsed = parseSearchQuery('foo:bar');
-  // The token keeps its documented reading as free text -- other tests pin that
-  // -- but the query is rejected, so nothing may answer it.
   assert.match(parsed.errors.join(' '), /Unknown field: foo/);
+  assert.equal(parsed.rejections.length, 0);
   assert.equal(parsed.filters.length, 0);
 
   const db = seeded();
+  db.prepare(`INSERT INTO search_events
+    (id, kind, ts_ms, outcome, outcome_reported, outcome_observed, indexed_at_ms, tool_name, command_text)
+    VALUES ('call:3', 'call', 4000, 'ok', 'unknown', 'unknown', 1, 'Bash', 'echo foo:bar')`).run();
   try {
     const result = runSearch(db, { q: 'foo:bar' });
-    assert.equal(result.total, 0);
-    assert.equal(result.hits.length, 0);
+    assert.equal(result.total, 1);
+    assert.equal(result.hits.length, 1);
     assert.match(result.errors.join(' '), /Unknown field: foo/);
   } finally {
     db.close();

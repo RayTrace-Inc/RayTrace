@@ -248,7 +248,9 @@ export function parseSearchQuery(input = '') {
         // bug is that the *token* is a text term, so a negation narrows the
         // query exactly as the user asked -- the old fail-open came from the
         // filter path being dropped, not from the text path.
-        errors.push(`Unknown field: ${fieldMatch[1]}`);
+        const msg = `Unknown field: ${fieldMatch[1]}`;
+        errors.push(msg);
+        if (token.negated) rejections.push(msg);
       }
     }
     const phrase = token.phrase || token.quoted;
