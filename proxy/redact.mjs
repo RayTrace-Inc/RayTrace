@@ -2028,9 +2028,52 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
    * space; when the split does not land on `count` parts the caller keeps the
    * per-element result, which is no worse than before.
    */
-  function splitMaskedCommand(maskedText, count) {
-    const parts = maskedText.split(' ');
-    return parts.length === count ? parts : null;
+  function joinArgvForRedaction(args) {
+    const wrapped = [];
+    const tokens = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const el = args[i];
+      if (/[\r\n]/.test(el)) return null;
+      if (el === '' || /[ \t]/.test(el)) {
+        wrapped.push(true);
+        tokens.push(`"${el.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+      } else {
+        wrapped.push(false);
+        tokens.push(el);
+      }
+    }
+    return { command: tokens.join(' '), wrapped };
+  }
+
+  function splitMaskedCommand(maskedText, count, wrapped = null) {
+    if (!wrapped) {
+      const parts = maskedText.split(' ');
+      return parts.length === count ? parts : null;
+    }
+    const parts = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < maskedText.length; i += 1) {
+      const ch = maskedText[i];
+      if (inQuotes) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < maskedText.length) { cur += maskedText[++i]; continue; }
+        if (ch === '"') inQuotes = false;
+        continue;
+      }
+      if (ch === '"') { inQuotes = true; cur += ch; continue; }
+      if (ch === ' ') { parts.push(cur); cur = ''; continue; }
+      cur += ch;
+    }
+    parts.push(cur);
+    if (parts.length !== count) return null;
+    return parts.map((part, idx) => {
+      if (!wrapped[idx]) return part;
+      if (part.length >= 2 && part.startsWith('"') && part.endsWith('"')) {
+        return part.slice(1, -1).replace(/\\(["\\])/g, '$1');
+      }
+      return part;
+    });
   }
 
   function redactValue(value) {
@@ -2061,7 +2104,8 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // its own scan gave it.
         const copy = [];
         seen.set(node, copy);
-        const asCommand = node.every((child) => typeof child === 'string') ? node.join(' ') : null;
+        const joinedMeta = node.every((child) => typeof child === 'string') ? joinArgvForRedaction(node) : null;
+        const asCommand = joinedMeta ? joinedMeta.command : null;
         const masked = asCommand == null ? null : redactText(asCommand);
         // The joined read is what sees `-p SECRET` as a flag and its value. It is
         // not the whole answer: joining flattens an element's own structure, so
@@ -2077,7 +2121,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // it are a flag and its value, so it is asked first. Its counts are
         // merged **once** here, and only when `parts` is usable (non-null):
         // otherwise the fallback `walk` counts the same secret again.
-        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length) : null;
+        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length, joinedMeta.wrapped) : null;
         if (parts) merge(masked.counts);
         for (let index = 0; index < node.length; index += 1) {
           const original = node[index];
