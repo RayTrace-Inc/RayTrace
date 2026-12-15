@@ -26,3 +26,13 @@ test('redact preserves curl --oauth2-bearer $VAR references', () => {
   assert.equal(redact(envRef).text, envRef);
   assert.equal(redactSecrets(envRef).text, envRef);
 });
+
+test('redactSecrets stays linear on long whitespace runs', () => {
+  const input = `x${' '.repeat(80_000)}y`;
+  const start = performance.now();
+  const res = redactSecrets(input);
+  const elapsedMs = performance.now() - start;
+  assert.equal(res.text, input);
+  assert.equal(res.count, 0);
+  assert.ok(elapsedMs < 500, `expected linear timing (<500ms), got ${elapsedMs.toFixed(1)}ms`);
+});

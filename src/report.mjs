@@ -39,7 +39,7 @@ const SECRETS = [
   /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_-]{60,}\b/g, // Terraform Cloud / Enterprise API token
   /\bsl\.(?:u\.)?[A-Za-z0-9_-]{80,}\b/g, // Dropbox short-lived token
   /\bCLOJARS_[a-f0-9]{60}\b/g, // Clojars deploy token
-  /(?<=\b[Bb]earer\s+)[A-Za-z0-9._~+/-]{16,}=*/g,
+  /(?=[A-Za-z0-9._~+/-]{16})(?<=\b[Bb]earer\s+)[A-Za-z0-9._~+/-]{16,}=*/g,
   /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe secret and restricted keys
   /\bsk_[a-f0-9]{48}\b/g, // ElevenLabs API key
   /\bnapi_[A-Za-z0-9]{40,}\b/g, // Neon API key
