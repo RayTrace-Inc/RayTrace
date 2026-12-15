@@ -291,7 +291,7 @@ function numericBound(value) {
 function dateBound(input, upper) {
   const value = input.trim();
   if (!value) return null;
-  const ms = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+  const ms = /^\d+$/.test(value) ? (value === '0' || value.length >= 12 ? Number(value) : NaN) : Date.parse(value);
   if (!Number.isFinite(ms)) return null;
   const isoDay = /^(\d{4}-\d{2}-\d{2})(?:$|[Tt ])/u.exec(value)?.[1];
   const dayMs = isoDay == null ? null : Date.parse(`${isoDay}T00:00:00Z`);
