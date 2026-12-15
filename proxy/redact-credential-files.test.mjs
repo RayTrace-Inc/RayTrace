@@ -170,3 +170,24 @@ test('leaves indented .pgpass comment lines unchanged', () => {
   const input = `  # db.internal:5432:app:admin:${SECRET}`;
   assert.equal(redact(input).text, input);
 });
+
+test('does not mistake compiler diagnostics for .pgpass entries', () => {
+  const inputs = [
+    "src/main.c:12:5: error: expected ';' before return",
+    'app.ts:14:22: warning: unused variable x',
+    'main.go:7:2: undefined: foo',
+  ];
+
+  for (const input of inputs) {
+    assert.equal(redact(input).text, input);
+  }
+});
+
+test('allows whitespace in the .pgpass password field', () => {
+  const input = '*:*:*:alice:pass word 9';
+
+  assert.equal(
+    redact(input).text,
+    '*:*:*:alice:[REDACTED:pgpass_password]',
+  );
+});

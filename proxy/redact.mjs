@@ -119,7 +119,7 @@ export const DEFAULT_RULES = [
   // so a long line without a colon is scanned once, not from every quote.
   {
     type: 'pgpass_password',
-    pattern: /^[ \t]{0,8}(?![ \t])(?!#)(?=[^:\r\n]*[^\d:\r\n])((?:[^:\\\r\n]|\\[:\\])+):(?:\d{1,5}|\*):((?:[^:\\\r\n]|\\[:\\])+):((?:[^:\\\r\n]|\\[:\\])+):((?:[^:\\\r\n]|\\[:\\])+)(?=$|[\r\n])/gm,
+    pattern: /^[ \t]{0,8}(?![ \t])(?!#)(?=[^:\r\n]*[^\d:\r\n])((?:[^:\\\s]|\\[:\\])+):(?:\d{1,5}|\*):((?:[^:\\\s]|\\[:\\])+):((?:[^:\\\s]|\\[:\\])+):((?:[^:\\\r\n]|\\[:\\])+)(?=$|[\r\n])/gm,
     group: 4,
     test: (value) => !REFERENCE.test(value) && !/^\[REDACTED/i.test(value),
   },
