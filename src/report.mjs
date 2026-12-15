@@ -36,6 +36,7 @@ const SECRETS = [
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
   /\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b/g,
   /\b(?:xoxe(?:\.xox[bp])?|xox[abposr])-[A-Za-z0-9-]{10,}/g,
+  /(?<![A-Za-z0-9_-])xox[cd]-[A-Za-z0-9%._+-]{20,}(?![A-Za-z0-9%._+-])/g,
   /\b[A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9_-]{60,}\b/g, // Terraform Cloud / Enterprise API token
   /\bsl\.(?:u\.)?[A-Za-z0-9_-]{80,}\b/g, // Dropbox short-lived token
   /\bCLOJARS_[a-f0-9]{60}\b/g, // Clojars deploy token
@@ -94,6 +95,8 @@ const SECRETS = [
   /\bmrp_[A-Za-z0-9]{27,}\b/g, // Modrinth personal access token
   /\bya29\.[A-Za-z0-9_-]{30,}/g, // Google OAuth access token
   /\bATATT3xFfGF0[A-Za-z0-9_-]{30,}\b/g, // Atlassian API token
+  /(?<![A-Za-z0-9_-])ATCTT3xFfGN0[A-Za-z0-9_=-]{24,}(?![A-Za-z0-9_=-])/g, // Bitbucket API token
+  /(?<![A-Za-z0-9_-])HRKU-[A-Za-z0-9_-]{24,}(?![A-Za-z0-9_-])/g, // Heroku API token
   /\bfigd_[A-Za-z0-9_-]{32,}\b/g, // Figma personal access token
   /\bpcsk_[A-Za-z0-9_-]{32,}\b/g, // Pinecone API key
   /\brnd_[A-Za-z0-9]{24,}\b/g, // Render API key
