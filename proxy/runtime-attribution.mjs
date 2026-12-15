@@ -6,6 +6,7 @@
  * awaited, which a synchronous store answers at once.
  */
 import { matchBatch, OPEN_WINDOW_CAP_MS } from './execution-correlation.mjs';
+import { sourceStreamId } from './capture-health.mjs';
 import { commandMarker } from './gvisor-forwarder.mjs';
 
 // Tools that run a command. Only their calls are matched to a process by its
@@ -15,6 +16,28 @@ import { commandMarker } from './gvisor-forwarder.mjs';
 // exact and need no such check.
 const COMMAND_TOOLS = /^(bash|powershell|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_shell_command|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const runsCommands = (candidate) => !candidate.tool_name || COMMAND_TOOLS.test(candidate.tool_name);
+
+// A fork without exec leaves no parent row. An environment marker can
+// still corroborate a later process in the same stream. Never promote it
+// to a second exact launch or reuse a command string as child evidence.
+function markerMethod(candidate, raw, claimed) {
+  if (!candidate) return null;
+  const root = candidate.root ?? claimed.get(candidate.call_id);
+  if (root === null) return 'inherited'; // Legacy stores without stream metadata.
+  if (!root) {
+    // Remember the same boundaries for subsequent events in this batch.
+    claimed.set(candidate.call_id, raw?.container_id && raw.event_id != null
+      ? { method: 'marker', stream: sourceStreamId(raw.container_id, raw),
+          sequence: Number(raw.event_id), session: raw.markers?.RAYTRACE_SESSION ?? null }
+      : null);
+    return 'marker';
+  }
+  if (root.method !== 'marker' || raw?.markers?.RAYTRACE_CALL_ID !== candidate.external_call_id
+      || (raw.markers.RAYTRACE_SESSION ?? null) !== root.session
+      || sourceStreamId(raw.container_id, raw) !== root.stream
+      || !(Number(raw.event_id) > root.sequence)) return null;
+  return 'inherited';
+}
 
 /**
  * Records sandbox processes the gVisor forwarder observed and ties each to
@@ -48,17 +71,18 @@ export async function ingestExecutions(db, events, { sessionId = null } = {}) {
   const byExternalId = new Map();
   if (markedEvents.length) {
     const markerPool = db.markerCandidates
-      ? await db.markerCandidates({ sessionId, externalCallIds: markedEvents.map((e) => e.call_marker) })
+      ? await db.markerCandidates({ sessionId, includeRoots: true, externalCallIds: markedEvents.map((e) => e.call_marker) })
       : await db.candidatesInWindow(0, Number.MAX_SAFE_INTEGER, { sessionId });
-    for (const c of markerPool) byExternalId.set(c.external_call_id, c.call_id);
+    for (const c of markerPool) byExternalId.set(c.external_call_id, c);
   }
-  const claimedByMarker = new Set();
+  const claimedByMarker = new Map();
   for (const event of markedEvents) {
     const eventId = recorded.get(event.id)?.eventId;
-    const markedCall = byExternalId.get(event.call_marker);
-    if (!markedCall || !eventId) continue;
-    const method = claimedByMarker.has(markedCall) ? 'inherited' : 'marker';
-    claimedByMarker.add(markedCall);
+    const candidate = byExternalId.get(event.call_marker);
+    if (!eventId) continue;
+    const method = markerMethod(candidate, event.raw, claimedByMarker);
+    if (!method) continue;
+    const markedCall = candidate.call_id;
     await db.attribute({
       toolCallId: markedCall, eventId, method,
       confidence: method === 'marker' ? 'exact' : 'corroborated',
@@ -104,7 +128,7 @@ export async function attributeLateProcesses(db, sessionId, log = console.log) {
   const sinceWindow = now - 24 * 3_600_000;
   const candidates = await db.candidatesInWindow(sinceWindow, now + 60_000, { sessionId });
   const markerPool = db.markerCandidates
-    ? await db.markerCandidates({ sessionId, sinceMs: sinceWindow })
+    ? await db.markerCandidates({ sessionId, includeRoots: true, sinceMs: sinceWindow })
     : candidates;
   if (!candidates.length && !markerPool.length) return 0;
   const margin = 2_000;
@@ -112,7 +136,7 @@ export async function attributeLateProcesses(db, sessionId, log = console.log) {
   if (!Number.isFinite(earliest)) return 0;
   const processes = await db.unattributedProcesses({ sessionId, sinceMs: earliest - margin });
   const byExternalId = new Map(markerPool.map((c) => [c.external_call_id, c]));
-  const claimed = new Set();
+  const claimed = new Map();
   const callOfProcess = new Map(); // process id -> call id, for children within this pass
   const unmatched = [];
   let tied = 0;
@@ -123,9 +147,11 @@ export async function attributeLateProcesses(db, sessionId, log = console.log) {
     const marked = marker ? byExternalId.get(marker) : null;
     const parentCall = proc.parent_call_id ?? callOfProcess.get(proc.parent_process_id);
     let call = null; let method = null;
-    if (marked && !claimed.has(marked.call_id)) { call = marked.call_id; method = 'marker'; claimed.add(call); }
-    else if (marked) { call = marked.call_id; method = 'inherited'; }
-    else if (parentCall) { call = parentCall; method = 'inherited'; }
+    if (marked) {
+      method = markerMethod(marked, proc.raw, claimed);
+      if (!method) continue;
+      call = marked.call_id;
+    } else if (parentCall) { call = parentCall; method = 'inherited'; }
     if (call) {
       await db.attribute({ toolCallId: call, eventId: proc.event_id, method, confidence: method === 'marker' ? 'exact' : 'corroborated', score: method === 'marker' ? 1 : null });
       callOfProcess.set(proc.process_id, call);

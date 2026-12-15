@@ -821,11 +821,14 @@ class Engine(threading.Thread):
 
     def announced(self, box, pid, call_id, phase, path, at_ns):
         """The hook saying a file tool is about to touch `path`, or has."""
-        if phase == 'end':
-            for tool in reversed(box.tools):
-                if tool['call_id'] == call_id and tool['path'] == path:
+        # A retried hook can announce the same operation twice. Keep the raw
+        # events, but never open a second window or extend a closed one.
+        for tool in reversed(box.tools):
+            if tool['call_id'] == call_id and tool['path'] == path:
+                if phase == 'end' and tool['end_ns'] is None:
                     tool['end_ns'] = at_ns
-                    break
+                return
+        if phase == 'end':
             return
         # Whoever started the hook is the agent: the tool runs in that process.
         pids, at = set(), pid

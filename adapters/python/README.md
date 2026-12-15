@@ -58,6 +58,23 @@ finally:
     sbx.terminate()
 ```
 
+## Claude session and tool IDs
+
+With `enable_dashboard_capture()` or `run_claude(record_dashboard=True)`, Claude runs
+with the sandbox session ID. Hooks assign individual tool IDs to shell commands
+and file operations. The adapter ignores overrides for `RAYTRACE_SESSION` and
+`RAYTRACE_CALL_ID` in the managed launch environment.
+
+The returned `ExecResult.call_id` labels the launch receipt (default `claude_run`).
+Use `ExecResult.exit_code` for the launch outcome and the individual tool IDs
+for evidence queries. Looking up the receipt label with `exits_for_call()` or
+`verify_claim()` cannot verify a managed session. Ordinary `exec()` and
+`run_claude()` without managed hooks retain their process markers.
+
+The recorder checks the resolved Node executable. Setup migrates the adapter’s
+old Node symlink to a regular executable. Custom images need Node 22 or later
+resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.
+
 ## Tests
 
 ```bash

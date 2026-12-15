@@ -784,20 +784,23 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         args: getPayload(row.arguments_sha), window_start: row.started_at_ms, window_end: row.window_end ?? null }));
     },
 
-    /** Calls in this session eligible for an exact RAYTRACE_CALL_ID marker join:
-     * any call that does not yet have an accepted exact/marker attribution,
-     * including calls currently holding only a weak window/text attribution. */
-    markerCandidates({ sessionId = null, externalCallIds = null, sinceMs = null } = {}) {
+    /** Include previously matched roots only for callers that can check
+     * a later process against the original marker's capture stream. */
+    markerCandidates({ sessionId = null, externalCallIds = null, sinceMs = null, includeRoots = false } = {}) {
       if (!sessionId) return [];
       const list = Array.isArray(externalCallIds) ? [...new Set(externalCallIds.filter((id) => typeof id === 'string' && id))] : null;
       if (list && !list.length) return [];
-      let sql = `SELECT c.id, c.external_call_id, c.tool_name, e.started_at_ms
+      let sql = `SELECT c.id, c.external_call_id, c.tool_name, e.started_at_ms,
+          a.method, root.stream_id, root.stream_sequence,
+          json_extract(root.payload_json, '$.markers.RAYTRACE_SESSION') AS runtime_session
         FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
         JOIN agent_sessions s ON s.id = e.session_id
-        WHERE s.external_session_id = ?
-          AND NOT EXISTS (SELECT 1 FROM runtime_attributions a
-            WHERE a.tool_call_id = c.id AND a.status = 'accepted' AND (a.method = 'marker' OR a.confidence = 'exact'))`;
+        LEFT JOIN runtime_attributions a ON a.tool_call_id = c.id AND a.status = 'accepted'
+          AND (a.method = 'marker' OR a.confidence = 'exact')
+        LEFT JOIN runtime_events root ON root.id = a.event_id
+        WHERE s.external_session_id = ?`;
+      if (!includeRoots) sql += ' AND a.event_id IS NULL';
       const params = [sessionId];
       if (list) {
         sql += ` AND c.external_call_id IN (${marks(list)})`;
@@ -811,6 +814,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return q(sql).all(...params).map((row) => ({
         call_id: row.id, external_call_id: row.external_call_id, tool_name: row.tool_name,
         timestamp: row.started_at_ms, window_start: row.started_at_ms, window_end: null,
+        ...(row.method ? { root: { method: row.method, stream: row.stream_id,
+          sequence: row.stream_sequence, session: row.runtime_session } } : {}),
       }));
     },
 

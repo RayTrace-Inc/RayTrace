@@ -412,6 +412,25 @@ class EveryProjectFile(unittest.TestCase):
                                         'argv': ['true', engine.TOOL_MARK, phase, 'Write', path], 'timestamp_ns': str(at_ns),
                                         'markers': {'RAYTRACE_CALL_ID': call_id}})
 
+    def test_duplicate_announcements_do_not_leave_a_stale_file_call(self):
+        now = time.time_ns()
+        path = 'ledger/core.py'
+        who = {'pid': 10, 'call_id': None}
+        self.hook(60, 'begin', 'edit1', path, now)
+        self.hook(62, 'begin', 'edit1', path, now + 180_000_000)
+        self.hook(64, 'end', 'edit1', path, now + 400_000_000)
+        late = now + 30_000_000_000
+        self.hook(66, 'end', 'edit1', path, late)
+        self.hook(68, 'begin', 'edit1', path, late)
+        self.assertEqual(len(self.box.tools), 1)
+        self.assertEqual(self.box.tools[0]['begin_ns'], now)
+        self.assertEqual(self.engine.called(self.box, who, path, now)['call_id'], 'edit1')
+        self.assertIsNone(self.engine.called(self.box, who, path, late)['call_id'])
+        self.hook(70, 'begin', 'edit2', path, late)
+        self.hook(72, 'begin', 'edit2', 'other.py', late)
+        self.assertEqual(len(self.box.tools), 3)
+        self.assertEqual(self.engine.called(self.box, who, path, late)['call_id'], 'edit2')
+
     def test_the_agents_own_file_tool_is_joined_to_the_call_the_hook_announced(self):
         self.engine.refresh(self.box)
         self.box.processes[10] = {'start_ns': '10', 'ppid': 1, 'name': 'claude.exe', 'argv': ['claude'], 'call_id': None}
