@@ -42,8 +42,12 @@ test('curl -u after redirects, URL &, headers with ;, parens, |, or $() stays ma
     'curl -A Mozilla/5.0 (X11; Linux) -u admin:s3cr3t99 http://x',
     'curl -d a|b -u admin:s3cr3t99 http://x',
     'curl $(echo a; echo b) -u admin:s3cr3t99',
+    'docker exec api curl -s -u admin:pw9xQ2 http://x',
+    'docker run --rm curlimages/curl -s -u admin:pw9xQ2 http://x',
+    'podman exec web wget -q --user admin:pw9xQ2 http://x',
   ]) {
-    assert.equal(redact(cmd).text.includes('s3cr3t99'), false, `proxy leaked: ${cmd}`);
-    assert.equal(redactSecrets(cmd).text.includes('s3cr3t99'), false, `report leaked: ${cmd}`);
+    const secret = cmd.includes('pw9xQ2') ? 'pw9xQ2' : 's3cr3t99';
+    assert.equal(redact(cmd).text.includes(secret), false, `proxy leaked: ${cmd}`);
+    assert.equal(redactSecrets(cmd).text.includes(secret), false, `report leaked: ${cmd}`);
   }
 });

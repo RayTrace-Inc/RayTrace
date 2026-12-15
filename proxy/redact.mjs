@@ -695,8 +695,9 @@ const DOCKER_USER_FLAG_RE = /(?:^|[|;&\n]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|tim
 /** Whether `-u` at the end of `before` belongs to `docker`/`podman` `run`/`exec`
  * (UID:GID) rather than an inner `curl`/`wget`/`etcdctl` command. */
 export function isContainerUserFlag(before) {
-  return DOCKER_USER_FLAG_RE.test(before)
-    && !/(?:^|[|;&\s"'`\/\\])(?:curl|wget|etcdctl)(?:\.exe)?\s*$/.test(before);
+  const docker = DOCKER_USER_FLAG_RE.exec(before);
+  return Boolean(docker)
+    && !/(?:^|[\s"'`\/\\|;&])(?:curl|wget|etcdctl)(?:\.exe)?(?=\s|$)/.test(docker[0]);
 }
 
 function redactBasicAuth(text, bump) {
@@ -806,11 +807,27 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
     // Only curl (and wget) take a password here. `docker run -u 1000:1000` and
     // `docker exec -u root:root` name a user and a group, not a password, and
     // the recorder would lose real evidence if those were masked.
-    const commandStart = lastCommandSegmentStart(text, i);
-    const before = text.slice(commandStart, i).trimStart();
+    const commandStart = text.lastIndexOf('\n', i) + 1;
     const isCertFlag = CERT_FLAGS.has(flag);
+    let checkStart = commandStart;
+    if (isCertFlag) {
+      let q = 0;
+      for (let p = commandStart; p < i; p += 1) {
+        const ch = text.charCodeAt(p);
+        if (q === 0) {
+          if (ch === 39 || ch === 34) q = ch;
+          else if (ch === 92) p += 1;
+          else if (ch === 124 || ch === 59 || ch === 38) checkStart = p + 1;
+        } else if (ch === q) {
+          q = 0;
+        } else if (q === 34 && ch === 92) {
+          p += 1;
+        }
+      }
+    }
+    const before = text.slice(commandStart, i);
     const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
-    if (!programPattern.test(before)) continue;
+    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : before)) continue;
     if ((flag === '-u' || flag === '--user') && isContainerUserFlag(before)) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
