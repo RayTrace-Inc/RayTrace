@@ -30,7 +30,7 @@ import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
-import { redactionSettings, redactValue } from './redact.mjs';
+import { createRedactor, redactionSettings } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
@@ -73,6 +73,11 @@ const SESSION_SECONDS = 30 * 24 * 60 * 60;
 const tickets = new Set();
 const NOT_SIGNED_IN = { error: 'Not signed in to this RayTrace. Run: raytrace open', code: 'not_signed_in' };
 const fromViewer = (url, init = {}) => fetch(url, { ...init, headers: { authorization: `Bearer ${viewerTokenFor(apiToken)}` } });
+const fromViewerJson = async (url, init = {}) => {
+  const response = await fromViewer(url, init);
+  if (!response.ok) throw new Error('Runtime collector unavailable');
+  return redactor.redactValue(await response.json()).value;
+};
 // The local sandboxes (raytrace sandbox create --local): in place of raytace's sandbox manager.
 const sandboxes = localSandboxes({ dataDir });
 const NO_VM = `Local sandbox VM (${VM}) not reachable. Start a sandbox with: raytrace sandbox start <name>`;
@@ -86,6 +91,7 @@ const archiveJsonl = process.env.RAYTACE_ARCHIVE_JSONL === '1';
 // stored (redact.mjs); RAYTACE_REDACT=off turns that off for local debugging.
 const redaction = redactionSettings(process.env);
 for (const warning of redaction.warnings) console.error(`[raytace] ${warning}`);
+const redactor = createRedactor(redaction.options);
 const db = openEvidenceStore(dbFile, { redaction: redaction.options });
 const allowedOrigins = new Set((process.env.RAYTACE_UI_ORIGINS || '').split(',').filter(Boolean));
 const trustedOrigin = (origin) => originAllowed(origin, allowedOrigins);
@@ -492,7 +498,7 @@ async function ingestFromSandbox(sandbox, note) {
   if (note?.kind === 'codex-prompt') {
     const event = codexPromptExchange(filedUnder, note, { startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) });
     if (!event) return { status: 400, body: { error: 'Expected a Codex UserPromptSubmit event.' } };
-    await record({ ...event, request: { ...event.request, payload: redactValue(redact(event.request.payload), redaction.options).value } });
+    await record({ ...event, request: { ...event.request, payload: redactor.redactValue(redact(event.request.payload)).value } });
     return { status: 202, body: { accepted: true } };
   }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
@@ -598,9 +604,9 @@ const server = createServer(async (req, res) => {
   const feedRoute = req.url?.match(/^\/raytace\/viewer\/(events)?$/);
   if (req.method === 'GET' && feedRoute) {
     try {
-      const feed = await fromViewer(`${EVIDENCE_VIEWER}/${feedRoute[1] ?? ''}`, { signal: AbortSignal.timeout(10000) });
+      if (feedRoute[1]) return json(200, await fromViewerJson(`${EVIDENCE_VIEWER}/${feedRoute[1]}`, { signal: AbortSignal.timeout(10000) }));
+      const feed = await fromViewer(`${EVIDENCE_VIEWER}/`, { signal: AbortSignal.timeout(10000) });
       if (!feed.ok) throw new Error('Runtime collector unavailable');
-      if (feedRoute[1]) return json(200, await feed.json());
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
       return res.end(await feed.text());
     } catch { return json(503, { error: NO_VM }); }
@@ -630,9 +636,7 @@ const server = createServer(async (req, res) => {
       // A windowed page wants everything in the window, not the newest 100:
       // folding turns hundreds of raw events into a handful of commands.
       const limit = since !== '0' || until !== '0' ? 500 : 100;
-      const evidence = await fromViewer(`${EVIDENCE_VIEWER}/events?container=${project.container_id}&before=${before}${window}&limit=${limit}&processes=1`, { signal: AbortSignal.timeout(10000) });
-      if (!evidence.ok) throw new Error('Runtime collector unavailable');
-      const page = await evidence.json();
+      const page = await fromViewerJson(`${EVIDENCE_VIEWER}/events?container=${project.container_id}&before=${before}${window}&limit=${limit}&processes=1`, { signal: AbortSignal.timeout(10000) });
       const base = { ...page, sandbox, container_id: project.container_id, captureHealth:db.captureHealth(sandbox,{since:Number(since)||undefined,until:Number(until)||Date.now()}) };
       // `raw=1` is the "show everything" escape hatch: the folded view must
       // always be auditable against what the collector actually recorded.
