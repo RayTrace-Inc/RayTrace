@@ -2061,7 +2061,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         if (ch === '"') inQuotes = false;
         continue;
       }
-      if (ch === '"') { inQuotes = true; cur += ch; continue; }
+      if (ch === '"' && cur === '' && wrapped[parts.length]) { inQuotes = true; cur += ch; continue; }
       if (ch === ' ') { parts.push(cur); cur = ''; continue; }
       cur += ch;
     }

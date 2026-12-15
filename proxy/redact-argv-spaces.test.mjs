@@ -28,4 +28,12 @@ test('redactValue masks flag-preceded secrets when another argv element has spac
   const multiline = redactValue(['curl', '-u', 'a:s3cr3t99', '-d', '{\n"a":1}']);
   assert.deepEqual(multiline.value, ['curl', '-u', 'a:[REDACTED:authorization]', '-d', '{\n"a":1}']);
   assert.equal(multiline.count, 1);
+
+  const loneQuote = redactValue(['curl', '-d', '"', '-u', 'a:pw9xQ2', 'http://x']);
+  assert.deepEqual(loneQuote.value, ['curl', '-d', '"', '-u', 'a:[REDACTED:authorization]', 'http://x']);
+  assert.equal(loneQuote.count, 1);
+
+  const inchQuote = redactValue(['docker', 'login', '--label', '5"', '-p', 'S3cretPass99']);
+  assert.deepEqual(inchQuote.value, ['docker', 'login', '--label', '5"', '-p', '[REDACTED:secret]']);
+  assert.equal(inchQuote.count, 1);
 });
