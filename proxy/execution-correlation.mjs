@@ -80,11 +80,24 @@ function extractEvalBody(command) {
   return (quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner).trim();
 }
 
+function unwrapMatchingQuotes(text) {
+  if (text.length < 2) return text;
+  const quote = text[0];
+  if ((quote !== '"' && quote !== "'") || text.at(-1) !== quote) return text;
+  for (let i = 1; i < text.length - 1; i++) {
+    if (quote === '"' && text[i] === '\\') { i++; continue; }
+    if (text[i] === quote) return text; // separate quoted segments like "a" && "b"
+  }
+  const inner = text.slice(1, -1);
+  return (quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner).trim();
+}
+
 function stripCommandWrapper(executedCommand) {
   let command = String(executedCommand ?? '').toLowerCase().trim();
   const evalBody = extractEvalBody(command);
   if (evalBody) return evalBody;
-  command = command.replace(SHELL_WRAPPER_PREFIX, '').trim();
+  const afterShell = command.replace(SHELL_WRAPPER_PREFIX, '').trim();
+  if (afterShell !== command) command = unwrapMatchingQuotes(afterShell);
   command = command.replace(HOOK_EXPORT_PREFIX, '').trim();
   return command;
 }
