@@ -19,10 +19,14 @@ test('trailing retractions after comma, semicolon, or though/but suppress test c
   }
 });
 
-test('clean-run qualifiers after commas still extract the test claim', () => {
+test('clean-run qualifiers and unrelated trailing negations after commas still extract the test claim', () => {
   for (const msg of [
     'All tests passed, with 0 failing.',
     'All tests passed, without errors.',
+    'All tests passed; I did not change the docs.',
+    'All tests passed, but lint has 2 errors.',
+    'All tests passed, so this is not blocking.',
+    'All tests pass, and I have not pushed yet.',
   ]) {
     const claims = extractTestClaims(msg);
     assert.equal(claims.length, 1, `expected claim for: ${msg}`);

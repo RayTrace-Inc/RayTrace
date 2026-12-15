@@ -160,9 +160,11 @@ function clauseSuppressed(clause) {
  * dropped the commonest affirmative phrasing an agent uses, "All 42 tests
  * passed without errors", because of the word "without".
  */
-function claimNegated(clause, match, trailingSentence = clause.slice(match.index + match[0].length)) {
+const CROSS_CLAUSE_RETRACTION = /^\s*[,;]?\s*(?:(?:but|though|although|while)\s+)?(?:except|apart from|other than|excluding|save for|(?:with\s+)?(?:[1-9]\d*|one|two|three|four|five)\s+(?:tests?\s+)?(?:failed|failing|failures?))\b/i;
+
+function claimNegated(clause, match) {
   const end = match.index + match[0].length;
-  return NEGATION.test(clause.slice(0, end)) || TRAILING_RETRACTION.test(trailingSentence);
+  return NEGATION.test(clause.slice(0, end)) || TRAILING_RETRACTION.test(clause.slice(end));
 }
 
 /** Extracts distinct affirmative test-pass claims from an agent message. */
@@ -203,8 +205,7 @@ export function extractTestClaims(text) {
       for (const pattern of TEST_PASS_PATTERNS) {
         const match = pattern.exec(clause);
         if (!match) continue;
-        const trailing = sentence.slice(start + match.index + match[0].length);
-        if (claimNegated(clause, match, trailing)) break;
+        if (claimNegated(clause, match) || CROSS_CLAUSE_RETRACTION.test(sentence.slice(start + clause.length))) break;
         const key = sentence.toLowerCase();
         if (!seen.has(key)) {
           seen.add(key);
