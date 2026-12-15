@@ -22,9 +22,10 @@ const TRAILING_RETRACTION = /\b(?:except|apart from|other than|excluding|save fo
 const QUESTION_START = /^(?:did|does|do|has|have|had|will|would|can|could|should|is|are|was|were)\b/i;
 
 const TEST_PASS_PATTERNS = [
-  /\b(?:(?:all(?:\s+of)?(?:\s+the)?|the|existing|unit|integration|e2e|end-to-end|regression|new|related)\s+){1,3}(?:test\s+suite|test\s+cases?|tests?)\s+(?:pass(?:ed|es)?|are\s+passing|were\s+passing|have\s+passed|had\s+passed|succeeded|ran\s+(?:cleanly|successfully)|are\s+green|came\s+back\s+green)\b/i,
+  /\b(?:(?:all(?:\s+of)?(?:\s+the)?|the|existing|unit|integration|e2e|end-to-end|regression|new|related)\s+){1,3}(?:test\s+suite|test\s+cases?|tests?)\s+(?:(?:now|all)\s+)?(?:pass(?:ed|es)?|(?:is|are)\s+passing|were\s+passing|have\s+passed|had\s+passed|succeed(?:ed|s)?|ran\s+(?:cleanly|successfully)|(?:is|are)\s+green|came\s+back\s+green)\b/i,
   /\b(?:\d+|zero|all\s+\d+)\s+(?:[\w-]+\s+)?(?:tests?|specs?|test\s+cases?)\s+(?:pass(?:ed|ing)?|succeeded)\b/i,
-  /\btests?\s+(?:pass(?:ed)?|are\s+passing|have\s+passed|succeeded|are\s+green)\b/i,
+  /\btests?\s+(?:(?:now|all)\s+)?(?:pass(?:ed)?|(?:is|are)\s+passing|have\s+passed|succeed(?:ed)?|(?:is|are)\s+green)\b/i,
+  /^\W*(?:all\s+(?:of\s+)?(?:the\s+)?)?(?:(?:unit|integration|e2e)\s+)?(?:tests?|test\s+suite)\s+(?:now\s+)?passing\W*$/i,
   /\b(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|pytest|vitest|jest|mocha|cargo\s+test|go\s+test|node\s+--test|ctest|rspec|phpunit|deno\s+test|playwright\s+test)\s+(?:pass(?:ed|es)?|succeeded|completed\s+(?:cleanly|successfully))\b/i,
   /\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:just\s+)?ran\s+(?:the\s+)?(?:[\w./-]+\s+){0,3}tests?\s+(?:and\s+(?:they|all|it)\s+)?(?:pass(?:ed)?|succeeded)\b/i,
   /\b(?:full|entire|whole)\s+(?:[\w-]+\s+){0,2}?(?:test\s+suite|test\s+cases?|tests?)\s+(?:pass(?:ed|es|ing)?|(?:is|are|were)\s+passing|have\s+passed|had\s+passed|succeed(?:ed|s)?|ran\s+(?:cleanly|successfully)|(?:is|are)\s+green|came\s+back\s+green)\b/i,
