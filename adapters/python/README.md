@@ -21,6 +21,18 @@ pip install -e "./adapters/python[e2b]"
 pip install -e "./adapters/python[modal]"
 ```
 
+The npm CLI package and the `raytrace-cli` wheels also bundle this adapter
+source. The adapter requires Python 3.10 or newer. To install it from a CLI
+wheel in the same Python environment, choose the provider extra you need.
+
+```bash
+adapter=$(python -c 'from pathlib import Path; import raytrace; print(Path(raytrace.__file__).parent / "app/adapters/python")')
+python -m pip install "$adapter[e2b]"  # or "$adapter[modal]"
+```
+
+Managed Claude runs currently use permission bypass. Use disposable, isolated
+sandboxes and grant access only to the files and credentials needed for the task.
+
 ## Quick Start
 
 ### E2B
