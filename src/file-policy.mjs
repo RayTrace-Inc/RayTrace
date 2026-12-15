@@ -1346,7 +1346,8 @@ export function extractCommandTargets(command) {
       let gluedCurl = null;
       if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
         const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcK])(.+)$/.exec(token))
-          || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token));
+          || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token))
+          || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
           gluedCurl = glued[2];
