@@ -39,3 +39,23 @@ test('canonicalizePath uses component-walk on POSIX and lexical resolveDangling 
     join(realpathSync(root), 'key.txt'),
   );
 });
+
+test('canonicalizePath handles deep missing paths without quadratic walk and caps over 4096 chars', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'rt-policy-deep-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const realRoot = realpathSync(root);
+
+  const deepRel = `${'a/'.repeat(2000)}f`;
+  const started = performance.now();
+  const deepActual = canonicalizePath(deepRel, { workspaceRoot: root, homeDir: root, platform: 'linux' });
+  const elapsedMs = performance.now() - started;
+  assert.equal(deepActual, join(realRoot, deepRel));
+  assert.ok(elapsedMs < 500, `expected fast canonicalization, took ${elapsedMs.toFixed(1)}ms`);
+
+  const overLimitRel = `${'a/'.repeat(2100)}f`;
+  assert.ok(join(realRoot, overLimitRel).length > 4096);
+  assert.equal(
+    canonicalizePath(overLimitRel, { workspaceRoot: root, homeDir: root, platform: 'linux' }),
+    join(realRoot, overLimitRel),
+  );
+});

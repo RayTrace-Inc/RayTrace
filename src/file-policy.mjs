@@ -515,7 +515,9 @@ function resolveWithParents(pathValue) {
   for (const part of pathValue.slice(root.length).split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') { current = dirname(current); continue; }
-    current = resolveDangling(join(current, part));
+    const next = join(current, part);
+    try { lstatSync(next); } catch { current = next; continue; }
+    current = resolveDangling(next);
   }
   return current;
 }
@@ -582,6 +584,7 @@ export function canonicalizePath(candidatePath, {
     // Windows collapses `..` lexically before following links.
     if (platform === 'win32') return resolveDangling(absolute);
     const rawAbsolute = isAbsoluteLike(expanded) ? expanded : `${resolve(base)}${sep}${expanded}`;
+    if (rawAbsolute.length > 4096) return resolveDangling(absolute);
     return resolveWithParents(rawAbsolute);
   } catch {
     return absolute;
