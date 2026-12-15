@@ -1345,8 +1345,10 @@ export function extractCommandTargets(command) {
 
       let gluedCurl = null;
       if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
-        const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcK])(.+)$/.exec(token))
-          || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token));
+        const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcKb])(.+)$/.exec(token))
+          || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token))
+          || (base === 'tar' && /^(-C)(.+)$/.exec(token))
+          || (base === 'unzip' && /^(-d)(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
           gluedCurl = glued[2];
@@ -1388,12 +1390,12 @@ export function extractCommandTargets(command) {
       if (base === 'curl' || base === 'wget') {
         const shortWrite = (base === 'curl' && /^-[A-Za-z]*[oc]$/.test(prevFlag ?? ''))
           || (base === 'wget' && /^-[A-Za-z]*[oOP]$/.test(prevFlag ?? ''));
-        const shortRead = (base === 'curl' && /^-[A-Za-z]*[TdFK]$/.test(prevFlag ?? ''))
+        const shortRead = (base === 'curl' && /^-[A-Za-z]*[TdFKb]$/.test(prevFlag ?? ''))
           || (base === 'wget' && /^-[A-Za-z]*i$/.test(prevFlag ?? ''));
         const longWrite = (base === 'curl' && (/^--cookie-jar(?:=|$)/.test(prevFlag ?? '') || /^--cookie-jar=/.test(effectiveToken)))
           || /^(?:--output|--output-document|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
           || /^(?:--output|--output-document|--directory-prefix)=/.test(effectiveToken);
-        const longRead = (base === 'curl' && (/^--config(?:=|$)/.test(prevFlag ?? '') || /^--config=/.test(effectiveToken)))
+        const longRead = (base === 'curl' && (/^--(?:config|cookie)(?:=|$)/.test(prevFlag ?? '') || /^--(?:config|cookie)=/.test(effectiveToken)))
           || (base === 'wget' && (/^--input-file(?:=|$)/.test(prevFlag ?? '') || /^--input-file=/.test(effectiveToken)))
           || /^(?:--upload-file|--data(?:-binary|-raw|-urlencode)?)(?:=|$)/.test(prevFlag ?? '')
           || effectiveToken.includes('@');
