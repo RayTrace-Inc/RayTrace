@@ -1097,11 +1097,29 @@ function splitShellClauses(command) {
   return splitShellClausesMeta(command).map((c) => c.text);
 }
 
+const WRAPPER_VALUED_FLAGS = {
+  sudo: new Set(['-u', '--user', '-g', '--group', '-C', '-D', '-h', '--host', '-p', '--prompt', '-r', '--role', '-t', '--type', '-T', '--command-timeout']),
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  nice: new Set(['-n', '--adjustment']),
+  xargs: new Set(['-n', '--max-args', '-P', '--max-procs', '-I', '-L', '--max-lines', '-d', '--delimiter', '-s', '--max-chars', '-a', '--arg-file']),
+  exec: new Set(['-a']),
+};
+
 function clauseBaseCommand(tokens) {
   let idx = 0;
   while (idx < tokens.length) {
     const tok = tokens[idx];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok) || PREFIX_WRAPPERS.has(tok)) { idx += 1; continue; }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) { idx += 1; continue; }
+    if (PREFIX_WRAPPERS.has(tok)) {
+      idx += 1;
+      while (idx < tokens.length && tokens[idx].startsWith('-')) {
+        const flag = tokens[idx];
+        idx += 1;
+        if (flag === '--') break;
+        if (!flag.includes('=') && WRAPPER_VALUED_FLAGS[tok]?.has(flag) && idx < tokens.length) idx += 1;
+      }
+      continue;
+    }
     break;
   }
   const cmd = tokens[idx] ?? '';
