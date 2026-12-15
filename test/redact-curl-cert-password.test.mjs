@@ -42,3 +42,27 @@ test('redact preserves -E on piped or chained grep and sed commands after curl',
     assert.equal(redactSecrets(cmd).text, cmd);
   }
 });
+
+test('redact masks curl cert passphrases inside subshells and bash -c wrappers', () => {
+  const cases = [
+    [
+      'RESP=$(curl -E client.pem:S3cretPassw0rd https://x.test)',
+      'RESP=$(curl -E client.pem:[REDACTED:authorization] https://x.test)',
+      'RESP=$(curl -E client.pem:[REDACTED] https://x.test)',
+    ],
+    [
+      '(curl --cert client.pem:S3cretPassw0rd https://x.test)',
+      '(curl --cert client.pem:[REDACTED:authorization] https://x.test)',
+      '(curl --cert client.pem:[REDACTED] https://x.test)',
+    ],
+    [
+      "bash -c 'curl -E client.pem:S3cretPassw0rd https://x.test'",
+      "bash -c 'curl -E client.pem:[REDACTED:authorization] https://x.test'",
+      "bash -c 'curl -E client.pem:[REDACTED] https://x.test'",
+    ],
+  ];
+  for (const [input, proxyExpected, reportExpected] of cases) {
+    assert.equal(redact(input).text, proxyExpected);
+    assert.equal(redactSecrets(input).text, reportExpected);
+  }
+});
