@@ -83,11 +83,11 @@ function snapshotPaths(evidence) {
     .map(normalise);
 }
 
-/** Whether a claimed path is among these observed paths, matching whole path
- * segments so `src/app.ts` matches the `/work/src/app.ts` the kernel resolved
- * it to without letting `b.ts` match `lib/ab.ts`. */
+/** Relative snapshot paths are workspace-relative and must match exactly.
+ * An absolute runtime path may include the workspace prefix, so allow its
+ * whole-segment suffix to match a relative claim. */
 const isObserved = (claimed, observed) => observed.some((file) => file === claimed
-  || file.endsWith(`/${claimed}`) || claimed.endsWith(`/${file}`));
+  || (/^(?:\/|[A-Za-z]:[\\/])/.test(file) && file.endsWith(`/${claimed}`)));
 
 /**
  * Paths a model said it edited that the evidence does not support.
