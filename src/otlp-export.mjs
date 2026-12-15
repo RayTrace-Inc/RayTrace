@@ -92,7 +92,8 @@ export function formatTraceOtlp(trace) {
           kind: 3, error: fact.effect === 'deny' || fact.effect === 'blocked' || Number(fact.outcomes?.refused_by_policy) > 0,
         }));
     }
-    const toolError = verification?.status === 'failed' || (typeof verification?.exit_code === 'number' && verification.exit_code !== 0);
+    const toolError = verification?.status === 'failed' || verification?.succeeded === false
+      || (typeof verification?.exit_code === 'number' && verification.exit_code !== 0);
     const toolOk = verification?.verified === true && (verification.exit_code === 0
       || (verification.kind === 'file' && verification.status === 'completed'));
     spans.push(span(toolSpanId, requestIds.get(event.exchange_id) || rootId,

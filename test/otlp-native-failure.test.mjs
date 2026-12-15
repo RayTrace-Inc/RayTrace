@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { openEvidenceStore } from '../proxy/evidence-store.mjs';
+import { readTraces } from '../proxy/trace-view.mjs';
+
+test('OTLP CLI does not mark a failed native edit as successful when a snapshot observed changes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-otlp-failure-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = openEvidenceStore(join(dir, 'evidence.db'));
+  const session = 'rtp-' + 'a'.repeat(32), at = '2026-01-01T00:00:00.000Z';
+  const base = { session_id: session, trace_id: 'turn', provider: 'openai', route: '/v1/responses', method: 'POST', session_started_at: at };
+  store.recordExchange({ ...base, span_id: 'ex1', timestamp: at, completed_at: '2026-01-01T00:00:01.000Z', request: { payload: { input: [{ type: 'message', role: 'user', content: 'Edit file' }] } }, response: { status: 200, payload: { output: [{ type: 'function_call', call_id: 'c1', name: 'Edit', arguments: '{"file_path":"a.js"}' }] } } });
+  const sess = store.db.prepare('SELECT id FROM agent_sessions WHERE external_session_id = ?').get(session);
+  store.recordSnapshot({ sessionId: sess.id, agentSessionId: session, snapshot: { taken_on: 'tool', call_id: 'c1', changed: true, taken_at: '2026-01-01T00:00:01.000Z', commit: 'one', parent: 'zero', changes: [{ path: 'a.js', status: 'M' }] } });
+  store.recordExchange({ ...base, span_id: 'ex2', timestamp: '2026-01-01T00:00:02.000Z', completed_at: '2026-01-01T00:00:03.000Z', request: { payload: { input: [{ type: 'function_call_output', call_id: 'c1', output: 'Permission denied', is_error: true }] } }, response: { status: 200, payload: { output: [{ type: 'message', role: 'assistant', content: 'The edit failed.' }] } } });
+  const [trace] = await readTraces(store, { includeHistory: true });
+  const call = trace.callVerifications.find(c => c.call_id === 'c1');
+  assert.equal(call.verified, true); assert.equal(call.succeeded, false);
+  const turnId = trace.id; store.close();
+  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+  const env = { ...process.env, RAYTRACE_HOME: dir, RAYTRACE_NO_UPDATE_CHECK: '1' }; delete env.RAYTRACE_OTLP_ENDPOINT;
+  const run = spawnSync(process.execPath, [cli, 'export', turnId, '--format', 'otlp'], { encoding: 'utf8', env });
+  assert.equal(run.status, 0, run.stderr);
+  const span = JSON.parse(run.stdout).resourceSpans[0].scopeSpans[0].spans.find(s => s.name === 'execute_tool Edit');
+  assert.equal(span.status.code, 2);
+});
