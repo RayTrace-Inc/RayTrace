@@ -130,9 +130,8 @@ export function similarity(executedCommand, candidateArgs) {
   const stripped = stripCommandWrapper(executedCommand);
   const proposed = proposedCommandText(candidateArgs);
   if (!raw || !proposed) return 0;
-  const strippedScore = scoreCommand(stripped, proposed);
-  if (stripped === raw) return strippedScore;
-  return Math.max(strippedScore, scoreCommand(raw, proposed));
+  if (raw === proposed) return 1;
+  return scoreCommand(stripped, proposed);
 }
 
 const MATCH_THRESHOLD = 0.6; // below this, treat as "no confident match"

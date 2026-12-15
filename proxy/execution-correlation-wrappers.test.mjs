@@ -36,6 +36,21 @@ test('verbatim shell commands still score 1 and non-c shell flags do not strip o
     [{ call_id: 'call_run', timestamp: 1_000, args: { command: './deploy.sh' } }],
   );
   assert.equal(syntaxCheck, null);
+
+  assert.equal(
+    matchExecutionToCall(
+      { id: 'exec_ls', command: '/bin/bash -lc ls', timestamp: 1_100 },
+      [{ call_id: 'call_pwd', timestamp: 1_000, args: { command: '/bin/bash -lc pwd' } }],
+    ),
+    null,
+  );
+  assert.equal(
+    matchExecutionToCall(
+      { id: 'exec_push', command: '/bin/bash -lc git push -f', timestamp: 1_100 },
+      [{ call_id: 'call_pull', timestamp: 1_000, args: { command: 'bash -lc git pull' } }],
+    ),
+    null,
+  );
 });
 
 test('similarity preserves escaped quotes inside Claude eval hook wrappers', () => {
