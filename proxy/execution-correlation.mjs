@@ -56,7 +56,7 @@ function longestCommonSubstringLength(a, b) {
 // stripped before comparing, or it dilutes even an exact match's score.
 // Claude Code additionally wraps Bash calls in a shell snapshot + eval carrying
 // `export RAYTRACE_CALL_ID=<id>\n<actual command>`.
-const SHELL_WRAPPER_PREFIX = /^(?:(?:\/[^\s/]+)*\/env\s+|env\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
+const SHELL_WRAPPER_PREFIX = /^(?:(?:(?:\/[^\s/]+)*\/)?env(?:\s+[a-z_][a-z0-9_]*=\S+)*\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
 const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\s;]+/i;
 const CLAUDE_EVAL_HEAD = /\beval\s+(['"])export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\r\n;]+/i;
 
@@ -128,9 +128,10 @@ function scoreCommand(command, proposed) {
 export function similarity(executedCommand, candidateArgs) {
   const raw = String(executedCommand ?? '').toLowerCase().trim();
   const stripped = stripCommandWrapper(executedCommand);
-  const proposed = proposedCommandText(candidateArgs);
-  if (!raw || !proposed) return 0;
-  if (raw === proposed) return 1;
+  const rawProposed = proposedCommandText(candidateArgs);
+  if (!raw || !rawProposed) return 0;
+  if (raw === rawProposed) return 1;
+  const proposed = stripCommandWrapper(rawProposed);
   return scoreCommand(stripped, proposed);
 }
 
