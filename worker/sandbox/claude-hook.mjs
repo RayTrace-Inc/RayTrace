@@ -655,6 +655,7 @@ try {
   const token = readFileSync(join(home, '.raytace', 'sandbox-token'), 'utf8').trim();
   if (!token) process.exit(0);
   const stateDir = STATE_DIR;
+  const stateDirMissing = !existsSync(stateDir);
   const stateFile = join(stateDir, `${session}.offset`);
   let offset = 0;
   try { offset = Number(readFileSync(stateFile, 'utf8')) || 0; } catch { /* first send, or /tmp was cleared */ }
@@ -667,6 +668,7 @@ try {
   const events = queued.toString('utf8').split('\n').filter(Boolean).slice(0, 1000)
     .map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
   let delivered = events.length === 0;
+  let stateResetDisclosed = false;
 
   // Drain the bytes present at entry, not an endlessly growing transcript.
   // Successful fragments do not consume the bounded conflict retry budget.
@@ -710,7 +712,21 @@ try {
       signal: AbortSignal.timeout(4000),
     });
     const body = await response.json().catch(() => ({}));
-    if (response.status === 409 && Number.isInteger(body.size) && body.size >= 0) { offset = body.size; conflicts += 1; continue; }
+    if (response.status === 409 && Number.isInteger(body.size) && body.size >= 0) {
+      if (stateDirMissing && body.size > 0 && !stateResetDisclosed) {
+        stateResetDisclosed = true;
+        events.push({
+          id: `hook-state-reset-${session}-${body.size}`,
+          kind: 'hook_state_reset',
+          reason: 'state_dir_missing_on_409',
+          server_offset: body.size,
+        });
+        delivered = false;
+      }
+      offset = body.size;
+      conflicts += 1;
+      continue;
+    }
     if (!response.ok || body.size !== offset + Buffer.byteLength(text)) break;
     if (!delivered) {
       delivered = true;

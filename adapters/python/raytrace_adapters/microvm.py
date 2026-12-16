@@ -602,6 +602,11 @@ const recordExit = (row) => db.recordProcessExit({{
   signal: row.signal ?? null,
 }});
 
+const factCursors = new Map();
+const progressState = new Map();
+const MAX_FACT_PAGES = 500;
+const MAX_POLLS = 500;
+
 const fwd = startGvisorForwarder({{
   listProjects: async () => [{{
     id: {self.raytrace_sid!r},
@@ -611,15 +616,30 @@ const fwd = startGvisorForwarder({{
   }}],
   recordCapture: (row) => db.recordCaptureEvent(row),
   loadCheckpoint: (container, source) => db.captureCheckpoint(container, source),
-  saveProgress: (row) => db.saveCaptureProgress(row),
+  saveProgress: (row) => {{
+    progressState.set(row.containerId, {{
+      cursor: Number(row.cursor) || 0,
+      latest: Number(row.coverage?.latest) || 0,
+    }});
+    return db.saveCaptureProgress(row);
+  }},
   onPoll: ({{ sessionId, counts }}) => {{ if (counts?.unattributed) return attributeLateProcesses(db, sessionId); }},
   onSandbox: async ({{ sessionId, containerId }}) => {{
-    const page = await fetch(`http://127.0.0.1:8798/facts?container=${{encodeURIComponent(containerId)}}&after=0&limit=1000`, {{
-      headers: {{ authorization: `Bearer ${{vToken}}` }},
-    }}).then((r) => (r.ok ? r.json() : null));
-    if (!page) return;
-    const {{ facts }} = sandboxFactPage(page);
-    if (facts.length) db.recordActivityFacts({{ containerId, projectId: sessionId ?? null, facts }});
+    let cursor = factCursors.get(containerId) ?? 0;
+    for (let p = 0; p < MAX_FACT_PAGES; p++) {{
+      const page = await fetch(`http://127.0.0.1:8798/facts?container=${{encodeURIComponent(containerId)}}&after=${{cursor}}&limit=1000`, {{
+        headers: {{ authorization: `Bearer ${{vToken}}` }},
+      }}).then((r) => (r.ok ? r.json() : null));
+      if (!page) break;
+      const {{ facts, after }} = sandboxFactPage(page);
+      if (facts.length) db.recordActivityFacts({{ containerId, projectId: sessionId ?? null, facts }});
+      const rawCount = Array.isArray(page.facts) ? page.facts.length : 0;
+      const nextCursor = Number.isInteger(after) && after > cursor ? after : cursor;
+      factCursors.set(containerId, nextCursor);
+      if (rawCount === 0 || nextCursor <= cursor) break;
+      cursor = nextCursor;
+      if (page.next_after == null && rawCount < 1000) break;
+    }}
   }},
   viewerBase: 'http://127.0.0.1:8798',
   fetchImpl: (url, init = {{}}) => fetch(url, {{ ...init, headers: {{ authorization: `Bearer ${{vToken}}` }} }}),
@@ -634,8 +654,17 @@ const fwd = startGvisorForwarder({{
 }});
 
 await fwd.discover();
-for (let i = 0; i < 10; i++) {{
+let prevCursor = -1;
+let stagnant = 0;
+for (let i = 0; i < MAX_POLLS; i++) {{
   await fwd.poll();
+  const st = progressState.get({self.container_id!r});
+  const cur = st ? st.cursor : -1;
+  const latest = st ? st.latest : 0;
+  if (cur === prevCursor) stagnant += 1;
+  else {{ stagnant = 0; prevCursor = cur; }}
+  if (st && cur >= latest && stagnant >= 1) break;
+  if (stagnant >= 3) break;
 }}
 fwd.stop();
 console.log('MERGED_STATS:', JSON.stringify(db.stats()));
