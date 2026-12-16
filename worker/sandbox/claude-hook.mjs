@@ -720,6 +720,7 @@ try {
           kind: 'hook_state_reset',
           reason: 'state_dir_missing_on_409',
           server_offset: body.size,
+          recorded_at_ms: Date.now(),
         });
         delivered = false;
       }

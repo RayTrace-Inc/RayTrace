@@ -1,0 +1,35 @@
+/**
+ * Persist explicit hook capture disclosures (such as `hook_state_reset` after
+ * `/tmp/raytace-claude` state loss and `409` offset recovery) into evidence.db
+ * so they are queryable and reported by `captureHealth()`.
+ */
+export function recordHookEvents(db, { sandboxId, containerId = null, agentSessionId = null, events = [] } = {}) {
+  if (!db || !sandboxId || !Array.isArray(events) || !events.length) return 0;
+  let recorded = 0;
+  let fallbackSeq = 1;
+  for (const ev of events) {
+    if (!ev || ev.kind !== 'hook_state_reset') continue;
+    const serverOffset = Number.isInteger(Number(ev.server_offset)) && Number(ev.server_offset) >= 0
+      ? Number(ev.server_offset)
+      : fallbackSeq++;
+    const recordedAt = Number.isFinite(Number(ev.recorded_at_ms))
+      ? Number(ev.recorded_at_ms)
+      : Date.now();
+    const id = db.recordCaptureEvent({
+      containerId: containerId || sandboxId,
+      projectId: sandboxId,
+      raw: {
+        kind: 'hook_state_reset',
+        source_instance_id: 'claude-hook',
+        source_connection_id: typeof agentSessionId === 'string' && agentSessionId ? agentSessionId : sandboxId,
+        event_id: serverOffset,
+        recorded_at_ms: recordedAt,
+        reason: typeof ev.reason === 'string' ? ev.reason : 'state_dir_missing_on_409',
+        server_offset: serverOffset,
+        agent_session_id: agentSessionId ?? null,
+      },
+    });
+    if (id) recorded += 1;
+  }
+  return recorded;
+}

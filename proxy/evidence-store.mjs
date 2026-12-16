@@ -665,7 +665,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
         checkpoints.push(...q('SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=?').all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
-        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected')").all(box).map(r=>JSON.parse(r.payload_json)));
+        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','hook_state_reset')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
       return captureHealth({sessionId,streams,checkpoints,events,since,until,now});
     },

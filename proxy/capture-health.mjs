@@ -19,8 +19,8 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
   const markers=events.filter(e=>Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to);
-  base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null}));
-  if(markers.some(e=>['collection_gap','collection_error'].includes(e.kind))) base.history='gaps_detected';
+  base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
+  if(markers.some(e=>['collection_gap','collection_error','hook_state_reset'].includes(e.kind))) base.history='gaps_detected';
   else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
     // Every stream overlapping the interval must be forwarded through its

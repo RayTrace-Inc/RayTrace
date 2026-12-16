@@ -580,93 +580,27 @@ PY
         if settle_seconds > 0:
             time.sleep(settle_seconds)
 
-        # Merge gVisor runtime events from viewer.py (:8798) into evidence.db using RayTrace's own gvisor-forwarder.mjs
+        # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
         merge_script = f"""
 /usr/local/bin/node --disable-warning=ExperimentalWarning --input-type=module <<'EOF'
 import {{ readFileSync }} from 'node:fs';
 import {{ openEvidenceStore }} from '/opt/raytrace-src/proxy/evidence-store.mjs';
-import {{ startGvisorForwarder, sandboxFactPage }} from '/opt/raytrace-src/proxy/gvisor-forwarder.mjs';
-import {{ ingestExecutions, attributeLateProcesses }} from '/opt/raytrace-src/proxy/runtime-attribution.mjs';
+import {{ exportSandboxEvidence }} from '/opt/raytrace-src/proxy/microvm-export.mjs';
 import {{ viewerTokenFor }} from '/opt/raytrace-src/proxy/request-policy.mjs';
 
 const apiToken = readFileSync('/var/lib/raytace/data/api-token', 'utf8').trim();
 const vToken = viewerTokenFor(apiToken);
 const db = openEvidenceStore('/var/lib/raytace/data/evidence.db');
 
-const recordExit = (row) => db.recordProcessExit({{
-  containerId: row.container_id,
-  projectId: row.session_id ?? null,
-  raw: row.raw,
-  endedMs: row.ended_ms ?? null,
-  exit_code: row.exit_code ?? null,
-  signal: row.signal ?? null,
-}});
-
-const factCursors = new Map();
-const progressState = new Map();
-const MAX_FACT_PAGES = 500;
-const MAX_POLLS = 500;
-
-const fwd = startGvisorForwarder({{
-  listProjects: async () => [{{
-    id: {self.raytrace_sid!r},
-    name: {f'{self.transport.provider}-{self.session_id[:6]}'!r},
-    container_id: {self.container_id!r},
-    status: 'running',
-  }}],
-  recordCapture: (row) => db.recordCaptureEvent(row),
-  loadCheckpoint: (container, source) => db.captureCheckpoint(container, source),
-  saveProgress: (row) => {{
-    progressState.set(row.containerId, {{
-      cursor: Number(row.cursor) || 0,
-      latest: Number(row.coverage?.latest) || 0,
-    }});
-    return db.saveCaptureProgress(row);
-  }},
-  onPoll: ({{ sessionId, counts }}) => {{ if (counts?.unattributed) return attributeLateProcesses(db, sessionId); }},
-  onSandbox: async ({{ sessionId, containerId }}) => {{
-    let cursor = factCursors.get(containerId) ?? 0;
-    for (let p = 0; p < MAX_FACT_PAGES; p++) {{
-      const page = await fetch(`http://127.0.0.1:8798/facts?container=${{encodeURIComponent(containerId)}}&after=${{cursor}}&limit=1000`, {{
-        headers: {{ authorization: `Bearer ${{vToken}}` }},
-      }}).then((r) => (r.ok ? r.json() : null));
-      if (!page) break;
-      const {{ facts, after }} = sandboxFactPage(page);
-      if (facts.length) db.recordActivityFacts({{ containerId, projectId: sessionId ?? null, facts }});
-      const rawCount = Array.isArray(page.facts) ? page.facts.length : 0;
-      const nextCursor = Number.isInteger(after) && after > cursor ? after : cursor;
-      factCursors.set(containerId, nextCursor);
-      if (rawCount === 0 || nextCursor <= cursor) break;
-      cursor = nextCursor;
-      if (page.next_after == null && rawCount < 1000) break;
-    }}
-  }},
+const status = await exportSandboxEvidence({{
+  db,
   viewerBase: 'http://127.0.0.1:8798',
   fetchImpl: (url, init = {{}}) => fetch(url, {{ ...init, headers: {{ authorization: `Bearer ${{vToken}}` }} }}),
-  ingest: (events, {{ sessionId }}) => ingestExecutions(db, events, {{ sessionId }}),
-  finish: recordExit,
-  finishByProcess: recordExit,
-  lose: (row) => db.loseOpenProcesses({{ containerId: row.container_id, reason: row.reason, raw: row.raw ?? null, ended: row.ended === true }}),
-  descend: ({{ exec, parent_call_id, session_id }}) => {{
-    const started = db.recordProcessStart({{ containerId: exec.container_id, projectId: session_id ?? null, raw: exec.raw, startedMs: exec.timestamp }});
-    if (parent_call_id && started?.eventId) db.attribute({{ toolCallId: parent_call_id, eventId: started.eventId, method: 'inherited', confidence: 'corroborated' }});
-  }},
+  containerId: {self.container_id!r},
+  projectId: {self.raytrace_sid!r},
+  sessionName: {f'{self.transport.provider}-{self.session_id[:6]}'!r},
 }});
-
-await fwd.discover();
-let prevCursor = -1;
-let stagnant = 0;
-for (let i = 0; i < MAX_POLLS; i++) {{
-  await fwd.poll();
-  const st = progressState.get({self.container_id!r});
-  const cur = st ? st.cursor : -1;
-  const latest = st ? st.latest : 0;
-  if (cur === prevCursor) stagnant += 1;
-  else {{ stagnant = 0; prevCursor = cur; }}
-  if (st && cur >= latest && stagnant >= 1) break;
-  if (stagnant >= 3) break;
-}}
-fwd.stop();
+console.log('EXPORT_STATUS:', JSON.stringify(status));
 console.log('MERGED_STATS:', JSON.stringify(db.stats()));
 db.close();
 EOF

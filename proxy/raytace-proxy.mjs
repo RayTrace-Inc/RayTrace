@@ -24,6 +24,7 @@ import { explanationRequest, parseExplanations } from './explanations.mjs';
 import { summaryRequest, parseSummary, resultText, localSummaryRequest, formatLocalSummary, rulesSummaryRequest } from './summaries.mjs';
 import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDescriptions, attributeMarked } from './exec-narrative.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
+import { recordHookEvents } from './hook-events.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
@@ -500,6 +501,10 @@ async function ingestFromSandbox(sandbox, note) {
   if (snapshot) {
     try { db.recordSnapshot({ sessionId: filedUnder, agentSessionId: note.session_id, snapshot }); }
     catch (error) { console.error(`Snapshot for ${filedUnder} could not be recorded: ${error.message}`); }
+  }
+  if (written.path && Array.isArray(note?.events) && note.events.length) {
+    try { recordHookEvents(db, { sandboxId: filedUnder, agentSessionId: note.session_id, events: note.events }); }
+    catch (error) { console.error(`Hook events for ${filedUnder} could not be recorded: ${error.message}`); }
   }
   if (written.path) ingestClaudeCode(written.path, { final: CLAUDE_CODE_FINAL_EVENTS.has(note.hook_event_name) && note.more !== true,
     session: { id: filedUnder, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
