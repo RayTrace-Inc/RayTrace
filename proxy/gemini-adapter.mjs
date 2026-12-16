@@ -82,10 +82,17 @@ export function normalizeGeminiExchange(row) {
   // Responses are not counted. A `functionResponse` is not a call, and counting
   // it shifted the numbering away from the ids the calls had been issued.
   const repeats = new Map();
+  const orphanRepeats = new Map();
   const callSlot = (signature, raw) => {
     const key = `${raw}|${JSON.stringify(signature.args ?? '')}`;
     const slot = repeats.get(key) ?? 0;
     repeats.set(key, slot + 1);
+    return slot;
+  };
+  const orphanSlot = (resp, raw) => {
+    const key = `${raw}|${JSON.stringify(resp.response ?? '')}`;
+    const slot = orphanRepeats.get(key) ?? 0;
+    orphanRepeats.set(key, slot + 1);
     return slot;
   };
 
@@ -107,7 +114,7 @@ export function normalizeGeminiExchange(row) {
           if (index !== -1) queue.splice(index, 1);
         }
         const callId = part.functionResponse.id
-          || (queue?.length ? queue.shift() : stableCallId(scope, callSlot(part.functionResponse, raw), raw, part.functionResponse.response));
+          || (queue?.length ? queue.shift() : stableCallId(scope, orphanSlot(part.functionResponse, raw), raw, part.functionResponse.response));
         const resp = part.functionResponse.response;
         input.push({ type: 'function_call_output', call_id: callId, output: typeof resp === 'string' ? resp : JSON.stringify(resp ?? {}), ...(resp?.error ? { is_error: true } : {}) });
       }
@@ -133,7 +140,8 @@ export function normalizeGeminiExchange(row) {
 
   flushText();
 
-  const sysText = textOf(reqPayload.systemInstruction?.parts);
+  const rawSys = reqPayload.systemInstruction ?? reqPayload.system_instruction;
+  const sysText = typeof rawSys === 'string' ? rawSys : textOf(rawSys?.parts);
   const model = reqPayload.model || (/\/models\/([^/:]+)/.exec(row.route ?? '')?.[1]) || 'gemini';
   const usage = (!arrayStream && resPayload.usageMetadata) ? resPayload.usageMetadata : events.findLast((e) => e?.usageMetadata)?.usageMetadata;
   const metrics = row.metrics ?? (usage ? { input_tokens: usage.promptTokenCount ?? 0, output_tokens: usage.candidatesTokenCount ?? 0, cached_input_tokens: usage.cachedContentTokenCount ?? 0, cost: null } : undefined);
