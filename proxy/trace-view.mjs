@@ -222,7 +222,8 @@ export async function readTraces(db, {
     const shownResults = shownResultsByTrace.get(row.trace_id) || new Set();
     const pendingResults = pendingResultsByTrace.get(row.trace_id) || new Map();
     // rtp- a project's sandbox; rtf- a Playground fork of one (playground.mjs).
-    if (/^rt[pf]-[a-f0-9]{32}$/.test(row.session_id || '')) trace.sandboxId = row.session_id;
+    const sandboxMatch = /^(rt[pf]-[a-f0-9]{32})(?::[0-9a-f-]{36})?$/.exec(row.session_id || '');
+    if (sandboxMatch) trace.sandboxId = sandboxMatch[1];
     if (/^rtf-[a-f0-9]{32}$/.test(row.session_id || '')) trace.forkId = row.session_id;
     shownResultsByTrace.set(row.trace_id, shownResults);
     pendingResultsByTrace.set(row.trace_id, pendingResults);

@@ -2,7 +2,7 @@
 export const sourceStreamId = (sandbox, raw) => raw?.source_instance_id && raw?.source_connection_id
   ? `gvisor:${sandbox}:${raw.source_instance_id}:${raw.source_connection_id}` : `gvisor:${sandbox}`;
 export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now()}) {
-  const applicable=/^rt[pf]-[a-f0-9]{32}$/.test(sessionId ?? '');
+  const applicable=/^rt[pf]-[a-f0-9]{32}(?::[0-9a-f-]{36})?$/.test(sessionId ?? '');
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
   if(!applicable) return base;
   const from=Number(since), to=Number(until);

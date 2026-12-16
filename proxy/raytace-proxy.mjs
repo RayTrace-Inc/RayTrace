@@ -501,8 +501,11 @@ async function ingestFromSandbox(sandbox, note) {
     try { db.recordSnapshot({ sessionId: filedUnder, agentSessionId: note.session_id, snapshot }); }
     catch (error) { console.error(`Snapshot for ${filedUnder} could not be recorded: ${error.message}`); }
   }
+  const agentSessionUuid = typeof note?.session_id === 'string' && /^[0-9a-f-]{36}$/.test(note.session_id)
+    ? note.session_id : null;
+  const sessionKey = agentSessionUuid ? `${filedUnder}:${agentSessionUuid}` : filedUnder;
   if (written.path) ingestClaudeCode(written.path, { final: CLAUDE_CODE_FINAL_EVENTS.has(note.hook_event_name) && note.more !== true,
-    session: { id: filedUnder, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
+    session: { id: sessionKey, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
   return written;
 }
 

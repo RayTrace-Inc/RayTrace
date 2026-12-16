@@ -776,10 +776,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
         JOIN agent_sessions s ON s.id = e.session_id
-        WHERE e.started_at_ms BETWEEN ? AND ? AND s.external_session_id = ?
+        WHERE e.started_at_ms BETWEEN ? AND ?
+          AND (s.external_session_id = ? OR s.external_session_id LIKE ? || ':%')
           AND NOT EXISTS (SELECT 1 FROM runtime_attributions a
             WHERE a.tool_call_id = c.id AND a.status = 'accepted' AND a.method != 'inherited')
-        ORDER BY e.started_at_ms, c.output_index`).all(...TOOL_RESULT_KINDS, startMs, endMs, sessionId);
+        ORDER BY e.started_at_ms, c.output_index`).all(...TOOL_RESULT_KINDS, startMs, endMs, sessionId, sessionId);
       return rows.map((row) => ({ call_id: row.id, external_call_id: row.external_call_id, tool_name: row.tool_name, timestamp: row.started_at_ms,
         args: getPayload(row.arguments_sha), window_start: row.started_at_ms, window_end: row.window_end ?? null }));
     },
@@ -799,9 +800,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         LEFT JOIN runtime_attributions a ON a.tool_call_id = c.id AND a.status = 'accepted'
           AND (a.method = 'marker' OR a.confidence = 'exact')
         LEFT JOIN runtime_events root ON root.id = a.event_id
-        WHERE s.external_session_id = ?`;
+        WHERE (s.external_session_id = ? OR s.external_session_id LIKE ? || ':%')`;
       if (!includeRoots) sql += ' AND a.event_id IS NULL';
-      const params = [sessionId];
+      const params = [sessionId, sessionId];
       if (list) {
         sql += ` AND c.external_call_id IN (${marks(list)})`;
         params.push(...list);
@@ -1478,7 +1479,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const wanted = [...new Set((callIds ?? []).filter((id) => typeof id === 'string' && id))];
       // Scoped like every other per-session read: a trace without a sandbox
       // session has no recorded VM facts, so skip scanning runtime_events.
-      const sandbox = /^rt[pf]-[a-f0-9]{32}$/.test(scope?.sessionId ?? '') ? scope.sessionId : null;
+      const rawSid = typeof scope?.sessionId === 'string' ? scope.sessionId.split(':')[0] : '';
+      const sandbox = /^rt[pf]-[a-f0-9]{32}$/.test(rawSid) ? rawSid : null;
       if (!wanted.length || !sandbox) return new Map();
       const rows = q(`SELECT payload_json FROM runtime_events
         WHERE stream_id IN (SELECT 'facts:' || id FROM runtime_sandboxes WHERE project_id = ?)
