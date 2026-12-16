@@ -61,7 +61,8 @@ export function estimateCost(model, usage) {
   if (!price || !usage) return null;
   const writes = usage.cache_creation;
   const write1h = writes ? num(writes.ephemeral_1h_input_tokens) : 0;
-  const write5m = writes ? num(writes.ephemeral_5m_input_tokens) : num(usage.cache_creation_input_tokens);
+  const hasSplitWrites = writes && (writes.ephemeral_5m_input_tokens != null || writes.ephemeral_1h_input_tokens != null);
+  const write5m = hasSplitWrites ? num(writes.ephemeral_5m_input_tokens) : num(usage.cache_creation_input_tokens);
   const dollars = num(usage.input_tokens) * price.input + write5m * price.input * 1.25 + write1h * price.input * 2
     + num(usage.cache_read_input_tokens) * price.cacheRead + num(usage.output_tokens) * price.output;
   return (dollars / 1_000_000) * (usage.speed === 'fast' ? 2 : 1);
@@ -254,7 +255,8 @@ export function exchangesFromTranscript(lines, { final = false, version = null, 
 
     const last = group.at(-1).message;
     const hasError = group.some((entry) => Boolean(entry.isApiErrorMessage || entry.error));
-    const output = group.flatMap((entry, index) => (entry.message.content ?? []).map((block, part) => outputItem(block, entry.message.id, `${index}.${part}`))).filter(Boolean);
+    const blocksOf = (content) => (Array.isArray(content) ? content : typeof content === 'string' && content ? [{ type: 'text', text: content }] : []);
+    const output = group.flatMap((entry, index) => blocksOf(entry.message.content).map((block, part) => outputItem(block, entry.message.id, `${index}.${part}`))).filter(Boolean);
     const apiError = group.some((entry) => entry.isApiErrorMessage === true);
     const model = apiError ? lastModel ?? last.model ?? null : last.model ?? null;
     if (!apiError && model) lastModel = model;
