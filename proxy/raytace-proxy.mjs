@@ -497,14 +497,14 @@ async function ingestFromSandbox(sandbox, note) {
     return { status: 202, body: { accepted: true } };
   }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
+  if (written.path && Array.isArray(note?.events) && note.events.length) {
+    try { recordHookEvents(db, { sandboxId: filedUnder, agentSessionId: note.session_id, events: note.events }); }
+    catch (error) { console.error(`Hook events for ${filedUnder} could not be recorded: ${error.message}`); }
+  }
   const snapshot = written.path ? sandboxSnapshot(note.snapshot) : null;
   if (snapshot) {
     try { db.recordSnapshot({ sessionId: filedUnder, agentSessionId: note.session_id, snapshot }); }
     catch (error) { console.error(`Snapshot for ${filedUnder} could not be recorded: ${error.message}`); }
-  }
-  if (written.path && Array.isArray(note?.events) && note.events.length) {
-    try { recordHookEvents(db, { sandboxId: filedUnder, agentSessionId: note.session_id, events: note.events }); }
-    catch (error) { console.error(`Hook events for ${filedUnder} could not be recorded: ${error.message}`); }
   }
   if (written.path) ingestClaudeCode(written.path, { final: CLAUDE_CODE_FINAL_EVENTS.has(note.hook_event_name) && note.more !== true,
     session: { id: filedUnder, startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) } });
