@@ -1330,6 +1330,23 @@ const POSITIONAL_SECRETS = [
   { programs: /^cargo$/, takesValue: /^(?:--registry|--config|-C|-Z)$/, find: (w) => (w[0] === 'login' && w[1] && !w[1].startsWith('$') ? [1] : []) },
   // `poetry config http-basic.<repo> USERNAME PASSWORD`.
   { programs: /^poetry$/, takesValue: /^(?:-C|--directory)$/, find: (w) => (w[0] === 'config' && /^http-basic\.[^.\s]+/.test(w[1] ?? '') && w[3] && !w[3].startsWith('$') ? [3] : []) },
+  // `composer config [--global|-g] http-basic.<host> USERNAME PASSWORD` and `bearer.<host> TOKEN`.
+  { programs: /^composer(?:\.phar)?$/i, takesValue: /^(?:-d|--working-dir|-f|--file)$/, find: (w) => {
+    if (w[0] !== 'config') return [];
+    if (/^http-basic\.[^.\s]+/.test(w[1] ?? '') && w[3] && !w[3].startsWith('$')) return [3];
+    if (/^bearer\.[^.\s]+/.test(w[1] ?? '') && w[2] && !w[2].startsWith('$')) return [2];
+    return [];
+  } },
+  // `nuget setApiKey API_KEY`.
+  { programs: /^nuget(?:\.exe)?$/i, takesValue: /^(?:-Source|-ConfigFile|-Verbosity)$/i, find: (w) => (/^setapikey$/i.test(w[0] ?? '') && w[1] && !w[1].startsWith('$') ? [1] : []) },
+  // `snyk auth API_TOKEN`.
+  { programs: /^snyk$/i, takesValue: /^(?:--auth-type|--org|--project-name|--file)$/i, find: (w) => (w[0] === 'auth' && w[1] && !w[1].startsWith('$') ? [1] : []) },
+  // Backblaze B2: `b2 authorize-account KEY_ID APPLICATION_KEY` and `b2 account authorize KEY_ID APPLICATION_KEY`.
+  { programs: /^b2$/i, takesValue: /^(?:--profile|--environment)$/i, find: (w) => {
+    if (w[0] === 'authorize-account' && w[2] && !w[2].startsWith('$')) return [2];
+    if (w[0] === 'account' && w[1] === 'authorize' && w[3] && !w[3].startsWith('$')) return [3];
+    return [];
+  } },
   // `ngrok authtoken TOKEN` and `ngrok config add-authtoken TOKEN`.
   { programs: /^ngrok$/, takesValue: /^(?:--config|--log|--log-format|--region)$/, find: (w) => {
     if (w[0] === 'authtoken' && w[1] && !w[1].startsWith('$')) return [1];
