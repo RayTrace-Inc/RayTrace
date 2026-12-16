@@ -359,7 +359,15 @@ export function matchBatch(execEvents, candidates, options = {}) {
       if (!inTimeWindow(c, exec, { windowMs, margin })) continue;
       const score = similarity(exec.command, c.args);
       if (score < MATCH_THRESHOLD) continue;
-      const edge = { ei, cj, score, closeness: lengthCloseness(exec.command, c.args), dist: candidateDistance(c, exec.timestamp) };
+      const refTs = Number.isFinite(c.window_start) ? c.window_start : c.timestamp;
+      const edge = {
+        ei,
+        cj,
+        score,
+        closeness: lengthCloseness(exec.command, c.args),
+        dist: candidateDistance(c, exec.timestamp),
+        afterProposal: Number.isFinite(refTs) ? exec.timestamp >= refTs : false,
+      };
       execAdj[ei].push(edge);
       candAdj[cj].push(edge);
     }
@@ -419,7 +427,7 @@ export function matchBatch(execEvents, candidates, options = {}) {
     }
     const K = BigInt(Math.max(L, R));
     const scale4 = K * K * K + 1n;
-    const scale3 = (K * (BigInt(Math.ceil(maxDist * 1000)) + 1n) + 1n) * scale4;
+    const scale3 = (K * (BigInt(Math.ceil(maxDist * 1000)) * 2n + 2n) + 1n) * scale4;
     const scale2 = (K * BigInt(R) + 1n) * scale3;
     const scale1 = (K * 1_000_000n + 1n) * scale2;
 
@@ -428,7 +436,7 @@ export function matchBatch(execEvents, candidates, options = {}) {
     const grid = Array.from({ length: L }, () => new Array(R));
     for (const { li, lj, edge } of edges) {
       const w5 = BigInt((L - li) * (R - lj));
-      const w4 = BigInt(Math.round((maxDist - edge.dist) * 1000));
+      const w4 = BigInt(Math.round((maxDist - edge.dist) * 1000)) * 2n + (edge.afterProposal ? 1n : 0n);
       const w3 = BigInt(windowRank[lj]);
       const w2 = BigInt(Math.round(edge.closeness * 1_000_000));
       const w1 = BigInt(Math.round(edge.score * 1_000_000_000));
@@ -441,20 +449,44 @@ export function matchBatch(execEvents, candidates, options = {}) {
     const bestPairs = maxWeightAssignment(matrix);
     const bestEvTotal = bestPairs.reduce((sum, [li, lj]) => sum + evMatrix[li][lj], 0n);
 
-    // If two or more candidates can be swapped/reassigned for the exact same
-    // observable evidence weight (breaking ties only via arbitrary array order
-    // w5), withhold those ambiguous pairs rather than asserting a confident owner.
+    // O(L * R) fast path: if two rows (executions) or two columns (candidate
+    // calls) carry identical evidence weights across the component, any
+    // assignment touching them can be swapped with zero weight change, so it
+    // is provably ambiguous without re-solving Hungarian.
+    const rowCounts = new Map();
+    const rowKeys = new Array(L);
+    for (let li = 0; li < L; li++) {
+      const key = evMatrix[li].join(',');
+      rowKeys[li] = key;
+      rowCounts.set(key, (rowCounts.get(key) ?? 0) + 1);
+    }
+    const colCounts = new Map();
+    const colKeys = new Array(R);
+    for (let lj = 0; lj < R; lj++) {
+      const col = new Array(L);
+      for (let li = 0; li < L; li++) col[li] = evMatrix[li][lj];
+      const key = col.join(',');
+      colKeys[lj] = key;
+      colCounts.set(key, (colCounts.get(key) ?? 0) + 1);
+    }
+
+    // Withhold any pair (li, lj) that is not uniquely forced across all
+    // maximum-weight assignments of observable evidence (checking both sides:
+    // multiple calls competing for one process AND multiple processes competing
+    // for one call).
     for (const [li, lj] of bestPairs) {
       const edge = grid[li][lj];
       if (!edge) continue;
-      if (R >= 2) {
+      if (rowCounts.get(rowKeys[li]) > 1 || colCounts.get(colKeys[lj]) > 1) {
+        continue;
+      }
+      if (L >= 2 || R >= 2) {
         const saved = evMatrix[li][lj];
         evMatrix[li][lj] = 0n;
         const altPairs = maxWeightAssignment(evMatrix);
         evMatrix[li][lj] = saved;
         const altEvTotal = altPairs.reduce((sum, [ai, aj]) => sum + evMatrix[ai][aj], 0n);
-        const altForLi = altPairs.find(([ai]) => ai === li)?.[1];
-        if (altEvTotal === bestEvTotal && altForLi !== undefined && altForLi !== lj) {
+        if (altEvTotal === bestEvTotal) {
           continue;
         }
       }
