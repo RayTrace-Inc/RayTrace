@@ -240,6 +240,13 @@ export function matchExecutionToCall(execEvent, candidates, { windowMs = DEFAULT
       || newerWindow(x.c, y.c)
       || x.dist - y.dist);
 
+  if (scored.length >= 2) {
+    const [a, b] = scored;
+    if (a.score === b.score && a.closeness === b.closeness
+        && newerWindow(a.c, b.c) === 0 && a.dist === b.dist) {
+      return null;
+    }
+  }
   if (scored.length) return formatMatch(scored[0].c, scored[0].score);
 
   // No candidate's argument text matches well enough — this is deliberately
@@ -417,6 +424,7 @@ export function matchBatch(execEvents, candidates, options = {}) {
     const scale1 = (K * 1_000_000n + 1n) * scale2;
 
     const matrix = Array.from({ length: L }, () => new Array(R).fill(0n));
+    const evMatrix = Array.from({ length: L }, () => new Array(R).fill(0n));
     const grid = Array.from({ length: L }, () => new Array(R));
     for (const { li, lj, edge } of edges) {
       const w5 = BigInt((L - li) * (R - lj));
@@ -424,13 +432,33 @@ export function matchBatch(execEvents, candidates, options = {}) {
       const w3 = BigInt(windowRank[lj]);
       const w2 = BigInt(Math.round(edge.closeness * 1_000_000));
       const w1 = BigInt(Math.round(edge.score * 1_000_000_000));
-      matrix[li][lj] = w1 * scale1 + w2 * scale2 + w3 * scale3 + w4 * scale4 + w5;
+      const evWeight = w1 * scale1 + w2 * scale2 + w3 * scale3 + w4 * scale4;
+      evMatrix[li][lj] = evWeight;
+      matrix[li][lj] = evWeight + w5;
       grid[li][lj] = edge;
     }
 
-    for (const [li, lj] of maxWeightAssignment(matrix)) {
+    const bestPairs = maxWeightAssignment(matrix);
+    const bestEvTotal = bestPairs.reduce((sum, [li, lj]) => sum + evMatrix[li][lj], 0n);
+
+    // If two or more candidates can be swapped/reassigned for the exact same
+    // observable evidence weight (breaking ties only via arbitrary array order
+    // w5), withhold those ambiguous pairs rather than asserting a confident owner.
+    for (const [li, lj] of bestPairs) {
       const edge = grid[li][lj];
-      if (edge) results.set(unmatchedExecs[compE[li]].id, formatMatch(remaining[compC[lj]], edge.score));
+      if (!edge) continue;
+      if (R >= 2) {
+        const saved = evMatrix[li][lj];
+        evMatrix[li][lj] = 0n;
+        const altPairs = maxWeightAssignment(evMatrix);
+        evMatrix[li][lj] = saved;
+        const altEvTotal = altPairs.reduce((sum, [ai, aj]) => sum + evMatrix[ai][aj], 0n);
+        const altForLi = altPairs.find(([ai]) => ai === li)?.[1];
+        if (altEvTotal === bestEvTotal && altForLi !== undefined && altForLi !== lj) {
+          continue;
+        }
+      }
+      results.set(unmatchedExecs[compE[li]].id, formatMatch(remaining[compC[lj]], edge.score));
     }
   }
   return results;
