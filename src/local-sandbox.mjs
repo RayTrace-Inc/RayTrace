@@ -25,6 +25,7 @@ import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lim
 import { maybeStarPrompt } from './star.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 import { connectScript, localRepo } from './github.mjs';
+import { formatSandboxSessionId } from '../proxy/sandbox-session.mjs';
 
 const say = (line = '') => console.log(line);
 const VM = 'raytrace';
@@ -666,7 +667,8 @@ const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '
 /** The sandbox's Claude Code session ids, from the bridge's transcript copies. */
 function sessionIds(id) {
   const listed = (folder) => { try { return readdirSync(folder).filter((file) => file.endsWith('.jsonl')).map((file) => file.slice(0, -6)); } catch { return []; } };
-  return [...listed(transcripts(id)), ...listed(earlierTranscripts(id))];
+  const raw = [...listed(transcripts(id)), ...listed(earlierTranscripts(id))];
+  return [...new Set([...raw, ...raw.map((sid) => formatSandboxSessionId(id, sid))])];
 }
 
 /**

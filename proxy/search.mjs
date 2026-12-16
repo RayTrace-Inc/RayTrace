@@ -1,3 +1,5 @@
+import { SANDBOX_ID_RE } from './sandbox-session.mjs';
+
 /**
  * Splunk-style search over the derived `search_events` index
  * (proxy/schema/search.sql, filled by evidence-store.mjs).
@@ -333,6 +335,9 @@ function buildWhere(parsed, { fromMs = null, toMs = null, session = null, exclud
         const prefix = `${likeEscape(filter.value.slice(0, -1))}%`;
         clauses.push(`${not}(session_id LIKE ? ESCAPE '\\' OR session_external LIKE ? ESCAPE '\\')`);
         params.push(prefix, prefix);
+      } else if (SANDBOX_ID_RE.test(filter.value)) {
+        clauses.push(`${not}(session_id = ? OR session_external = ? OR session_external LIKE ? || ':%')`);
+        params.push(filter.value, filter.value, filter.value);
       } else {
         clauses.push(`${not}(session_id = ? OR session_external = ?)`);
         params.push(filter.value, filter.value);
@@ -343,7 +348,15 @@ function buildWhere(parsed, { fromMs = null, toMs = null, session = null, exclud
       clauses[clauseIndex] = `COALESCE(${clauses[clauseIndex]}, 1)`;
     }
   }
-  if (session != null) { clauses.push('(session_id = ? OR session_external = ?)'); params.push(session, session); }
+  if (session != null) {
+    if (SANDBOX_ID_RE.test(session)) {
+      clauses.push("(session_id = ? OR session_external = ? OR session_external LIKE ? || ':%')");
+      params.push(session, session, session);
+    } else {
+      clauses.push('(session_id = ? OR session_external = ?)');
+      params.push(session, session);
+    }
+  }
   if (fromMs != null) { clauses.push('ts_ms >= ?'); params.push(fromMs); }
   if (toMs != null) { clauses.push('ts_ms <= ?'); params.push(toMs); }
   return { where: clauses.length ? clauses.join(' AND ') : '1=1', params };
@@ -583,7 +596,15 @@ export function topFailureSignatures(db, { fromMs = null, toMs = null, session =
   const params = [];
   if (fromMs != null) { clauses.push('ts_ms >= ?'); params.push(fromMs); }
   if (toMs != null) { clauses.push('ts_ms <= ?'); params.push(toMs); }
-  if (session) { clauses.push('(session_id = ? OR session_external = ?)'); params.push(session, session); }
+  if (session) {
+    if (SANDBOX_ID_RE.test(session)) {
+      clauses.push("(session_id = ? OR session_external = ? OR session_external LIKE ? || ':%')");
+      params.push(session, session, session);
+    } else {
+      clauses.push('(session_id = ? OR session_external = ?)');
+      params.push(session, session);
+    }
+  }
   const rows = db.prepare(`WITH filtered AS (
       SELECT rowid, failure_signature, signature_label, ts_ms, tool_name, exit_code, turn_id, external_call_id
       FROM search_events WHERE ${clauses.join(' AND ')}

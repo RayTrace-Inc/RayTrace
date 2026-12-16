@@ -9,8 +9,7 @@ import { redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { registry } from './local-sandbox.mjs';
 import { paths } from './paths.mjs';
 import { safeOneLine as oneLine, visibleControls } from './text-safe.mjs';
-
-const SANDBOX_ID = /^rt[pf]-[a-f0-9]{32}$/;
+import { sandboxIdFromSession } from '../proxy/sandbox-session.mjs';
 
 export class TracesUsageError extends Error {
   constructor(message) {
@@ -108,8 +107,8 @@ export function tracesCommand({ sandbox = null, limit = 20, json = false, dbPath
   let total = 0;
   let rows = [];
   try {
-    const where = sessionFilter ? 'WHERE (s.external_session_id = ? OR s.id = ?)' : '';
-    const params = sessionFilter ? [sessionFilter, sessionFilter] : [];
+    const where = sessionFilter ? "WHERE (s.external_session_id = ? OR s.external_session_id LIKE ? || ':%' OR s.id = ?)" : '';
+    const params = sessionFilter ? [sessionFilter, sessionFilter, sessionFilter] : [];
     total = store.db.prepare(`SELECT COUNT(*) AS n FROM agent_turns t JOIN agent_sessions s ON s.id = t.session_id ${where}`).get(...params).n;
     rows = store.db.prepare(`SELECT t.id, t.session_id, t.started_at_ms, t.ended_at_ms, t.status,
         s.external_session_id, p.content AS prompt_json,
@@ -139,7 +138,7 @@ export function tracesCommand({ sandbox = null, limit = 20, json = false, dbPath
     if (row.prompt_json) {
       try { promptRaw = JSON.parse(row.prompt_json); } catch { promptRaw = row.prompt_json; }
     }
-    const sandboxId = SANDBOX_ID.test(row.external_session_id || '') ? row.external_session_id : null;
+    const sandboxId = sandboxIdFromSession(row.external_session_id || '');
     const item = {
       id: row.id,
       started_at: new Date(row.started_at_ms).toISOString(),

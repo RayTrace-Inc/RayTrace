@@ -1,4 +1,5 @@
 import { captureHealth, sourceStreamId } from './capture-health.mjs';
+import { SANDBOX_ID_RE, parseSandboxSessionId, sandboxIdFromSession } from './sandbox-session.mjs';
 /**
  * RayTrace storage layer over the evidence database (proxy/schema/*.sql,
  * created and verified by init-evidence-db.mjs). This module is the only
@@ -205,6 +206,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   const selectSnapshotPaths = q(`SELECT changes_json FROM workspace_snapshots
     WHERE call_id = ? AND (session_id IN (?, ?) OR agent_session_id IN (?, ?))
     ORDER BY taken_at_ms DESC LIMIT 1`);
+  const selectCompoundSnapshotPaths = q(`SELECT changes_json FROM workspace_snapshots
+    WHERE call_id = ? AND session_id = ? AND (agent_session_id = ? OR agent_session_id IS NULL)
+    ORDER BY taken_at_ms DESC LIMIT 1`);
 
   function indexCall(callPk) {
     const row = selectCallForIndex.get(callPk);
@@ -226,7 +230,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     if (row.external_call_id) {
       const sessA = row.external_session_id ?? '';
       const sessB = row.session_id ?? '';
-      const snap = fromJson(selectSnapshotPaths.get(row.external_call_id, sessA, sessB, sessA, sessB)?.changes_json ?? null);
+      const parsed = parseSandboxSessionId(sessA);
+      const snapRow = parsed.sandboxId && parsed.agentSessionId
+        ? selectCompoundSnapshotPaths.get(row.external_call_id, parsed.sandboxId, parsed.agentSessionId)
+        : selectSnapshotPaths.get(row.external_call_id, sessA, sessB, sessA, sessB);
+      const snap = fromJson(snapRow?.changes_json ?? null);
       for (const change of snap?.changes ?? []) if (change?.path) files.add(change.path);
     }
     const observedMs = Number.isFinite(proc?.first_seen_ms) && Number.isFinite(proc?.exited_at_ms) ? proc.exited_at_ms - proc.first_seen_ms : null;
@@ -660,7 +668,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return transaction(() => recordEvent({sandboxId: ensureSandbox(containerId, projectId), raw}));
     },
     captureHealth(sessionId, {since, until, now} = {}) {
-      const boxes = q("SELECT id FROM runtime_sandboxes WHERE project_id=? OR id IN (SELECT sandbox_id FROM runtime_capture_streams WHERE json_extract(body_json,'$.session_id')=?)").all(sessionId,sessionId).map(r=>r.id);
+      const lookupId = sandboxIdFromSession(sessionId) ?? sessionId;
+      const boxes = q("SELECT id FROM runtime_sandboxes WHERE project_id=? OR id IN (SELECT sandbox_id FROM runtime_capture_streams WHERE json_extract(body_json,'$.session_id')=?)").all(lookupId,lookupId).map(r=>r.id);
       const streams=[], checkpoints=[], events=[];
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
@@ -865,8 +874,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
     /** Every snapshot of one agent session filed under `sessionId`, oldest first. */
     snapshotsForAgentSession({ sessionId, agentSessionId }) {
+      const baseSandbox = sandboxIdFromSession(sessionId) ?? sessionId;
       return q(`SELECT taken_on, call_id, commit_sha, parent_sha, changed, taken_at_ms FROM workspace_snapshots
-        WHERE session_id = ? AND agent_session_id = ? ORDER BY taken_at_ms`).all(sessionId, agentSessionId)
+        WHERE session_id = ? AND agent_session_id = ? ORDER BY taken_at_ms`).all(baseSandbox, agentSessionId)
         .map((row) => ({ taken_on: row.taken_on, call_id: row.call_id, commit: row.commit_sha, parent: row.parent_sha ?? null,
           changed: row.changed === 1, taken_at_ms: row.taken_at_ms }));
     },
@@ -879,8 +889,14 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         WHERE call_id IN (${marks(list)})`;
       const params = [...list];
       if (sessionId) {
-        sql += ' AND (session_id = ? OR agent_session_id = ?)';
-        params.push(sessionId, sessionId);
+        const parsed = parseSandboxSessionId(sessionId);
+        if (parsed.sandboxId && parsed.agentSessionId) {
+          sql += ' AND ((session_id = ? AND (agent_session_id = ? OR agent_session_id IS NULL)) OR session_id = ?)';
+          params.push(parsed.sandboxId, parsed.agentSessionId, sessionId);
+        } else {
+          sql += ' AND (session_id = ? OR agent_session_id = ?)';
+          params.push(sessionId, sessionId);
+        }
       }
       sql += ' ORDER BY taken_at_ms';
       const rows = q(sql).all(...params);
@@ -1170,7 +1186,13 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const parents = sessionIds.map(() => '?').join(',');
       const forks = q(`SELECT id FROM lab_experiments WHERE kind = 'fork' AND json_extract(body_json, '$.parent') IN (${parents})`)
         .all(...sessionIds).map((row) => row.id);
-      const externalIds = [...sessionIds, ...forks];
+      const baseExternalIds = [...new Set([...sessionIds, ...forks])];
+      const sandboxBases = baseExternalIds.filter((id) => SANDBOX_ID_RE.test(id));
+      const compoundMatches = sandboxBases.length
+        ? q(`SELECT DISTINCT external_session_id AS id FROM agent_sessions WHERE ${sandboxBases.map(() => `external_session_id LIKE ? || ':%'`).join(' OR ')}`)
+            .all(...sandboxBases).map((row) => row.id)
+        : [];
+      const externalIds = [...new Set([...baseExternalIds, ...compoundMatches])];
       const marks = externalIds.map(() => '?').join(',');
       // Runtime events, syscalls and their classifications are append-only
       // (schema/runtime_evidence.sql, classification.sql):
@@ -1479,8 +1501,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const wanted = [...new Set((callIds ?? []).filter((id) => typeof id === 'string' && id))];
       // Scoped like every other per-session read: a trace without a sandbox
       // session has no recorded VM facts, so skip scanning runtime_events.
-      const rawSid = typeof scope?.sessionId === 'string' ? scope.sessionId.split(':')[0] : '';
-      const sandbox = /^rt[pf]-[a-f0-9]{32}$/.test(rawSid) ? rawSid : null;
+      const sandbox = sandboxIdFromSession(scope?.sessionId ?? '');
       if (!wanted.length || !sandbox) return new Map();
       const rows = q(`SELECT payload_json FROM runtime_events
         WHERE stream_id IN (SELECT 'facts:' || id FROM runtime_sandboxes WHERE project_id = ?)

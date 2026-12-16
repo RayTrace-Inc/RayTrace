@@ -20,6 +20,7 @@ import { evaluateCallEgressViolations, loadEgressPolicy, refusedByPolicy } from 
 import { checkTestClaims } from './test-claims.mjs';
 import { normalizeGeminiExchange } from './gemini-adapter.mjs';
 import { normalizeOpenCodeExchange } from './opencode-adapter.mjs';
+import { sandboxIdFromSession } from './sandbox-session.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = String(name ?? '').toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -222,9 +223,9 @@ export async function readTraces(db, {
     const shownResults = shownResultsByTrace.get(row.trace_id) || new Set();
     const pendingResults = pendingResultsByTrace.get(row.trace_id) || new Map();
     // rtp- a project's sandbox; rtf- a Playground fork of one (playground.mjs).
-    const sandboxMatch = /^(rt[pf]-[a-f0-9]{32})(?::[0-9a-f-]{36})?$/.exec(row.session_id || '');
-    if (sandboxMatch) trace.sandboxId = sandboxMatch[1];
-    if (/^rtf-[a-f0-9]{32}$/.test(row.session_id || '')) trace.forkId = row.session_id;
+    const resolvedSandbox = sandboxIdFromSession(row.session_id || '');
+    if (resolvedSandbox) trace.sandboxId = resolvedSandbox;
+    if (resolvedSandbox?.startsWith('rtf-')) trace.forkId = resolvedSandbox;
     shownResultsByTrace.set(row.trace_id, shownResults);
     pendingResultsByTrace.set(row.trace_id, pendingResults);
     if(turnId) {

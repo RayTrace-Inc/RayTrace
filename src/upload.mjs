@@ -18,6 +18,7 @@ import { ask, interactive } from './prompt.mjs';
 import { registry, resolveLocalSandboxId } from './local-sandbox.mjs';
 import { paths } from './paths.mjs';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
+import { belongsToAnySandbox, sandboxIdFromSession } from '../proxy/sandbox-session.mjs';
 
 const say = (line = '') => console.log(line);
 const API = 'https://api.raytracer.si';
@@ -67,9 +68,9 @@ export function keepOnlySandbox(plain, keep) {
     db.prepare('UPDATE agent_sessions SET external_session_id = ? WHERE external_session_id IS NULL').run(scratch);
     db.prepare('UPDATE runtime_sandboxes SET project_id = ? WHERE project_id IS NULL').run(scratch);
     const sessionOthers = db.prepare('SELECT DISTINCT external_session_id AS id FROM agent_sessions')
-      .all().map((row) => row.id).filter((id) => !keepIds.includes(id));
+      .all().map((row) => row.id).filter((id) => !belongsToAnySandbox(id, keepIds));
     const boxOthers = db.prepare('SELECT DISTINCT project_id AS id FROM runtime_sandboxes')
-      .all().map((row) => row.id).filter((id) => !keepIds.includes(id));
+      .all().map((row) => row.id).filter((id) => !belongsToAnySandbox(id, keepIds));
     others = [...new Set([...sessionOthers, ...boxOthers])];
   } finally { db.close(); }
   const store = openEvidenceStore(plain);
@@ -88,12 +89,13 @@ export function keepOnlySandbox(plain, keep) {
       compact.exec(`DELETE FROM call_assessments WHERE call_id IS NULL
         OR call_id NOT IN (SELECT external_call_id FROM agent_tool_calls WHERE external_call_id IS NOT NULL)`);
       if (keepIds.length) {
-        const marks = keepIds.map(() => '?').join(',');
+        const keepRoots = [...new Set([...keepIds, ...keepIds.map((id) => sandboxIdFromSession(id)).filter(Boolean)])];
+        const marks = keepRoots.map(() => '?').join(',');
         compact.prepare(`DELETE FROM lab_experiments WHERE
           (exchange_id IS NULL OR exchange_id NOT IN (SELECT id FROM agent_exchanges))
           AND NOT (kind IS NOT NULL AND kind = 'fork' AND json_extract(body_json, '$.parent') IS NOT NULL AND json_extract(body_json, '$.parent') IN (${marks}))`)
-          .run(...keepIds);
-        compact.prepare(`DELETE FROM workspace_snapshots WHERE session_id NOT IN (${marks})`).run(...keepIds);
+          .run(...keepRoots);
+        compact.prepare(`DELETE FROM workspace_snapshots WHERE session_id NOT IN (${marks})`).run(...keepRoots);
       } else {
         compact.exec('DELETE FROM lab_experiments');
         compact.exec('DELETE FROM workspace_snapshots');
@@ -117,7 +119,7 @@ export function sandboxStats(plain, sandboxId) {
       SELECT COUNT(DISTINCT e.id) AS exchanges, COUNT(DISTINCT e.turn_id) AS turns,
         MIN(e.started_at_ms) AS first, MAX(e.started_at_ms) AS last
       FROM agent_sessions s LEFT JOIN agent_exchanges e ON e.session_id = s.id
-      WHERE s.external_session_id = ?`).get(sandboxId);
+      WHERE s.external_session_id = ? OR s.external_session_id LIKE ? || ':%'`).get(sandboxId, sandboxId);
     return { exchanges: row.exchanges ?? 0, turns: row.turns ?? 0, first: row.first ?? null, last: row.last ?? null };
   } finally { db.close(); }
 }
