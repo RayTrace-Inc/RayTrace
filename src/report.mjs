@@ -154,8 +154,8 @@ const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@
 // backslashes the value started on a character the pattern could not consume and
 // the password stayed in the report. `\\*["\']` now matches a quote together with
 // the run in front of it, so the value can start at the quote at either depth.
-const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u(?:\s*=\s*|\s*)|--user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
-const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U(?:\s*=\s*|\s*)|--proxy-user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{1,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const BASIC_AUTH = /((?:^|[\s"\'`])(?:-u(?:\s*=\s*|\s*)|--user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{0,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
+const CURL_PROXY_AUTH = /((?:^|[\s"\'`])(?:-U(?:\s*=\s*|\s*)|--proxy-user(?:\s*=\s*|\s+|(?=["\'`])))(?:\\*["\'])?[^\s:"\'`\\]{0,128}:)(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
 const CURL_CERT_PASS = /((?:^|[\s"\'`])(?:-E|--cert|--proxy-cert)(?:\s*=\s*|\s*)(?:\\*["\'])?(?:[A-Za-z]:[\\/](?:[^\s:"\'`\\]|\\+(?!["'])){1,128}:|(?![A-Za-z]:[\\/])(?:[^\s:"\'`\\]|\\+(?!["'])){1,128}:))(?!\\*["\']?\$)(?!\\*["\']?\[REDACTED)(?:[^\s"\'`\\]|\\+(?!\\*["\'])){1,256}/g;
 const CURL_CERT_COMMAND = /(?:^|[(\"'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?curl(?:\.exe)?(?=["']?(?:\s|$))/;
 function maskCurlCertSegments(line, onMask) {
