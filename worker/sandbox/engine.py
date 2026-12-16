@@ -1158,26 +1158,28 @@ class Engine(threading.Thread):
         box.raw.append({'rule': rule, 'syscall': name, 'errno': errno, 'at_ns': at_ns, 'who': who})
         if rule in ('remove', 'rename') and not who.get('own'):
             outside_targets = self.named_outside(who, event.get('cwd'))
-            if outside_targets:
-                if errno in REFUSED:
-                    basis = {'syscall': name, 'errno': REFUSED[errno], 'path_from': 'argv',
-                             'resolution': 'argv_lexical', 'resolved_verified': False, 'outside_workspace': True,
-                             'note': 'gVisor does not report the path of this call; outside target inferred from process argv'}
-                    for out_path in outside_targets:
-                        self.fact(box, 'file', (out_path, 'attempted', name), who,
-                                  {'path': out_path, 'guard': 'outside_workspace', 'effect': 'attempted',
-                                   'certainty': 'attempted', 'intent': 'delete' if rule == 'remove' else 'rename',
-                                   'basis': basis}, at_ns)
-                    return
-                if not errno:
-                    effect = 'deleted' if rule == 'remove' else 'renamed'
-                    basis = {'syscall': name, 'path_from': 'argv', 'resolution': 'argv_lexical',
-                             'resolved_verified': False, 'outside_workspace': True,
-                             'note': 'gVisor does not report the path of this call; outside target inferred from process argv'}
-                    for out_path in outside_targets:
-                        self.fact(box, 'file', (out_path, effect), who,
-                                  {'path': out_path, 'guard': 'outside_workspace', 'effect': effect,
-                                   'certainty': 'possible', 'basis': basis}, at_ns)
+            if outside_targets and (not errno or errno in REFUSED):
+                # A numbered syscall carries no path. Only infer one outside operand
+                # for a matching utility. An interpreter's script is not a target.
+                argv = who.get('argv') or []
+                utility = posixpath.basename(argv[0]) if argv else ''
+                expected = ('rm', 'unlink', 'rmdir') if rule == 'remove' else ('mv',)
+                target = outside_targets[0] if len(outside_targets) == 1 and utility in expected else None
+                basis = {'syscall': name, 'resolved_verified': False}
+                if target:
+                    basis.update(path_from='argv', resolution='argv_lexical', outside_workspace=True,
+                                 note='Outside operand inferred from argv. The syscall did not report a path.')
+                else:
+                    basis.update(resolution='unknown', note='The syscall did not identify which path was affected.')
+                effect = 'deleted' if rule == 'remove' else 'renamed'
+                body = {'path': target, 'guard': 'outside_workspace' if target else None,
+                        'certainty': 'possible', 'effect': effect, 'basis': basis}
+                if errno:
+                    basis['errno'] = REFUSED[errno]
+                    body.update(effect='attempted', certainty='attempted',
+                                intent='delete' if rule == 'remove' else 'rename')
+                self.fact(box, 'file', (target or '', body['effect'], name, errno), who, body, at_ns)
+                return
         if errno not in REFUSED or rule == 'mkdir':
             return
         # The process's own arguments, as gVisor reported them at exec, may name

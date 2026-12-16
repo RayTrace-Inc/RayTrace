@@ -148,6 +148,28 @@ class TestEngineAttributionAndOutsideWrites(unittest.TestCase):
         self.assertEqual(mv_fact['certainty'], 'possible')
         self.assertEqual(mv_fact['basis']['resolution'], 'argv_lexical')
 
+    def test_pathless_syscall_does_not_credit_each_argument(self):
+        for argv in (['python3', '/tmp/helper.py', '/tmp/target'],
+                     ['python3', '/tmp/helper.py'], ['rm', '/tmp/a', '/tmp/b'],
+                     ['mv', '/tmp/a', '/tmp/b']):
+            for errno in (0, 13):
+                with self.subTest(argv=argv, errno=errno):
+                    eng = _make_engine()
+                    box = rt_engine.Sandbox('d' * 64)
+                    box.processes[201] = {'start_ns': '100', 'ppid': 1, 'name': argv[0],
+                                          'argv': argv, 'call_id': 'toolu_1', 'own': False}
+                    eng.numbered_call(box, {
+                        'pid': 201, 'ppid': 1, 'sysno': 276 if argv[0] == 'mv' else 35,
+                        'errno': errno, 'timestamp_ns': '2000', 'cwd': '/workspace',
+                    })
+                    fact, = eng.facts.values()
+                    self.assertIsNone(fact['path'])
+                    self.assertNotIn('outside_workspace', fact['basis'])
+                    self.assertEqual(fact['basis']['resolution'], 'unknown')
+                    self.assertEqual(fact['call_id'], 'toolu_1')
+                    self.assertEqual(fact['effect'], 'attempted' if errno else
+                                     ('renamed' if argv[0] == 'mv' else 'deleted'))
+
     def test_narrow_noise_filter_preserves_user_config_and_local_while_ignoring_virtual_and_harness(self):
         eng = _make_engine()
         box = rt_engine.Sandbox('e' * 64)
