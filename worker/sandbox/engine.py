@@ -100,14 +100,21 @@ def bridge_addresses():
             found.add(written)
     return frozenset(found)
 WORKSPACE = '/workspace/'
-# Virtual/runtime paths outside /workspace whose writes are routine OS/harness noise, not agent boundary crossings.
+# Narrow exclusion list for outside-/workspace writes:
+#   - Virtual OS kernel filesystems (/dev, /proc, /sys, /run) where opens are
+#     device/IPC/runtime chatter rather than persistent filesystem writes.
+#   - RayTrace & agent-harness internal runtime state (/etc/raytace, /opt/raytace,
+#     /etc/{claude-code,codex,opencode,hermes}, /tmp/raytace-claude, /tmp/claude-*,
+#     /.claude*, /.raytace/).
+# User directories such as ~/.config, ~/.local, ~/.cache, ~/.gitconfig, and /root
+# are intentionally NOT excluded so legitimate agent modifications remain visible.
 OUTSIDE_WRITE_IGNORE_PREFIXES = (
-    '/dev/', '/proc/', '/sys/', '/run/', '/root/',
+    '/dev/', '/proc/', '/sys/', '/run/',
     '/etc/raytace/', '/etc/claude-code/', '/etc/codex/', '/etc/opencode/', '/etc/hermes/',
     '/opt/raytace', '/tmp/raytace-claude/', '/tmp/claude-',
 )
 OUTSIDE_WRITE_IGNORE_SEGMENTS = (
-    '/.claude/', '/.claude.json', '/.raytace/', '/.cache/', '/.npm/', '/.local/', '/.config/', '/.gitconfig',
+    '/.claude/', '/.claude.json', '/.raytace/',
 )
 # Large, regenerable folders: the same ones the sandbox hook leaves out of its snapshots.
 SKIPPED = frozenset(['node_modules', '.git', '.next', '.vinext', 'dist', 'build', 'out', 'coverage', '.cache', '.turbo',
@@ -125,7 +132,7 @@ SCHEMA = '''
   CREATE INDEX IF NOT EXISTS resolver_calls_at ON resolver_calls (container_id, at_ns);
 '''
 AT_FDCWD = -100
-O_ACCMODE, O_CREAT, O_TRUNC, O_APPEND = 3, 0o100, 0o1000, 0o2000
+O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND = 3, 0o100, 0o200, 0o1000, 0o2000
 REFUSED = {1: 'EPERM', 13: 'EACCES', 30: 'EROFS'}
 ERRNO = {**REFUSED, 2: 'ENOENT', 101: 'ENETUNREACH', 110: 'ETIMEDOUT', 111: 'ECONNREFUSED', 113: 'EHOSTUNREACH', 115: 'EINPROGRESS'}
 EINPROGRESS = 115
@@ -257,6 +264,49 @@ def link_inside(root, path):
         return False
     finally:
         os.close(folder)
+
+
+def symlink_target_outside(root, path):
+    """If workspace-relative `path` is a symlink whose target resolves outside
+    `/workspace/`, return the normalized container destination path; else None."""
+    try:
+        folder = open_inside(root, posixpath.dirname(path), directory=True)
+    except (OSError, ValueError):
+        return None
+    try:
+        name = posixpath.basename(path)
+        info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISLNK(info.st_mode):
+            return None
+        raw_target = os.readlink(name, dir_fd=folder)
+    except OSError:
+        return None
+    finally:
+        os.close(folder)
+    container_dir = posixpath.dirname(WORKSPACE + path)
+    resolved = normalize_posix(raw_target if raw_target.startswith('/') else container_dir + '/' + raw_target)
+    if resolved + '/' == WORKSPACE or resolved.startswith(WORKSPACE):
+        return None
+    return resolved
+
+
+def is_ignored_outside_path(abs_path):
+    """True when an outside-/workspace path belongs to excluded virtual/harness noise."""
+    if not abs_path or not abs_path.startswith('/') or abs_path == '/dev/null':
+        return True
+    if abs_path.startswith(OUTSIDE_WRITE_IGNORE_PREFIXES):
+        return True
+    return any(seg in abs_path for seg in OUTSIDE_WRITE_IGNORE_SEGMENTS)
+
+
+def outside_open_outcome(flags):
+    """Map Linux open(2) write flags to honest (effect, certainty, note) without
+    overclaiming creation from bare O_CREAT or writes from a bare writable open."""
+    if (flags & O_CREAT) and (flags & O_EXCL):
+        return ('created', 'confirmed', 'opened with O_CREAT|O_EXCL; kernel guaranteed new file creation')
+    if flags & O_TRUNC:
+        return ('modified', 'confirmed', 'opened with O_TRUNC; file was truncated at open')
+    return ('opened_for_writing', 'possible', 'opened for writing outside /workspace; creation and bytes written are not verified by host stat')
 
 
 def change(before, after, events, flags):
@@ -1007,23 +1057,41 @@ class Engine(threading.Thread):
         path = project_path(event)
         if path is None or not box.workspace:
             abs_path = observed_path(event)
-            if (writing and not who.get('own') and abs_path and abs_path.startswith('/')
-                    and not abs_path.startswith(OUTSIDE_WRITE_IGNORE_PREFIXES)
-                    and not any(seg in abs_path for seg in OUTSIDE_WRITE_IGNORE_SEGMENTS)
-                    and abs_path != '/dev/null'):
+            if writing and not who.get('own') and not is_ignored_outside_path(abs_path):
                 call = self.calls.get(event.get('sysno'), ('open', 'open'))[0]
-                basis = {'syscall': call, 'flags': flags, 'resolution': 'lexical', 'outside_workspace': True}
+                basis = {'syscall': call, 'flags': flags, 'resolution': 'lexical', 'resolved_verified': False, 'outside_workspace': True}
                 if errno in REFUSED:
                     self.fact(box, 'file', (abs_path, 'attempted', 'write'), who,
                               {'path': abs_path, 'guard': 'outside_workspace', 'effect': 'attempted',
                                'certainty': 'attempted', 'intent': 'write',
                                'basis': {**basis, 'errno': REFUSED[errno]}}, at_ns)
                 elif not errno:
-                    effect = 'created' if (flags & O_CREAT) else 'written'
-                    self.fact(box, 'file', (abs_path, effect), who,
-                              {'path': abs_path, 'guard': 'outside_workspace', 'effect': effect,
-                               'certainty': 'observed', 'basis': basis}, at_ns)
+                    effect, certainty, note = outside_open_outcome(flags)
+                    body = {'path': abs_path, 'guard': 'outside_workspace', 'effect': effect,
+                            'certainty': certainty, 'basis': {**basis, 'note': note}}
+                    if effect == 'opened_for_writing':
+                        body['intent'] = 'write'
+                    self.fact(box, 'file', (abs_path, effect), who, body, at_ns)
             return self.counted(box, who, '(outside the project)', at_ns)
+        # A write through a workspace symlink whose target escapes /workspace/
+        # is never followed by open_inside(), so record the lexical symlink target
+        # explicitly as opened_for_writing (without claiming unverified resolution).
+        if writing and not who.get('own'):
+            escaped = symlink_target_outside(box.workspace, path)
+            if escaped and not is_ignored_outside_path(escaped):
+                call = self.calls.get(event.get('sysno'), ('open', 'open'))[0]
+                basis = {'syscall': call, 'flags': flags, 'resolution': 'symlink_lexical',
+                         'resolved_verified': False, 'via_symlink': path, 'outside_workspace': True,
+                         'note': 'opened for writing via workspace symlink pointing outside /workspace; final resolved destination is not verified by host stat'}
+                if errno in REFUSED:
+                    self.fact(box, 'file', (escaped, 'attempted', 'write'), who,
+                              {'path': escaped, 'guard': 'outside_workspace', 'effect': 'attempted',
+                               'certainty': 'attempted', 'intent': 'write',
+                               'basis': {**basis, 'errno': REFUSED[errno]}}, at_ns)
+                elif not errno:
+                    self.fact(box, 'file', (escaped, 'opened_for_writing'), who,
+                              {'path': escaped, 'guard': 'outside_workspace', 'effect': 'opened_for_writing',
+                               'certainty': 'possible', 'intent': 'write', 'basis': basis}, at_ns)
         guard = box.guarded.get(path)
         top = path.split('/', 1)[0] if '/' in path else '(project root)'
         if guard is None:
@@ -1088,6 +1156,28 @@ class Engine(threading.Thread):
         at_ns = int(event.get('timestamp_ns') or 0) or time.time_ns()
         who, errno = self.who(box, event), event.get('errno', 0)
         box.raw.append({'rule': rule, 'syscall': name, 'errno': errno, 'at_ns': at_ns, 'who': who})
+        if rule in ('remove', 'rename') and not who.get('own'):
+            outside_targets = self.named_outside(who, event.get('cwd'))
+            if outside_targets:
+                if errno in REFUSED:
+                    basis = {'syscall': name, 'errno': REFUSED[errno], 'path_from': 'argv',
+                             'resolution': 'argv_lexical', 'resolved_verified': False, 'outside_workspace': True,
+                             'note': 'gVisor does not report the path of this call; outside target inferred from process argv'}
+                    for out_path in outside_targets:
+                        self.fact(box, 'file', (out_path, 'attempted', name), who,
+                                  {'path': out_path, 'guard': 'outside_workspace', 'effect': 'attempted',
+                                   'certainty': 'attempted', 'intent': 'delete' if rule == 'remove' else 'rename',
+                                   'basis': basis}, at_ns)
+                    return
+                if not errno:
+                    effect = 'deleted' if rule == 'remove' else 'renamed'
+                    basis = {'syscall': name, 'path_from': 'argv', 'resolution': 'argv_lexical',
+                             'resolved_verified': False, 'outside_workspace': True,
+                             'note': 'gVisor does not report the path of this call; outside target inferred from process argv'}
+                    for out_path in outside_targets:
+                        self.fact(box, 'file', (out_path, effect), who,
+                                  {'path': out_path, 'guard': 'outside_workspace', 'effect': effect,
+                                   'certainty': 'possible', 'basis': basis}, at_ns)
         if errno not in REFUSED or rule == 'mkdir':
             return
         # The process's own arguments, as gVisor reported them at exec, may name
@@ -1099,6 +1189,22 @@ class Engine(threading.Thread):
                       {'path': path, 'guard': box.guarded.get(path) if path else None, 'effect': 'attempted', 'certainty': 'attempted',
                        'intent': {'remove': 'delete', 'rename': 'rename', 'resize': 'write', 'metadata': 'permissions'}[rule],
                        'basis': {**basis, **({'path_from': how} if how else {})}}, at_ns)
+
+    def named_outside(self, who, cwd):
+        """Outside-/workspace absolute paths named directly in process argv."""
+        found = []
+        seen = set()
+        for part in (who.get('argv') or [])[1:]:
+            if not part or part.startswith('-') or '/' not in part:
+                continue
+            resolved = normalize_posix(part if part.startswith('/') else (cwd or WORKSPACE) + '/' + part)
+            if resolved + '/' == WORKSPACE or resolved.startswith(WORKSPACE):
+                continue
+            if is_ignored_outside_path(resolved) or resolved in seen:
+                continue
+            seen.add(resolved)
+            found.append(resolved)
+        return found[:5]
 
     def named(self, box, who, cwd):
         """Restricted or watched files a process's arguments name: [(path, how)]."""
