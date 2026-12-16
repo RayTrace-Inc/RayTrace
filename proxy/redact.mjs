@@ -810,8 +810,8 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
       continue;
     }
 
-    // curl -u/--user/--proxy-user user:password, at the start of a word.
-    if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)))) continue; // '-'
+    // curl -u/--user/--proxy-user user:password, at the start of a word (or opening quote).
+    if (c !== 45 || (i > 0 && !CODE_SPACE(text.charCodeAt(i - 1)) && !CODE_QUOTE(text.charCodeAt(i - 1)))) continue; // '-'
     const flag = FLAGS.find((f) => {
       if (!text.startsWith(f, i)) return false;
       if (!f.startsWith('--')) return true;
