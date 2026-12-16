@@ -330,7 +330,7 @@ export function forkTranscript(text, { spanId, results = {} }) {
     return JSON.stringify(copy);
   }).filter((line) => line.trim());
   const priorCalls = parsed.slice(0, cut).filter((line) => line?.type === 'assistant' && !line.isSidechain)
-    .flatMap((line) => (line.message?.content ?? []).filter((block) => block?.type === 'tool_use').map((block) => block.id));
+    .flatMap((line) => (Array.isArray(line.message?.content) ? line.message.content : []).filter((block) => block?.type === 'tool_use').map((block) => block.id));
   // Tool results and injected messages are transcript user entries too, but
   // they do not represent submissions of a new workspace prompt.
   const prompts = parsed.flatMap((line, index) => line?.type === 'user' && !line.isSidechain
