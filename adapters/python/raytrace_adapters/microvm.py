@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import shlex
 import tarfile
 import tempfile
@@ -317,17 +318,19 @@ PY
         self._call_seq += 1
         workdir = cwd or self.workspace
 
+        caller_env = env or {}
         env_flags = [
             f"--env RAYTRACE_SESSION={shlex.quote(self.session_id)}",
-            "--env HOME=/home/agent",
             "--env RAYTRACE_BROKER=http://127.0.0.1:8799",
             f"--env RAYTRACE_WORKSPACE={shlex.quote(self.workspace)}",
             "--env PATH=/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         ]
+        if "HOME" not in caller_env:
+            env_flags.insert(1, "--env HOME=/home/agent")
         # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
         if not session_only:
             env_flags.append(f"--env RAYTRACE_CALL_ID={shlex.quote(cid)}")
-        for k, v in (env or {}).items():
+        for k, v in caller_env.items():
             if session_only and k.partition("=")[0] in ("RAYTRACE_CALL_ID", "RAYTRACE_SESSION"):
                 continue
             env_flags.append(f"--env {shlex.quote(f'{k}={v}')}")
@@ -596,6 +599,31 @@ PY
                 raise RuntimeError(f"enable_dashboard_capture failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
             self._dashboard_enabled = True
 
+    def prepare_agent_home(self, home: str) -> None:
+        """Provision a per-session HOME with its protected .raytace/sandbox-token for managed hooks."""
+        clean = posixpath.normpath(home)
+        if not clean.startswith("/") or clean == "/":
+            raise ValueError(f"Agent HOME must be a non-root absolute path: {home!r}")
+        if not self._dashboard_enabled or not self._sandbox_token:
+            raise RuntimeError("Dashboard capture must be enabled before preparing a managed agent HOME")
+        raytace_dir = f"{clean}/.raytace"
+        token_path = f"{raytace_dir}/sandbox-token"
+        self.transport.write_bytes(token_path, (self._sandbox_token + "\n").encode("utf-8"))
+        cmd = (
+            f"set -eu; "
+            f"install -d -m 755 -o 1000 -g 1000 {shlex.quote(clean)}; "
+            f"install -d -m 700 -o 1000 -g 1000 {shlex.quote(raytace_dir)}; "
+            f"chown 1000:1000 {shlex.quote(raytace_dir)} {shlex.quote(token_path)}; "
+            f"chmod 700 {shlex.quote(raytace_dir)}; "
+            f"chmod 600 {shlex.quote(token_path)}; "
+            f"test -s {shlex.quote(token_path)}"
+        )
+        res = self.transport.run_host(cmd, as_root=True, timeout=30)
+        if res.exit_code != 0:
+            raise RuntimeError(
+                f"Failed to verify sandbox-token for agent HOME {clean} (rc={res.exit_code}): {res.stderr}"
+            )
+
     def pull_evidence_db(
         self,
         dest_dir: Path | str,
@@ -731,6 +759,10 @@ PY
         self.ensure_claude()
         if record_dashboard:
             self.enable_dashboard_capture()
+        if self._dashboard_enabled:
+            target_home = (env or {}).get("HOME") or self.host_home
+            if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
+                self.prepare_agent_home(target_home)
         use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
         # All agents in this VM share managed-settings.json, even during overlapping runs.
         # Pass the caller's policy only to the process being launched.
