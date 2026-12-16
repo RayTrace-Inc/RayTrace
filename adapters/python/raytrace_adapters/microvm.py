@@ -581,9 +581,18 @@ PY
             raise RuntimeError(f"enable_dashboard_capture failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
         self._dashboard_enabled = True
 
-    def pull_evidence_db(self, dest_dir: Path | str, *, settle_seconds: float = 1.5) -> dict[str, Path]:
+    def pull_evidence_db(
+        self,
+        dest_dir: Path | str,
+        *,
+        settle_seconds: float = 1.5,
+        include_secrets: bool = False,
+    ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
-        download evidence.db, runtime.db, sandboxes.json, and token to `dest_dir`.
+        download evidence.db and runtime.db to `dest_dir`.
+
+        `sandboxes.json` and `api-token` are omitted by default; pass `include_secrets=True`
+        only when explicitly needed for local dashboard compatibility.
 
         A partial export raises IncompleteEvidenceError with the saved files and status.
         """
@@ -652,14 +661,25 @@ PY
         files = {
             "evidence_db": out / "evidence.db",
             "runtime_db": out / "runtime.db",
-            "sandboxes_json": out / "sandboxes.json",
-            "api_token": out / "api-token",
         }
-        files["evidence_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-evidence.db"))
-        files["runtime_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-runtime.db"))
-        files["sandboxes_json"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/sandboxes.json"))
-        files["api_token"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/api-token"))
-        os.chmod(files["api_token"], 0o600)
+        try:
+            files["evidence_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-evidence.db"))
+            files["runtime_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-runtime.db"))
+            if include_secrets:
+                files["sandboxes_json"] = out / "sandboxes.json"
+                files["api_token"] = out / "api-token"
+                files["sandboxes_json"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/sandboxes.json"))
+                files["api_token"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/api-token"))
+                os.chmod(files["api_token"], 0o600)
+        finally:
+            try:
+                self.transport.run_host(
+                    "rm -f /tmp/raytrace-export-evidence.db /tmp/raytrace-export-runtime.db",
+                    as_root=True,
+                    timeout=15,
+                )
+            except Exception:
+                pass
         if not status["complete"]:
             raise IncompleteEvidenceError(status, files)
         return files

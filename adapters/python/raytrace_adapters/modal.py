@@ -6,6 +6,7 @@ Modal's default `runtime="gvisor"` runs inside gVisor already and cannot nest `r
 from __future__ import annotations
 
 import base64
+import posixpath
 import shlex
 from typing import Any, Iterable
 
@@ -45,15 +46,18 @@ class ModalTransport:
         return base64.b64decode(res.stdout.strip())
 
     def write_bytes(self, path: str, data: bytes) -> None:
-        b64 = base64.b64encode(data).decode("ascii")
-        cmd = (
-            f"python3 -c \"import base64, pathlib; "
-            f"p = pathlib.Path({path!r}); p.parent.mkdir(parents=True, exist_ok=True); "
-            f"p.write_bytes(base64.b64decode({b64!r}))\""
-        )
-        res = self.run_host(cmd, as_root=True, timeout=60)
-        if res.exit_code != 0:
-            raise RuntimeError(f"Modal write_bytes({path}) failed: {res.stderr}")
+        parent = posixpath.dirname(path)
+        mk = f"mkdir -p {shlex.quote(parent)} && " if parent and parent != "/" else ""
+        cmd = f"umask 077; {mk}cat > {shlex.quote(path)}"
+        proc = self._sbx.exec("bash", "-lc", cmd, timeout=60)
+        proc.stdin.write(data)
+        proc.stdin.write_eof()
+        proc.stdin.drain()
+        proc.wait()
+        rc = int(proc.returncode if proc.returncode is not None else -1)
+        if rc != 0:
+            stderr = proc.stderr.read() or ""
+            raise RuntimeError(f"Modal write_bytes({path}) failed (rc={rc}): {stderr}")
 
 
 def wrap_modal(

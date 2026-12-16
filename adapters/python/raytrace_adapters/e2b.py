@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import posixpath
 import shlex
 from typing import Any, Iterable
 
@@ -46,15 +47,12 @@ class E2BTransport:
         return base64.b64decode(res.stdout.strip())
 
     def write_bytes(self, path: str, data: bytes) -> None:
-        b64 = base64.b64encode(data).decode("ascii")
-        cmd = (
-            f"python3 -c \"import base64, pathlib; "
-            f"p = pathlib.Path({path!r}); p.parent.mkdir(parents=True, exist_ok=True); "
-            f"p.write_bytes(base64.b64decode({b64!r}))\""
-        )
-        res = self.run_host(cmd, as_root=True, timeout=60)
-        if res.exit_code != 0:
-            raise RuntimeError(f"E2B write_bytes({path}) failed: {res.stderr}")
+        parent = posixpath.dirname(path)
+        if parent and parent != "/":
+            mk = self.run_host(f"mkdir -p {shlex.quote(parent)}", as_root=True, timeout=30)
+            if mk.exit_code != 0:
+                raise RuntimeError(f"E2B mkdir({parent}) failed: {mk.stderr}")
+        self._sbx.files.write(path, data, user="root")
 
 
 def wrap_e2b(
