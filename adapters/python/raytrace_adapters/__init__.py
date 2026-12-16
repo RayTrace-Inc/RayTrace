@@ -3,10 +3,12 @@ from .e2b import E2BTransport, wrap_e2b
 from .evidence import (
     Discrepancy,
     EvidenceBundle,
+    ExitAssessment,
     ExecEvent,
     ExecResult,
     Fact,
     ProcessExit,
+    ProcessOutcome,
     parse_runtime_db,
 )
 from .microvm import RayTraceSandbox
@@ -17,12 +19,14 @@ __all__ = [
     "Discrepancy",
     "E2BTransport",
     "EvidenceBundle",
+    "ExitAssessment",
     "ExecEvent",
     "ExecResult",
     "Fact",
     "HostCommandResult",
     "ModalTransport",
     "ProcessExit",
+    "ProcessOutcome",
     "RayTraceSandbox",
     "SandboxTransport",
     "UnsupportedModalRuntimeError",

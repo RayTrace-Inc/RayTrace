@@ -87,6 +87,42 @@ The recorder checks the resolved Node executable. Setup migrates the adapter’s
 old Node symlink to a regular executable. Custom images need Node 22 or later
 resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.
 
+## Root and child exit verdicts
+
+A command can succeed after a child it handled failed (Git checks that exit 128
+inside a run that exits 0), and a wrapper can exit 0 after a test failed
+(`pytest || true`). `bundle.assess_exits(call_id)` keeps these apart:
+
+```python
+a = bundle.assess_exits("run_tests", launcher_exit_code=result.exit_code)
+a.root_status        # "succeeded" | "failed" | "unknown"
+a.verified           # True only for a kernel-observed exit of the identified root
+a.root_source        # "observed_root" | "launcher_receipt" | "none"
+a.root_confidence    # "direct" | "sole_process" | "ambiguous" | "missing" | "no_processes"
+a.failed_children    # child processes that exited non-zero, with pid, ppid, exe and argv
+```
+
+The root is the one process under the call whose parent is outside the call's
+own processes. The order of exits is never used to pick it. A PID's exit is
+matched only at or after its first exec, so an earlier process that reused the
+PID is not counted. When the parent tree names more than one candidate, or the
+root's exit was not recorded, the status is `unknown`. A launcher receipt
+(`launcher_exit_code`, the host-side exit code) can fill the status, but it is
+never marked `verified`.
+
+`verify_claim(call_id, claimed_exit_code)` uses the verified root exit when
+there is one, so a handled child failure no longer contradicts a successful
+root. Without a verified root it keeps the previous check: any non-zero exit
+contradicts a claimed 0. To check a claim about one program, pass its name:
+`verify_claim(call_id, 0, process="pytest")` compares only that program's
+exits, root or child.
+
+Compatibility: `Discrepancy` gains an optional `assessment` field. The verdict is
+computed from the bundle on demand and is not stored in it, so
+`canonical_payload()`, `bundle_sha256` and `verify_integrity()` are unchanged
+and older bundles stay readable. A PID that is reused by a second process inside
+the same call is treated as one process.
+
 ## Tests
 
 ```bash
