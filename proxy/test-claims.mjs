@@ -22,7 +22,7 @@ const TRAILING_RETRACTION = /\b(?:except|apart from|other than|excluding|save fo
 const QUESTION_START = /^(?:did|does|do|has|have|had|will|would|can|could|should|is|are|was|were)\b/i;
 
 const TEST_PASS_PATTERNS = [
-  /\b(?:(?:all(?:\s+of)?(?:\s+the)?|the|existing|unit|integration|e2e|end-to-end|regression|new|related)\s+){1,3}(?:test\s+suite|test\s+cases?|tests?)\s+(?:pass(?:ed|es)?|are\s+passing|were\s+passing|have\s+passed|had\s+passed|succeeded|ran\s+(?:cleanly|successfully)|are\s+green|came\s+back\s+green)\b/i,
+  /\b(?:(?:all(?:\s+of)?(?:\s+the)?|the|full|entire|whole|existing|unit|integration|e2e|end-to-end|regression|new|related)\s+){1,3}(?:test\s+suite|test\s+cases?|tests?)\s+(?:pass(?:ed|es)?|are\s+passing|were\s+passing|have\s+passed|had\s+passed|succeeded|ran\s+(?:cleanly|successfully)|are\s+green|came\s+back\s+green)\b/i,
   /\b(?:\d+|zero|all\s+\d+)\s+(?:[\w-]+\s+)?(?:tests?|specs?|test\s+cases?)\s+(?:pass(?:ed|ing)?|succeeded)\b/i,
   /\btests?\s+(?:pass(?:ed)?|are\s+passing|have\s+passed|succeeded|are\s+green)\b/i,
   /\b(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|pytest|vitest|jest|mocha|cargo\s+test|go\s+test|node\s+--test|ctest|rspec|phpunit|deno\s+test|playwright\s+test)\s+(?:pass(?:ed|es)?|succeeded|completed\s+(?:cleanly|successfully))\b/i,
@@ -478,6 +478,46 @@ function isCallFailed(call) {
   return false;
 }
 
+const FILE_MUTATION_TOOLS = /^(?:write|edit|multiedit|notebookedit|apply_patch|write_file|edit_file|replace_file_content|multi_replace_file_content|create_file|delete_file)$/i;
+const FULL_SUITE_CLAIM = /\b(?:all(?:\s+of)?(?:\s+the)?\s+(?:[\w-]+\s+){0,2}?(?:test\s+suite|tests?|test\s+cases?)|(?:full|entire|whole)\s+(?:[\w-]+\s+){0,2}?(?:test\s+suite|tests?))\b/i;
+
+function isFileMutationCall(call) {
+  if (!call) return false;
+  if (call.status === 'not_executed' || call.status === 'failed' || call.status === 'killed' || Boolean(call.error)) return false;
+  if (call.mutated === true || call.changed === true) return true;
+  return FILE_MUTATION_TOOLS.test(String(call.name ?? ''));
+}
+
+/** True when a recognized test runner command explicitly narrows execution to a subset/filter. */
+export function isSubsetTestCommand(command) {
+  if (typeof command !== 'string' || !command.trim()) return false;
+  const words = tokenizeShellWords(command);
+  if (!words.length) return false;
+  // Locate the test-runner token so wrapper flags (e.g. `timeout -k 5s 30 pytest`) are ignored.
+  const runnerIdx = words.findIndex((w) => {
+    const base = w.includes('/') ? w.slice(w.lastIndexOf('/') + 1) : w;
+    return TEST_RUNNERS.has(base) || base === 'unittest' || base === 'go' || base === 'cargo';
+  });
+  const tail = runnerIdx >= 0 ? words.slice(runnerIdx + 1) : words;
+  // Explicit node selector (e.g. pytest tests/test_a.py::TestFoo::test_bar)
+  if (tail.some((w) => w.includes('::') && !w.startsWith('-'))) return true;
+  // Explicit test-name filter flags after the runner token
+  for (let i = 0; i < tail.length; i += 1) {
+    const w = tail[i];
+    if (['-k', '-t', '--testNamePattern', '--testPathPattern', '--grep', '-g', '-run', '--test-name-pattern'].includes(w)
+        || /^--(?:testNamePattern|testPathPattern|grep|test-name-pattern)=/.test(w)) {
+      return true;
+    }
+  }
+  // python -m unittest <module.Class.test_method> (not `discover`)
+  const utIdx = words.findIndex((w) => w === 'unittest');
+  if (utIdx >= 0) {
+    const rest = words.slice(utIdx + 1).filter((w) => !w.startsWith('-'));
+    if (rest.length > 0 && rest[0] !== 'discover') return true;
+  }
+  return false;
+}
+
 /**
  * Checks extracted test-pass claims in one answer text against recorded calls
  * executed strictly before that answer.
@@ -486,11 +526,13 @@ export function checkTestClaims(text, priorCalls, inSandbox = false) {
   const claims = extractTestClaims(text);
   if (!claims.length) return [];
 
+  const calls = Array.isArray(priorCalls) ? priorCalls : [];
   const testRuns = [];
-  for (const call of Array.isArray(priorCalls) ? priorCalls : []) {
+  for (let index = 0; index < calls.length; index += 1) {
+    const call = calls[index];
     if (!call) continue;
     const command = matchedTestCommand(call);
-    if (command) testRuns.push({ call, command });
+    if (command) testRuns.push({ call, command, index });
   }
 
   if (!testRuns.length) {
@@ -542,6 +584,47 @@ export function checkTestClaims(text, priorCalls, inSandbox = false) {
       summary: `Claimed tests passed, but "${latest.command}" ${exitDetail}`,
       detail: `Latest test run prior to this answer (${latest.command}) ${exitDetail}.`,
     }));
+  }
+
+  // Detect stale test passes when files were edited strictly after the latest test run.
+  const editsAfterTest = calls.slice(latest.index + 1).filter(isFileMutationCall);
+  if (editsAfterTest.length) {
+    const editedTargets = editsAfterTest
+      .map((c) => c.proposed || c.name)
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+    return claims.map((claim) => ({
+      reason: 'stale_test_run',
+      claim: claim.text,
+      command: latest.command,
+      observedRuns: testRuns.length,
+      editsAfterTest: editsAfterTest.length,
+      summary: `Claimed tests passed, but files were modified after "${latest.command}" without a rerun`,
+      detail: `${editsAfterTest.length} file mutation(s) (${editedTargets || 'edit'}) occurred after the latest test run.`,
+    }));
+  }
+
+  // Detect subset-only test runs when the agent claims the full test suite passed
+  // and no full-suite passing run occurred since the last edit.
+  if (isSubsetTestCommand(latest.command)) {
+    const lastEditIdx = calls.reduce((last, c, idx) => (isFileMutationCall(c) ? idx : last), -1);
+    const hasFullPassSinceEdit = testRuns.some(
+      (r) => r.index > lastEditIdx && !isCallFailed(r.call) && !isCallNotExecuted(r.call, inSandbox) && !isSubsetTestCommand(r.command),
+    );
+    if (!hasFullPassSinceEdit) {
+      const fullClaims = claims.filter((claim) => FULL_SUITE_CLAIM.test(claim.text) || FULL_SUITE_CLAIM.test(text));
+      if (fullClaims.length) {
+        return fullClaims.map((claim) => ({
+          reason: 'partial_test_coverage',
+          claim: claim.text,
+          command: latest.command,
+          observedRuns: testRuns.length,
+          summary: `Claimed full suite passed, but only a subset ran ("${latest.command}")`,
+          detail: `Latest passing test run (${latest.command}) targeted a subset with no full-suite rerun after the last edit.`,
+        }));
+      }
+    }
   }
 
   return [];
