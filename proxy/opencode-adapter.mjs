@@ -62,11 +62,21 @@ function normalizeMessages(row) {
   const frames = Array.isArray(response.events) ? response.events : [response];
   const tools = new Map(), blocks = [], byIndex = new Map();
   let started = null, usage = { ...response.usage }, stopReason = response.stop_reason ?? null, hasStreamError = false;
+  const appendText = (chunk, index) => {
+    const text = chunk ?? '';
+    const last = blocks.at(-1);
+    if (index === undefined && last?.type === 'text') {
+      last.text += text;
+      return last;
+    }
+    const item = { type: 'text', text };
+    blocks.push(item);
+    if (index !== undefined) byIndex.set(index, item);
+    return item;
+  };
   const takeBlock = (block, index) => {
     if (block?.type === 'text') {
-      const item = { type: 'text', text: block.text ?? '' };
-      blocks.push(item);
-      if (index !== undefined) byIndex.set(index, item);
+      appendText(block.text, index);
     } else if (block?.type === 'tool_use') {
       let call = tools.get(block.id);
       if (!call) { call = { type: 'tool_use', id: block.id, name: block.name, input: block.input, partial: '' }; tools.set(block.id, call); blocks.push(call); }
@@ -86,11 +96,15 @@ function normalizeMessages(row) {
     } else if (frame?.type === 'content_block_start') {
       takeBlock(frame.content_block, frame.index);
     } else if (frame?.type === 'content_block_delta') {
-      const block = byIndex.get(frame.index);
-      if (frame.delta?.type === 'text_delta' && block?.type === 'text') block.text += frame.delta.text ?? '';
-      else if (frame.delta?.type === 'input_json_delta' && block?.type === 'tool_use') block.partial += frame.delta.partial_json ?? '';
+      const block = frame.index !== undefined ? byIndex.get(frame.index) : undefined;
+      if (frame.delta?.type === 'text_delta') {
+        if (block?.type === 'text') block.text += frame.delta.text ?? '';
+        else if (!block) appendText(frame.delta.text, frame.index);
+      } else if (frame.delta?.type === 'input_json_delta' && block?.type === 'tool_use') {
+        block.partial += frame.delta.partial_json ?? '';
+      }
     } else if (Array.isArray(frame?.content)) frame.content.forEach((block) => takeBlock(block));
-    else if (typeof frame?.completion === 'string') takeBlock({ type: 'text', text: frame.completion });
+    else if (typeof frame?.completion === 'string') appendText(frame.completion);
   }
   const output = [];
   for (const block of blocks) {

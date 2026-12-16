@@ -27,3 +27,28 @@ test('streamed message text stays on the correct side of a tool call', () => {
   assert.deepEqual(output.map(x => x.type), ['message', 'function_call', 'message']);
   assert.equal(output[1].arguments, '{"command":"ls"}');
 });
+
+test('legacy completion chunks join into one assistant message', () => {
+  const events = [{ completion: 'Hel' }, { completion: 'lo' }];
+  const output = normalizeOpenCodeExchange({ provider: 'anthropic', response: { payload: { events } } }).response.payload.output;
+  assert.deepEqual(output, [{ type: 'message', role: 'assistant', content: 'Hello' }]);
+});
+
+test('text_delta without a preceding content_block_start is preserved', () => {
+  const indexed = [
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hel' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'lo' } },
+  ];
+  assert.deepEqual(
+    normalizeOpenCodeExchange({ provider: 'anthropic', response: { payload: { events: indexed } } }).response.payload.output,
+    [{ type: 'message', role: 'assistant', content: 'Hello' }],
+  );
+  const unindexed = [
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hel' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'lo' } },
+  ];
+  assert.deepEqual(
+    normalizeOpenCodeExchange({ provider: 'anthropic', response: { payload: { events: unindexed } } }).response.payload.output,
+    [{ type: 'message', role: 'assistant', content: 'Hello' }],
+  );
+});
