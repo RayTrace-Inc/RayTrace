@@ -21,6 +21,7 @@ import os
 import shlex
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 import uuid
@@ -94,6 +95,9 @@ class RayTraceSandbox:
         self._call_seq = 0
         self._bootstrapped = False
         self._dashboard_enabled = False
+        self._claude_ready = False
+        self._claude_version: str | None = None
+        self._setup_lock = threading.RLock()
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
         self._sandbox_token: str | None = None
@@ -393,8 +397,14 @@ PY
         }
 
     def ensure_claude(self) -> str:
-        """Ensure Node >=22 and @anthropic-ai/claude-code are installed in the VM image."""
-        script = r"""
+        """Ensure Node >=22 and @anthropic-ai/claude-code are installed in the VM image.
+
+        Serialized and idempotent per sandbox; never recursively chowns /workspace or /home/agent.
+        """
+        with self._setup_lock:
+            if self._claude_ready and self._claude_version is not None:
+                return self._claude_version
+            script = r"""
 set -euo pipefail
 NEED_NODE=1
 if command -v node >/dev/null 2>&1; then
@@ -423,14 +433,17 @@ fi
 if ! getent passwd 1000 >/dev/null 2>&1; then
   useradd -u 1000 -d /home/agent -s /bin/bash -M agent 2>/dev/null || true
 fi
-mkdir -p /home/agent/.claude
-chown -R 1000:1000 /home/agent /workspace
+install -d -m 755 -o 1000 -g 1000 /home/agent
+install -d -m 700 -o 1000 -g 1000 /home/agent/.claude
 claude --version
 """
-        res = self.transport.run_host(script, as_root=True, timeout=240)
-        if res.exit_code != 0:
-            raise RuntimeError(f"ensure_claude failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
-        return res.stdout.strip().splitlines()[-1]
+            res = self.transport.run_host(script, as_root=True, timeout=240)
+            if res.exit_code != 0:
+                raise RuntimeError(f"ensure_claude failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
+            version = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ""
+            self._claude_version = version
+            self._claude_ready = True
+            return version
 
     @staticmethod
     def _build_managed_settings() -> str:
@@ -458,14 +471,15 @@ claude --version
 
     def enable_dashboard_capture(self, *, sandbox_name: str | None = None) -> None:
         """Start dashboard capture with shared hooks. Set permissions on run_claude()."""
-        if not self._bootstrapped:
-            self.start()
-        if self._dashboard_enabled:
-            return
-        self.ensure_claude()
+        with self._setup_lock:
+            if not self._bootstrapped:
+                self.start()
+            if self._dashboard_enabled:
+                return
+            self.ensure_claude()
 
-        # Both the proxy and managed hooks use this absolute path.
-        check_node = r"""
+            # Both the proxy and managed hooks use this absolute path.
+            check_node = r"""
 set -eu
 if [ ! -e /usr/local/bin/node ] && [ -x /usr/bin/node ]; then
   ln -s /usr/bin/node /usr/local/bin/node
@@ -475,52 +489,53 @@ case "$(readlink -f /usr/local/bin/node)" in
   *) echo "Managed capture needs Node at /usr/local/bin/node or /usr/bin/node" >&2; exit 1 ;;
 esac
 """
-        node = self.transport.run_host(check_node, as_root=True, timeout=10)
-        if node.exit_code:
-            raise RuntimeError(f"Managed hook Node check failed: {node.stderr}")
+            node = self.transport.run_host(check_node, as_root=True, timeout=10)
+            if node.exit_code:
+                raise RuntimeError(f"Managed hook Node check failed: {node.stderr}")
 
-        api_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
-        viewer_token = hashlib.sha256(f"viewer:{api_token}".encode("utf-8")).hexdigest()
-        sandbox_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
-        self._api_token = api_token
-        self._sandbox_token = sandbox_token
-        name = sandbox_name or f"{self.transport.provider}-{self.session_id[:6]}"
+            api_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
+            viewer_token = hashlib.sha256(f"viewer:{api_token}".encode("utf-8")).hexdigest()
+            sandbox_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
+            self._api_token = api_token
+            self._sandbox_token = sandbox_token
+            name = sandbox_name or f"{self.transport.provider}-{self.session_id[:6]}"
 
-        sandboxes_json = json.dumps(
-            {
-                self.raytrace_sid: {
-                    "name": name,
-                    "token": sandbox_token,
-                    "root": self.workspace,
-                    "created": int(time.time() * 1000),
-                    "provider": self.transport.provider,
-                    "assurance_level": self.assurance_level,
-                    "container_id": self.container_id,
-                }
-            },
-            indent=2,
-        )
-        guardrails_json = json.dumps(
-            {"restricted": self.restricted_paths, "watched": self.watched_paths},
-            indent=2,
-        )
-        managed_settings = self._build_managed_settings()
+            sandboxes_json = json.dumps(
+                {
+                    self.raytrace_sid: {
+                        "name": name,
+                        "token": sandbox_token,
+                        "root": self.workspace,
+                        "created": int(time.time() * 1000),
+                        "provider": self.transport.provider,
+                        "assurance_level": self.assurance_level,
+                        "container_id": self.container_id,
+                    }
+                },
+                indent=2,
+            )
+            guardrails_json = json.dumps(
+                {"restricted": self.restricted_paths, "watched": self.watched_paths},
+                indent=2,
+            )
+            managed_settings = self._build_managed_settings()
 
-        self.transport.write_bytes("/var/lib/raytace/data/api-token", (api_token + "\n").encode("utf-8"))
-        self.transport.write_bytes("/var/lib/raytace/data/sandboxes.json", sandboxes_json.encode("utf-8"))
-        self.transport.write_bytes("/etc/raytace/viewer-token", (viewer_token + "\n").encode("utf-8"))
-        self.transport.write_bytes("/home/agent/.raytace/sandbox-token", (sandbox_token + "\n").encode("utf-8"))
-        self.transport.write_bytes("/opt/raytace-claude/guardrails.json", guardrails_json.encode("utf-8"))
-        self.transport.write_bytes("/etc/claude-code/managed-settings.json", managed_settings.encode("utf-8"))
+            self.transport.write_bytes("/var/lib/raytace/data/api-token", (api_token + "\n").encode("utf-8"))
+            self.transport.write_bytes("/var/lib/raytace/data/sandboxes.json", sandboxes_json.encode("utf-8"))
+            self.transport.write_bytes("/etc/raytace/viewer-token", (viewer_token + "\n").encode("utf-8"))
+            self.transport.write_bytes("/home/agent/.raytace/sandbox-token", (sandbox_token + "\n").encode("utf-8"))
+            self.transport.write_bytes("/opt/raytace-claude/guardrails.json", guardrails_json.encode("utf-8"))
+            self.transport.write_bytes("/etc/claude-code/managed-settings.json", managed_settings.encode("utf-8"))
 
-        setup_cmd = r"""
+            setup_cmd = r"""
 set -euo pipefail
 mkdir -p /opt/raytace-claude /etc/claude-code /var/lib/raytace/data /home/agent/.raytace
 cp /opt/raytace/claude-hook.mjs /opt/raytace-claude/hook.mjs
 chmod 755 /opt/raytace-claude /etc/claude-code
 chmod 644 /opt/raytace-claude/hook.mjs /opt/raytace-claude/guardrails.json /etc/claude-code/managed-settings.json
 chmod 600 /var/lib/raytace/data/api-token /etc/raytace/viewer-token
-chown -R 1000:1000 /home/agent/.raytace
+chmod 700 /home/agent/.raytace
+chown 1000:1000 /home/agent/.raytace /home/agent/.raytace/sandbox-token
 chmod 600 /home/agent/.raytace/sandbox-token
 
 python3 - <<'PY'
@@ -576,10 +591,10 @@ print('viewer log:', Path('/var/lib/raytace/viewer.log').read_text(errors='repla
 raise SystemExit(1)
 PY
 """
-        res = self.transport.run_host(setup_cmd, as_root=True, timeout=60)
-        if res.exit_code != 0:
-            raise RuntimeError(f"enable_dashboard_capture failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
-        self._dashboard_enabled = True
+            res = self.transport.run_host(setup_cmd, as_root=True, timeout=60)
+            if res.exit_code != 0:
+                raise RuntimeError(f"enable_dashboard_capture failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
+            self._dashboard_enabled = True
 
     def pull_evidence_db(self, dest_dir: Path | str, *, settle_seconds: float = 1.5) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then

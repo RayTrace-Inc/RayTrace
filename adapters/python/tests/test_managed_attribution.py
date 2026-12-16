@@ -31,9 +31,7 @@ class ManagedAttribution(unittest.TestCase):
 
     def test_managed_launch_keeps_receipt_and_reserves_runtime_ids(self):
         self.rt.enable_dashboard_capture()
-        self.host.run_host.side_effect = [
-            HostCommandResult(0, "installed", ""), HostCommandResult(7, "", "failed")
-        ]
+        self.host.run_host.side_effect = [HostCommandResult(7, "", "failed")]
         result = self.rt.run_claude("edit", call_id="my-run", env={
             "RAYTRACE_CALL_ID": "stale", "RAYTRACE_SESSION": "other", "EXTRA": "a b",
         })
