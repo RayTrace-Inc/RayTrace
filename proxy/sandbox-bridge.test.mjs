@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createConnection } from 'node:net';
 import { ensureToken, readToken } from './local-token.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 
@@ -110,6 +111,68 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
     assert.equal(errRes.status, 500);
     assert.deepEqual(await errRes.json(), { error: 'disk full' });
   } finally {
+    await new Promise((resolve) => bridge.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sandbox bridge survives aborted client POST body without crashing and serves subsequent ingests', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-bridge-abort-'));
+  const token = 'b'.repeat(48);
+  writeFileSync(join(dir, 'sandboxes.json'), JSON.stringify({ 'rtp-0123456789abcdef0123456789abcdef': { token } }));
+
+  const received = [];
+  const bridge = startSandboxBridge({
+    dataDir: dir,
+    port: 0,
+    ingest: async (sandbox, note) => {
+      received.push({ sandbox, note });
+      return { status: 200, body: { size: note.offset ?? 0 } };
+    },
+  });
+
+  await new Promise((resolve) => bridge.once('listening', resolve));
+  const { port } = bridge.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  const unhandled = [];
+  const onRejection = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onRejection);
+
+  try {
+    // Open a raw TCP connection, declare Content-Length 10000, send partial bytes, then RST/destroy mid-body.
+    await new Promise((resolve, reject) => {
+      const sock = createConnection({ host: '127.0.0.1', port }, () => {
+        sock.write(
+          'POST /raytace/ingest/claude-code HTTP/1.1\r\n'
+          + 'Host: 127.0.0.1\r\n'
+          + `x-raytace-sandbox-token: ${token}\r\n`
+          + 'Content-Type: application/json\r\n'
+          + 'Content-Length: 10000\r\n'
+          + '\r\n'
+          + '{"offset":0,"text":"partial',
+        );
+        setTimeout(() => {
+          sock.resetAndDestroy();
+          resolve();
+        }, 30);
+      });
+      sock.on('error', reject);
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(unhandled.length, 0, `bridge must not leak unhandledRejection on aborted client body: ${unhandled[0]}`);
+
+    const ok = await fetch(`${base}/raytace/ingest/claude-code`, {
+      method: 'POST',
+      headers: { 'x-raytace-sandbox-token': token, 'content-type': 'application/json' },
+      body: JSON.stringify({ offset: 7, text: 'after-abort' }),
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { size: 7 });
+    assert.equal(received.length, 1);
+  } finally {
+    process.off('unhandledRejection', onRejection);
     await new Promise((resolve) => bridge.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   }

@@ -46,81 +46,101 @@ export function startSandboxBridge({
     } catch { return null; }
   }
 
-  const server = createServer(async (req, res) => {
-    const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
-    const pathname = urlObj.pathname;
-    if (req.method === 'GET' && pathname === '/raytace/identity') {
-      return json(200, { service: 'raytrace-bridge', version: 1 });
-    }
-    async function relayToProxy(entry, targetPath) {
-      const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
-      if (!base) return json(503, { error: 'Proxy URL unavailable.' });
-      const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k.toLowerCase()) && !k.toLowerCase().startsWith('x-raytace-')));
-      headers['x-raytace-session-id'] = entry.id;
-      headers['x-raytace-session-started-at'] = entry.sandbox?.created || new Date().toISOString();
-      const hasBody = !['GET', 'HEAD'].includes(req.method || '');
-      try {
-        const up = await fetch(`${base.replace(/\/$/, '')}${targetPath}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
-        const down = Object.fromEntries(up.headers);
-        delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
-        res.writeHead(up.status, down);
-        if (up.body) for await (const chunk of up.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
-        return res.end();
-      } catch (error) { return json(502, { error: error.message }); }
-    }
-    const gem = GEMINI_ROUTE.exec(pathname);
-    if (gem) {
-      const entry = await sandboxEntryFor(gem[1]);
-      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
-      if (!GEMINI_PATH.test(gem[2])) return json(403, { error: 'Unsupported Gemini bridge path.' });
-      return relayToProxy(entry, gem[2]);
-    }
-    const oc = OPENCODE_ROUTE.exec(pathname) || HERMES_ROUTE.exec(pathname);
-    if (oc) {
-      const entry = await sandboxEntryFor(oc[1]);
-      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
-      // The provider's baseURL ends at /v1; its requests append their own path.
-      const target = oc[2] === '/v1' ? '/v1/models' : oc[2];
-      if (!OPENCODE_PATH.test(target)) return json(403, { error: 'Unsupported agent bridge path.' });
-      return relayToProxy(entry, target);
-    }
-    if (pathname.startsWith('/raytace/external/')) {
+  const server = createServer((req, res) => {
+    const json = (status, body) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    const isClientAbort = (error) => Boolean(
+      req.aborted || req.destroyed || res.destroyed
+      || error?.code === 'ECONNRESET' || error?.code === 'ERR_STREAM_PREMATURE_CLOSE' || error?.message === 'aborted',
+    );
+    (async () => {
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const pathname = urlObj.pathname;
+      if (req.method === 'GET' && pathname === '/raytace/identity') {
+        return json(200, { service: 'raytrace-bridge', version: 1 });
+      }
+      async function relayToProxy(entry, targetPath) {
+        const base = typeof proxyUrl === 'function' ? proxyUrl() : proxyUrl;
+        if (!base) return json(503, { error: 'Proxy URL unavailable.' });
+        const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive'].includes(k.toLowerCase()) && !k.toLowerCase().startsWith('x-raytace-')));
+        headers['x-raytace-session-id'] = entry.id;
+        headers['x-raytace-session-started-at'] = entry.sandbox?.created || new Date().toISOString();
+        const hasBody = !['GET', 'HEAD'].includes(req.method || '');
+        try {
+          const up = await fetch(`${base.replace(/\/$/, '')}${targetPath}${urlObj.search}`, { method: req.method, headers, ...(hasBody ? { body: Readable.toWeb(req), duplex: 'half' } : {}) });
+          const down = Object.fromEntries(up.headers);
+          delete down['content-encoding']; delete down['transfer-encoding']; delete down['content-length'];
+          res.writeHead(up.status, down);
+          if (up.body) for await (const chunk of up.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
+          return res.end();
+        } catch (error) { return json(502, { error: error.message }); }
+      }
+      const gem = GEMINI_ROUTE.exec(pathname);
+      if (gem) {
+        const entry = await sandboxEntryFor(gem[1]);
+        if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+        if (!GEMINI_PATH.test(gem[2])) return json(403, { error: 'Unsupported Gemini bridge path.' });
+        return relayToProxy(entry, gem[2]);
+      }
+      const oc = OPENCODE_ROUTE.exec(pathname) || HERMES_ROUTE.exec(pathname);
+      if (oc) {
+        const entry = await sandboxEntryFor(oc[1]);
+        if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+        // The provider's baseURL ends at /v1; its requests append their own path.
+        const target = oc[2] === '/v1' ? '/v1/models' : oc[2];
+        if (!OPENCODE_PATH.test(target)) return json(403, { error: 'Unsupported agent bridge path.' });
+        return relayToProxy(entry, target);
+      }
+      if (pathname.startsWith('/raytace/external/')) {
+        const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
+        if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+        try {
+          const handled = await externalServices.dispatch(req, res, {
+            pathname,
+            sandboxId: entry.id,
+            sandbox: entry.sandbox,
+            recordAccess: recordExternalAccess,
+          });
+          if (!handled) return json(404, { error: 'Unknown external service.' });
+        } catch (error) {
+          if (!res.headersSent) json(500, { error: error.message });
+        }
+        return;
+      }
+      if (req.method !== 'POST' || !['/raytace/ingest/claude-code', '/raytace/ingest/codex'].includes(pathname)) return json(404, { error: 'Unknown endpoint.' });
       const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
-      if (!entry) return json(403, { error: 'Unknown sandbox token.' });
+      const sandbox = entry?.id ?? null;
+      if (!sandbox) return json(403, { error: 'Unknown sandbox token.' });
+      const chunks = []; let size = 0;
       try {
-        const handled = await externalServices.dispatch(req, res, {
-          pathname,
-          sandboxId: entry.id,
-          sandbox: entry.sandbox,
-          recordAccess: recordExternalAccess,
-        });
-        if (!handled) return json(404, { error: 'Unknown external service.' });
+        for await (const part of req) {
+          size += part.length;
+          if (size > maxBody) {
+            res.once('finish', () => req.destroy());
+            return json(413, { error: 'Request too large.' });
+          }
+          chunks.push(part);
+        }
       } catch (error) {
-        if (!res.headersSent) json(500, { error: error.message });
+        if (isClientAbort(error)) return;
+        throw error;
       }
-      return;
-    }
-    if (req.method !== 'POST' || !['/raytace/ingest/claude-code', '/raytace/ingest/codex'].includes(pathname)) return json(404, { error: 'Unknown endpoint.' });
-    const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
-    const sandbox = entry?.id ?? null;
-    if (!sandbox) return json(403, { error: 'Unknown sandbox token.' });
-    const chunks = []; let size = 0;
-    for await (const part of req) {
-      size += part.length;
-      if (size > maxBody) {
-        res.once('finish', () => req.destroy());
-        return json(413, { error: 'Request too large.' });
-      }
-      chunks.push(part);
-    }
-    let note;
-    try { note = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(400, { error: 'Invalid JSON.' }); }
-    if (!note || typeof note !== 'object' || Array.isArray(note)) return json(400, { error: 'Expected JSON object.' });
-    try {
-      const { status, body } = await ingest(sandbox, pathname.endsWith('/codex') ? { ...note, kind: 'codex-prompt' } : note);
-      json(status, body);
-    } catch (error) { json(500, { error: error.message }); }
+      if (req.aborted || res.destroyed) return;
+      let note;
+      try { note = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(400, { error: 'Invalid JSON.' }); }
+      if (!note || typeof note !== 'object' || Array.isArray(note)) return json(400, { error: 'Expected JSON object.' });
+      try {
+        const { status, body } = await ingest(sandbox, pathname.endsWith('/codex') ? { ...note, kind: 'codex-prompt' } : note);
+        json(status, body);
+      } catch (error) { json(500, { error: error.message }); }
+    })().catch((error) => {
+      if (isClientAbort(error)) return;
+      console.error(`Sandbox bridge request error: ${error?.message ?? error}`);
+      if (!res.headersSent && !res.writableEnded && !res.destroyed) json(500, { error: 'Internal bridge error.' });
+    });
   });
   server.on('error', (error) => console.error(`Sandbox bridge on :${port} did not start: ${error.message}. Local sandboxes' Claude Code sessions will not reach the dashboard.`));
   server.listen(port, '127.0.0.1', () => console.log(`Sandbox bridge listening on http://127.0.0.1:${port}`));

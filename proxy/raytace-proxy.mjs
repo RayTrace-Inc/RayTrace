@@ -29,7 +29,7 @@ import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
-import { formatSandboxSessionId } from './sandbox-session.mjs';
+import { formatSandboxSessionId, sandboxIdFromSession } from './sandbox-session.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { createRedactor, redactionSettings } from './redact.mjs';
@@ -519,7 +519,12 @@ async function ingestFromSandbox(sandbox, note) {
   return written;
 }
 
-const server = createServer(async (req, res) => {
+const server = createServer((req, res) => {
+  const isClientAbort = (error) => Boolean(
+    req.aborted || req.destroyed || res.destroyed
+    || error?.code === 'ECONNRESET' || error?.code === 'ERR_STREAM_PREMATURE_CLOSE' || error?.message === 'aborted',
+  );
+  (async () => {
   // Guard every route before either dashboard assets or paid provider calls.
   if (!trustedRequest(req, allowedOrigins)) {
     res.writeHead(403); return res.end('Untrusted dashboard origin or host.');
@@ -1185,6 +1190,14 @@ const server = createServer(async (req, res) => {
     if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
     else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
   }
+  })().catch((error) => {
+    if (isClientAbort(error)) return;
+    console.error(`RayTrace proxy request error: ${error?.message ?? error}`);
+    if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'raytace_proxy_internal_error' }));
+    }
+  });
 });
 server.on('error', (error) => {
   if (error.code === 'EADDRINUSE') console.error(`RayTrace proxy could not start: port ${port} is already in use. Stop the existing proxy, then try again.`);
@@ -1240,17 +1253,21 @@ async function recoverStrandedSandboxTurns() {
   // filename's uuid was never true, so the pass returned before opening a file.
   const wantedSessions = new Set(db.sessionsWithUnfinishedTurns().map((row) => row.sessionId));
   if (!wantedSessions.size) return;
+  const wantedProjects = new Set([...wantedSessions].map((id) => sandboxIdFromSession(id) ?? id));
   // Each copy carries two ids. The directory is named for the `rtp-` project,
-  // and each file inside is named for the transcript's own uuid; the store
-  // lookups want the project, the span ids are filed under the uuid.
+  // and each file inside is named for the transcript's own uuid; newer multi-agent
+  // runs key the store session by `rtp-...:uuid` while legacy runs use `rtp-...`.
   const copies = [];
   for (const projectId of stopped) {
-    if (!wantedSessions.has(projectId)) continue;
+    if (!wantedProjects.has(projectId)) continue;
     const dir = join(sandboxTranscripts, projectId);
     if (!existsSync(dir)) continue;
     for (const item of readdirSync(dir, { withFileTypes: true })) {
       if (!item.isFile() || !item.name.endsWith('.jsonl')) continue;
-      copies.push({ path: join(dir, item.name), sessionId: item.name.slice(0, -'.jsonl'.length), projectId });
+      const sessionId = item.name.slice(0, -'.jsonl'.length);
+      const compound = formatSandboxSessionId(projectId, sessionId);
+      const storeSession = wantedSessions.has(compound) ? compound : projectId;
+      copies.push({ path: join(dir, item.name), sessionId, projectId, storeSession });
     }
   }
   if (!copies.length) return;
@@ -1268,7 +1285,7 @@ async function recoverStrandedSandboxTurns() {
     // lands in the sandbox's run instead of a new session named after the uuid,
     // and `attributeLateProcesses` runs for it.
     const copy = copies.find((entry) => entry.path === path);
-    ingestClaudeCode(path, { final: true, session: { id: copy.projectId, startedAt: await sandboxes.createdAt(copy.projectId) } });
+    ingestClaudeCode(path, { final: true, session: { id: copy.storeSession, startedAt: await sandboxes.createdAt(copy.projectId) } });
   }
   if (wanted.length) console.log(`Recovered ${wanted.length} sandbox transcript(s) left open by an agent that stopped without finishing.`);
 }

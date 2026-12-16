@@ -146,9 +146,8 @@ export function stoppedSandboxProjects({ projects = [] } = {}) {
  */
 export function sandboxCopiesToFinalize({ copies = [], stopped = new Set(), ...rest } = {}) {
   const eligible = (copies ?? []).filter((copy) => copy?.projectId && stopped.has(copy.projectId))
-    // The store keys a sandbox session by its `rtp-` project, because the live
-    // path ingests with `session: { id: filedUnder }`. `sessionId` stays the
-    // transcript's own uuid, which is what the span ids are filed under.
-    .map((copy) => ({ ...copy, storeSession: copy.projectId }));
+    // Preserve an explicit compound storeSession (rtp-...:agentUuid) when provided,
+    // falling back to legacy projectId keying when omitted.
+    .map((copy) => ({ ...copy, storeSession: copy.storeSession ?? copy.projectId }));
   return transcriptsToFinalize({ transcripts: eligible, ...rest });
 }

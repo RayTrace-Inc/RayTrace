@@ -609,7 +609,14 @@ const db = openEvidenceStore('/var/lib/raytace/data/evidence.db');
 const status = await exportSandboxEvidence({{
   db,
   viewerBase: 'http://127.0.0.1:8798',
-  fetchImpl: (url, init = {{}}) => fetch(url, {{ ...init, headers: {{ authorization: `Bearer ${{vToken}}` }} }}),
+  bridgeBase: 'http://127.0.0.1:8799',
+  transcriptsDir: '/var/lib/raytace/data/claude-code',
+  fetchImpl: (url, init = {{}}) => {{
+    const headers = String(url).startsWith('http://127.0.0.1:8798')
+      ? {{ ...(init.headers || {{}}), authorization: `Bearer ${{vToken}}` }}
+      : init.headers;
+    return fetch(url, {{ ...init, ...(headers ? {{ headers }} : {{}}) }});
+  }},
   containerId: {self.container_id!r},
   projectId: {self.raytrace_sid!r},
   sessionName: {f'{self.transport.provider}-{self.session_id[:6]}'!r},

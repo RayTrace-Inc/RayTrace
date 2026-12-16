@@ -1,5 +1,10 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
+import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { formatSandboxSessionId } from './sandbox-session.mjs';
+import { redact } from './capture.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -147,6 +152,8 @@ export async function drainSandboxFacts({
 export async function exportSandboxEvidence({
   db,
   viewerBase = 'http://127.0.0.1:8798',
+  bridgeBase = null,
+  transcriptsDir = null,
   fetchImpl = fetch,
   containerId,
   projectId,
@@ -310,9 +317,74 @@ export async function exportSandboxEvidence({
     fwd.stop();
   }
 
+  let bridgeStatus = null;
+  if (bridgeBase) {
+    try {
+      const res = await fetchImpl(`${bridgeBase.replace(/\/+$/, '')}/raytace/identity`);
+      if (!res || !res.ok) {
+        const detail = `HTTP ${res?.status ?? 'unknown'}`;
+        bridgeStatus = { healthy: false, reason: 'bridge_unavailable', detail };
+        recordExportIssue('bridge_unavailable', detail);
+      } else {
+        bridgeStatus = { healthy: true, reason: null, detail: null };
+      }
+    } catch (error) {
+      const detail = error?.message ?? 'bridge check threw';
+      bridgeStatus = { healthy: false, reason: 'bridge_unavailable', detail };
+      recordExportIssue('bridge_unavailable', detail);
+    }
+  }
+
+  let transcriptStatus = null;
+  if (transcriptsDir && projectId) {
+    const dir = join(transcriptsDir, projectId);
+    let scanned = 0;
+    let finalized = 0;
+    const errors = [];
+    if (existsSync(dir)) {
+      const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+        scanned += 1;
+        const agentSessionId = entry.name.slice(0, -'.jsonl'.length);
+        const sessionKey = formatSandboxSessionId(projectId, agentSessionId);
+        const filePath = join(dir, entry.name);
+        try {
+          const lines = parseTranscript(readFileSync(filePath, 'utf8'));
+          const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
+          const existing = db.recordedSpanIdsForSession ? db.recordedSpanIdsForSession(sessionKey) : new Set();
+          let added = 0;
+          for (const row of rows) {
+            if (!existing.has(row.span_id)) added += 1;
+            db.recordExchange({
+              ...row,
+              request: { ...row.request, payload: redact(row.request.payload) },
+              response: { ...row.response, payload: redact(row.response.payload) },
+            });
+          }
+          for (const [callId, item] of toolResultsFromTranscript(lines)) {
+            db.recordToolResult?.(callId, item, { sessionId: sessionKey });
+          }
+          await attributeLateProcesses(db, sessionKey);
+          if (added > 0) finalized += 1;
+        } catch (error) {
+          const detail = `${entry.name}: ${error?.message ?? error}`;
+          errors.push(detail);
+          recordExportIssue('transcript_finalize_failed', detail);
+        }
+      }
+    }
+    transcriptStatus = { scanned, finalized, errors };
+  }
+
   const finalState = progressState.get(containerId) ?? { cursor: 0, latest: 0, unavailable: true };
   return {
-    complete: Boolean(eventsComplete && lastFactsResult.complete && incompleteReasons.length === 0),
+    complete: Boolean(
+      eventsComplete
+      && lastFactsResult.complete
+      && (bridgeStatus === null || bridgeStatus.healthy)
+      && incompleteReasons.length === 0,
+    ),
     facts: {
       complete: Boolean(lastFactsResult.complete),
       reason: lastFactsResult.reason ?? null,
@@ -328,6 +400,8 @@ export async function exportSandboxEvidence({
       cursor: finalState.cursor,
       latest: finalState.latest,
     },
+    ...(bridgeStatus ? { bridge: bridgeStatus } : {}),
+    ...(transcriptStatus ? { transcripts: transcriptStatus } : {}),
     incomplete_reasons: incompleteReasons,
   };
 }
