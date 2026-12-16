@@ -423,11 +423,7 @@ claude --version
         return res.stdout.strip().splitlines()[-1]
 
     @staticmethod
-    def _build_managed_settings(
-        *,
-        permission_mode: str | None = None,
-        skip_permissions_prompt: bool | None = None,
-    ) -> str:
+    def _build_managed_settings() -> str:
         hook_cmd = "env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs"
         settings_obj: dict[str, Any] = {
             "hooks": {
@@ -448,45 +444,13 @@ claude --version
                 },
             },
         }
-        if permission_mode:
-            settings_obj["permissions"] = {"defaultMode": permission_mode}
-        if skip_permissions_prompt is True or (skip_permissions_prompt is None and permission_mode == "bypassPermissions"):
-            settings_obj["skipDangerousModePermissionPrompt"] = True
         return json.dumps(settings_obj, indent=2)
 
-    def _write_managed_settings(
-        self,
-        *,
-        permission_mode: str | None = None,
-        skip_permissions_prompt: bool | None = None,
-    ) -> None:
-        managed_settings = self._build_managed_settings(
-            permission_mode=permission_mode,
-            skip_permissions_prompt=skip_permissions_prompt,
-        )
-        self.transport.write_bytes("/etc/claude-code/managed-settings.json", managed_settings.encode("utf-8"))
-
-    def enable_dashboard_capture(
-        self,
-        *,
-        sandbox_name: str | None = None,
-        permission_mode: str | None = None,
-        skip_permissions_prompt: bool | None = None,
-    ) -> None:
-        """Start viewer.py (:8798) + raytace-proxy.mjs (:8797/:8799) + managed Claude Code hooks
-        inside the VM so a full dashboard-ready `evidence.db` is produced (tool calls + gVisor).
-
-        Dashboard setup is separated from per-invocation execution permissions:
-        it never stores a sticky permission mode for subsequent `run_claude()` calls.
-        """
+    def enable_dashboard_capture(self, *, sandbox_name: str | None = None) -> None:
+        """Start dashboard capture with shared hooks. Set permissions on run_claude()."""
         if not self._bootstrapped:
             self.start()
         if self._dashboard_enabled:
-            if permission_mode is not None or skip_permissions_prompt is not None:
-                self._write_managed_settings(
-                    permission_mode=permission_mode,
-                    skip_permissions_prompt=skip_permissions_prompt,
-                )
             return
         self.ensure_claude()
 
@@ -530,10 +494,7 @@ esac
             {"restricted": self.restricted_paths, "watched": self.watched_paths},
             indent=2,
         )
-        managed_settings = self._build_managed_settings(
-            permission_mode=permission_mode,
-            skip_permissions_prompt=skip_permissions_prompt,
-        )
+        managed_settings = self._build_managed_settings()
 
         self.transport.write_bytes("/var/lib/raytace/data/api-token", (api_token + "\n").encode("utf-8"))
         self.transport.write_bytes("/var/lib/raytace/data/sandboxes.json", sandboxes_json.encode("utf-8"))
@@ -740,14 +701,8 @@ PY
         if record_dashboard:
             self.enable_dashboard_capture()
         use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
-        managed_mode = "bypassPermissions" if use_bypass else permission_mode
-        if self._dashboard_enabled:
-            # Always synchronize managed-settings.json to this invocation's policy so
-            # an earlier bypass call can never leak permissions into a later call.
-            self._write_managed_settings(
-                permission_mode=managed_mode,
-                skip_permissions_prompt=True if use_bypass else False,
-            )
+        # All agents in this VM share managed-settings.json, even during overlapping runs.
+        # Pass the caller's policy only to the process being launched.
         args = [
             "claude",
             "-p",
