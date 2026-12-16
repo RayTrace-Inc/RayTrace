@@ -392,8 +392,9 @@ const GROUP_EXPR = {
 function runStats(db, parsed, range) {
   const { pipe } = parsed;
   const { from, where, params } = scopedWhere(parsed, range);
-  const expr = pipe.by && Object.hasOwn(GROUP_EXPR, pipe.by) ? GROUP_EXPR[pipe.by] : null;
-  if (pipe.by && !expr) return { mode: pipe.type, rows: [], error: `Cannot group by ${pipe.by}` };
+  const rawExpr = pipe.by && Object.hasOwn(GROUP_EXPR, pipe.by) ? GROUP_EXPR[pipe.by] : null;
+  if (pipe.by && !rawExpr) return { mode: pipe.type, rows: [], error: `Cannot group by ${pipe.by}` };
+  const expr = rawExpr ? `NULLIF(${rawExpr}, '')` : null;
   if (pipe.type === 'stats') {
     const averaging = pipe.agg === 'avg_duration';
     const aggregate = averaging ? 'ROUND(AVG(se.duration_ms)) AS v, COUNT(se.duration_ms) AS sample_count' : 'COUNT(*) AS v';
