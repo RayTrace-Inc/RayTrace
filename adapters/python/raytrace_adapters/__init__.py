@@ -9,7 +9,7 @@ from .evidence import (
     ProcessExit,
     parse_runtime_db,
 )
-from .microvm import RayTraceSandbox
+from .microvm import IncompleteEvidenceError, RayTraceSandbox
 from .modal import ModalTransport, UnsupportedModalRuntimeError, wrap_modal
 from .transport import HostCommandResult, SandboxTransport
 
@@ -21,6 +21,7 @@ __all__ = [
     "ExecResult",
     "Fact",
     "HostCommandResult",
+    "IncompleteEvidenceError",
     "ModalTransport",
     "ProcessExit",
     "RayTraceSandbox",
