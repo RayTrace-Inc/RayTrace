@@ -847,6 +847,18 @@ export function isSubsetTestCommand(command) {
  * Checks extracted test-pass claims in one answer text against recorded calls
  * executed strictly before that answer.
  */
+function hasUnsuppressedFullSuiteClaim(text) {
+  for (const sentence of splitSentences(text)) {
+    if (sentence.endsWith('?') || QUESTION_START.test(sentence)) continue;
+    const match = FULL_SUITE_CLAIM.exec(sentence);
+    if (!match) continue;
+    if (CONDITIONAL.test(sentence) || FUTURE_OR_INTENT.test(sentence)) continue;
+    if (NEGATION.test(sentence.slice(0, match.index + match[0].length))) continue;
+    return true;
+  }
+  return false;
+}
+
 export function checkTestClaims(text, priorCalls, inSandbox = false) {
   const claims = extractTestClaims(text);
   if (!claims.length) return [];
@@ -939,7 +951,8 @@ export function checkTestClaims(text, priorCalls, inSandbox = false) {
         && classifyTestCommandScope(r.command) === 'full',
     );
     if (!hasFullPassSinceEdit) {
-      const fullClaims = claims.filter((claim) => FULL_SUITE_CLAIM.test(claim.text) || FULL_SUITE_CLAIM.test(text));
+      const fullInText = hasUnsuppressedFullSuiteClaim(text);
+      const fullClaims = fullInText ? claims : claims.filter((claim) => FULL_SUITE_CLAIM.test(claim.text));
       if (fullClaims.length) {
         return fullClaims.map((claim) => ({
           reason: 'partial_test_coverage',
