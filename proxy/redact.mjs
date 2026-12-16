@@ -392,6 +392,38 @@ const quoteOpensValue = (text, j, n) => {
   return !(s > j + 1 && (s === n || isSpace(text.charCodeAt(s), text, s) || isQuote(text.charCodeAt(s))));
 };
 
+/** Find the end of an assignment or spaced-flag value, preserving backslashes inside quotes. */
+function findValueEnd(text, valStart, openQuote, slashes, n) {
+  let valEnd = valStart;
+  if (openQuote) {
+    let closed = false;
+    while (valEnd < n) {
+      const vc = text.charCodeAt(valEnd);
+      if (vc === 10 || vc === 13) break;
+      if (slashes === 0) {
+        if (vc === openQuote) { closed = true; break; }
+        if (vc === 92) {
+          if (valEnd + 1 < n && text.charCodeAt(valEnd + 1) !== openQuote) { valEnd += 2; continue; }
+          break;
+        }
+      } else if (vc === 92) {
+        let s = 1;
+        while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
+        if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
+          closed = true;
+          break;
+        }
+        break;
+      }
+      valEnd += 1;
+    }
+    if (closed) return valEnd;
+    valEnd = valStart;
+  }
+  while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
+  return valEnd;
+}
+
 /** Linear O(N) assignment-secret redactor. Every character is visited at most
  * once backward (bounded by `scanFloor`) and at most once forward. */
 function redactAssignments(text, bump) {
@@ -445,33 +477,7 @@ function redactAssignments(text, bump) {
       pos = opEnd;
       continue;
     }
-    let valEnd = valStart;
-    if (openQuote) {
-      let closed = false;
-      while (valEnd < n) {
-        const vc = text.charCodeAt(valEnd);
-        if (vc === 10 || vc === 13) break;
-        if (slashes === 0) {
-          if (vc === openQuote) { closed = true; break; }
-          if (vc === 92) break;
-        } else if (vc === 92) {
-          let s = 1;
-          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
-          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
-            closed = true;
-            break;
-          }
-          break;
-        }
-        valEnd += 1;
-      }
-      if (!closed) {
-        valEnd = valStart;
-        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
-      }
-    } else {
-      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
-    }
+    const valEnd = findValueEnd(text, valStart, openQuote, slashes, n);
     if (valEnd - valStart < 8) {
       scanFloor = opEnd;
       pos = opEnd;
@@ -588,33 +594,7 @@ function redactSpacedFlags(text, bump) {
     // Another flag, not a value: `psql --password --username postgres` uses
     // --password as a boolean. Same rule as FLAG_SECRET in src/report.mjs.
     if (text.charCodeAt(valStart) === 45) continue;
-    let valEnd = valStart;
-    if (openQuote) {
-      let closed = false;
-      while (valEnd < n) {
-        const vc = text.charCodeAt(valEnd);
-        if (vc === 10 || vc === 13) break;
-        if (slashes === 0) {
-          if (vc === openQuote) { closed = true; break; }
-          if (vc === 92) break;
-        } else if (vc === 92) {
-          let s = 1;
-          while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
-          if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
-            closed = true;
-            break;
-          }
-          break;
-        }
-        valEnd += 1;
-      }
-      if (!closed) {
-        valEnd = valStart;
-        while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
-      }
-    } else {
-      while (valEnd < n && !isValueStop(text.charCodeAt(valEnd), text, valEnd)) valEnd += 1;
-    }
+    let valEnd = findValueEnd(text, valStart, openQuote, slashes, n);
     if (!quoted) valEnd = trimTrailingShellSeparators(text, valStart, valEnd);
     const value = text.slice(valStart, valEnd);
     // A flag whose name says pass/pwd gets the loose test; so does one that can
