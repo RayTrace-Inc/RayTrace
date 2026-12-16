@@ -100,6 +100,15 @@ def bridge_addresses():
             found.add(written)
     return frozenset(found)
 WORKSPACE = '/workspace/'
+# Virtual/runtime paths outside /workspace whose writes are routine OS/harness noise, not agent boundary crossings.
+OUTSIDE_WRITE_IGNORE_PREFIXES = (
+    '/dev/', '/proc/', '/sys/', '/run/', '/root/',
+    '/etc/raytace/', '/etc/claude-code/', '/etc/codex/', '/etc/opencode/', '/etc/hermes/',
+    '/opt/raytace', '/tmp/raytace-claude/', '/tmp/claude-',
+)
+OUTSIDE_WRITE_IGNORE_SEGMENTS = (
+    '/.claude/', '/.claude.json', '/.raytace/', '/.cache/', '/.npm/', '/.local/', '/.config/', '/.gitconfig',
+)
 # Large, regenerable folders: the same ones the sandbox hook leaves out of its snapshots.
 SKIPPED = frozenset(['node_modules', '.git', '.next', '.vinext', 'dist', 'build', 'out', 'coverage', '.cache', '.turbo',
                      '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', 'target', '.gradle', '.wrangler'])
@@ -161,6 +170,7 @@ OWN_HELPER_EXECUTABLES = OWN_GIT_EXECUTABLES | OWN_TRUE_EXECUTABLES
 # The agent's file tools run inside the agent itself, which carries no call id.
 TOOL_MARK = 'raytrace-tool'
 TOOL_SLACK = (200_000_000, 2_000_000_000)   # ns a file event may precede the begin, or follow the end
+OPEN_TOOL_MAX_NS = 30_000_000_000           # cap an unclosed file-tool window when PostToolUse never arrived
 SANDBOX_ID = re.compile(r'rt[pf]-[a-f0-9]{32}')
 
 
@@ -841,13 +851,23 @@ class Engine(threading.Thread):
 
     def called(self, box, who, path, at_ns):
         """`who`, with the tool call the hook announced for this file about
-        then, when the process carries none of its own."""
+        then, when the process carries none of its own. Withholds ownership if
+        multiple distinct calls overlap on the same path and process, and caps
+        open windows whose end announcement never arrived."""
         if who.get('call_id') or who.get('own') or not who.get('pid'):
             return who
-        for tool in reversed(box.tools):   # the latest to begin first
-            if (tool['path'] == path and who['pid'] in tool['pids'] and tool['begin_ns'] - TOOL_SLACK[0] <= at_ns
-                    and (tool['end_ns'] is None or at_ns <= tool['end_ns'] + TOOL_SLACK[1])):
-                return {**who, 'call_id': tool['call_id'], 'call_from': 'tool_report'}
+        matches = []
+        for tool in box.tools:
+            if tool['path'] != path or who['pid'] not in tool['pids']:
+                continue
+            if at_ns < tool['begin_ns'] - TOOL_SLACK[0]:
+                continue
+            limit = tool['begin_ns'] + OPEN_TOOL_MAX_NS if tool['end_ns'] is None else tool['end_ns'] + TOOL_SLACK[1]
+            if at_ns <= limit:
+                matches.append(tool['call_id'])
+        distinct = set(matches)
+        if len(distinct) == 1:
+            return {**who, 'call_id': next(iter(distinct)), 'call_from': 'tool_report'}
         return who
 
     def exited(self, box, event):
@@ -986,6 +1006,23 @@ class Engine(threading.Thread):
                     box.package_who = who
         path = project_path(event)
         if path is None or not box.workspace:
+            abs_path = observed_path(event)
+            if (writing and not who.get('own') and abs_path and abs_path.startswith('/')
+                    and not abs_path.startswith(OUTSIDE_WRITE_IGNORE_PREFIXES)
+                    and not any(seg in abs_path for seg in OUTSIDE_WRITE_IGNORE_SEGMENTS)
+                    and abs_path != '/dev/null'):
+                call = self.calls.get(event.get('sysno'), ('open', 'open'))[0]
+                basis = {'syscall': call, 'flags': flags, 'resolution': 'lexical', 'outside_workspace': True}
+                if errno in REFUSED:
+                    self.fact(box, 'file', (abs_path, 'attempted', 'write'), who,
+                              {'path': abs_path, 'guard': 'outside_workspace', 'effect': 'attempted',
+                               'certainty': 'attempted', 'intent': 'write',
+                               'basis': {**basis, 'errno': REFUSED[errno]}}, at_ns)
+                elif not errno:
+                    effect = 'created' if (flags & O_CREAT) else 'written'
+                    self.fact(box, 'file', (abs_path, effect), who,
+                              {'path': abs_path, 'guard': 'outside_workspace', 'effect': effect,
+                               'certainty': 'observed', 'basis': basis}, at_ns)
             return self.counted(box, who, '(outside the project)', at_ns)
         guard = box.guarded.get(path)
         top = path.split('/', 1)[0] if '/' in path else '(project root)'
