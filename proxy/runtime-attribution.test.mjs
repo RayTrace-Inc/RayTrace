@@ -254,3 +254,45 @@ test('ingestExecutions attributes unmarked executions for unified_exec, shell_co
   const matches = await ingestExecutions(store, events, { sessionId: SESSION });
   assert.equal(matches.size, 3);
 }));
+
+test('a marked grandchild across polls inherits once even when its parent never executed', () => withStore(async (store) => {
+  const now = Date.now() - 1000;
+  const opts = { sessionId: SESSION };
+  recordCall(store, { spanId: 'find', callId: 'toolu_find', startedMs: now });
+  const root = execEvent(10, 45, 4, ['bash', '-c', 'export RAYTRACE_CALL_ID=toolu_find; find .'], now,
+    { markers: { RAYTRACE_SESSION: 'vm' } });
+  const child = (seq, extra = {}) => execEvent(seq, 100 + seq, 46, ['bfs', '.'], now + seq,
+    { markers: { RAYTRACE_SESSION: 'vm', RAYTRACE_CALL_ID: 'toolu_find' }, ...extra });
+  const ingest = (raw) => ingestExecutions(store, [toExecutionEvent(raw)], opts);
+  assert.equal((await ingest(root)).size, 1);
+  assert.equal((await ingest(root)).size, 0);
+  assert.equal(store.markerCandidates(opts).length, 0);
+  const [match] = (await ingest(child(11))).values();
+  assert.equal(match.basis, 'inherited');
+  store.recordProcessStart({ containerId: CONTAINER, projectId: SESSION, raw: child(12), startedMs: now + 12 });
+  assert.equal(await attributeLateProcesses(store, SESSION, () => {}), 1);
+  assert.equal(await attributeLateProcesses(store, SESSION, () => {}), 0);
+  for (const raw of [
+    child(9), child(13, { container_id: 'b'.repeat(64) }),
+    child(14, { source_instance_id: 'other', source_connection_id: 'stream' }),
+    child(15, { markers: { RAYTRACE_SESSION: 'other', RAYTRACE_CALL_ID: 'toolu_find' } }),
+    child(16, { markers: {}, argv: root.argv }),
+  ]) assert.equal((await ingest(raw)).size, 0);
+  assert.equal(await attributeLateProcesses(store, SESSION, () => {}), 0);
+  assert.deepEqual(store.db.prepare("SELECT method, confidence FROM runtime_attributions WHERE status='accepted' ORDER BY method")
+    .all().map((r) => [r.method, r.confidence]), [['inherited', 'corroborated'], ['inherited', 'corroborated'], ['marker', 'exact']]);
+}));
+
+test('repeated markers in one batch respect capture stream boundaries', () => withStore(async (store) => {
+  const now = Date.now();
+  recordCall(store, { spanId: 'find', callId: 'toolu_find', startedMs: now });
+  const markers = { RAYTRACE_CALL_ID: 'toolu_find' };
+  const events = [
+    execEvent(1, 10, 4, ['bash'], now, { markers }),
+    execEvent(2, 11, 8, ['bfs'], now + 1, { markers, container_id: 'b'.repeat(64) }),
+    execEvent(3, 12, 9, ['bfs'], now + 2, { markers }),
+  ].map((event) => toExecutionEvent(event));
+  const matches = await ingestExecutions(store, events, { sessionId: SESSION });
+  assert.deepEqual([...matches.keys()], [events[0].id, events[2].id]);
+  assert.deepEqual([...matches.values()].map((m) => m.basis), ['marker', 'inherited']);
+}));

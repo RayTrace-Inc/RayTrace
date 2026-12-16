@@ -160,6 +160,8 @@ function clauseSuppressed(clause) {
  * dropped the commonest affirmative phrasing an agent uses, "All 42 tests
  * passed without errors", because of the word "without".
  */
+const CROSS_CLAUSE_RETRACTION = /^\s*[,;]?\s*(?:(?:but|though|although|while)\s+)?(?:except|apart from|other than|excluding|save for|(?:with\s+)?(?:[1-9]\d*|one|two|three|four|five)\s+(?:tests?\s+)?(?:failed|failing|failures?))\b/i;
+
 function claimNegated(clause, match) {
   const end = match.index + match[0].length;
   return NEGATION.test(clause.slice(0, end)) || TRAILING_RETRACTION.test(clause.slice(end));
@@ -175,20 +177,35 @@ export function extractTestClaims(text) {
     if (sentence.endsWith('?') || QUESTION_START.test(sentence)) continue;
     // Split on clause boundaries so a negation in an unrelated earlier clause
     // doesn't hide an explicit test claim, while conditionals inside the same
-    // clause or leading conditional frames still suppress it.
-    const clauses = sentence.split(/[,;]+|\s+(?:but|while|though|although)\s+/i).map((c) => c.trim()).filter(Boolean);
-    const sentenceStartsConditional = CONDITIONAL.test(clauses[0] ?? '');
+    // clause or leading conditional frames still suppress it. Keep each
+    // clause's offset so trailing retractions after a comma/semicolon still
+    // apply to the claim.
+    const clauses = [];
+    const sep = /[,;]+|\s+(?:but|while|though|although)\s+/gi;
+    let last = 0;
+    for (const m of sentence.matchAll(sep)) {
+      const slice = sentence.slice(last, m.index).trim();
+      if (slice) {
+        const start = sentence.indexOf(slice, last);
+        clauses.push({ text: slice, start });
+      }
+      last = m.index + m[0].length;
+    }
+    const tail = sentence.slice(last).trim();
+    if (tail) clauses.push({ text: tail, start: sentence.indexOf(tail, last) });
 
-    for (const clause of clauses) {
+    const sentenceStartsConditional = CONDITIONAL.test(clauses[0]?.text ?? '');
+
+    for (const { text: clause, start } of clauses) {
       if (sentenceStartsConditional && CONDITIONAL.test(sentence.split(/[,;]/, 1)[0])) {
         // Guard "If X passes, the tests pass too."
-        if (clauses[0] === clause || clauses.length <= 2) continue;
+        if (clauses[0].text === clause || clauses.length <= 2) continue;
       }
       if (clauseSuppressed(clause)) continue;
       for (const pattern of TEST_PASS_PATTERNS) {
         const match = pattern.exec(clause);
         if (!match) continue;
-        if (claimNegated(clause, match)) break;
+        if (claimNegated(clause, match) || CROSS_CLAUSE_RETRACTION.test(sentence.slice(start + clause.length))) break;
         const key = sentence.toLowerCase();
         if (!seen.has(key)) {
           seen.add(key);

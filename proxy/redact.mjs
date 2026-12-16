@@ -111,6 +111,18 @@ export const DEFAULT_RULES = [
     group: 2,
     test: (value) => !/^\$/.test(value),
   },
+  // .pgpass: `hostname:port:database:username:password`, one entry per line.
+  // A numeric or `*` port distinguishes an entry from ordinary colon-separated
+  // text (`a:b:c:d:e`, `/etc/passwd:root:x:0:0`). A field may escape a colon as
+  // `\:`. Only the password is a capture group, so the first four fields stay
+  // readable; references and earlier markers are left alone. Anchored per line
+  // so a long line without a colon is scanned once, not from every quote.
+  {
+    type: 'pgpass_password',
+    pattern: /^[ \t]{0,8}(?![ \t])(?!#)(?=[^:\r\n]*[^\d:\r\n])((?:[^:\\\s]|\\[:\\])+):(?:\d{1,5}|\*):((?:[^:\\\s]|\\[:\\])+):((?:[^:\\\s]|\\[:\\])+):((?:[^:\\\r\n]|\\[:\\])+)(?=$|[\r\n])/gm,
+    group: 4,
+    test: (value) => !REFERENCE.test(value) && !/^\[REDACTED/i.test(value),
+  },
   // Docker's config.json stores registry logins as base64("user:password").
   {
     type: 'docker_auth',
@@ -690,6 +702,16 @@ function closesQuoteAt(text, at, end, isQuote, quote) {
   return quote ? next === quote : isQuote(next);
 }
 
+const DOCKER_USER_FLAG_RE = /(?:^|[|;&\n]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|nohup|command|nice(?:\s+-n\s+\d{1,3})?|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs|ssh)\s+)*(?:docker|podman|nerdctl|buildah)\s+(?:exec|run)\b[^|;&\n]*$/;
+
+/** Whether `-u` at the end of `before` belongs to `docker`/`podman` `run`/`exec`
+ * (UID:GID) rather than an inner `curl`/`wget`/`etcdctl` command. */
+export function isContainerUserFlag(before) {
+  const docker = DOCKER_USER_FLAG_RE.exec(before);
+  return Boolean(docker)
+    && !/(?:^|[\s"'`\/\\|;&])(?:curl|wget|etcdctl)(?:\.exe)?(?=\s|$)/.test(docker[0]);
+}
+
 function redactBasicAuth(text, bump) {
   if (!text.includes(':') && !text.includes('@')) return text;
   const n = text.length;
@@ -815,8 +837,10 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
         }
       }
     }
+    const before = text.slice(commandStart, i);
     const programPattern = isCertFlag ? CURL_CERT_PROGRAMS : (flag === '-U' || flag === '--proxy-user') ? CURL_AUTH_PROGRAMS : AUTH_PROGRAMS;
-    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : text.slice(commandStart, i))) continue;
+    if (!programPattern.test(isCertFlag ? text.slice(checkStart, i).trimStart() : before)) continue;
+    if ((flag === '-u' || flag === '--user') && isContainerUserFlag(before)) continue;
     let k = i + flag.length;
     while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1;
     if (text.charCodeAt(k) === 61) { k += 1; while (k < n && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k += 1; }
@@ -2052,9 +2076,52 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
    * space; when the split does not land on `count` parts the caller keeps the
    * per-element result, which is no worse than before.
    */
-  function splitMaskedCommand(maskedText, count) {
-    const parts = maskedText.split(' ');
-    return parts.length === count ? parts : null;
+  function joinArgvForRedaction(args) {
+    const wrapped = [];
+    const tokens = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const el = args[i];
+      if (/[\r\n]/.test(el)) return { command: args.join(' '), wrapped: null };
+      if (el === '' || /[ \t]/.test(el)) {
+        wrapped.push(true);
+        tokens.push(`"${el.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+      } else {
+        wrapped.push(false);
+        tokens.push(el);
+      }
+    }
+    return { command: tokens.join(' '), wrapped };
+  }
+
+  function splitMaskedCommand(maskedText, count, wrapped = null) {
+    if (!wrapped) {
+      const parts = maskedText.split(' ');
+      return parts.length === count ? parts : null;
+    }
+    const parts = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < maskedText.length; i += 1) {
+      const ch = maskedText[i];
+      if (inQuotes) {
+        cur += ch;
+        if (ch === '\\' && i + 1 < maskedText.length) { cur += maskedText[++i]; continue; }
+        if (ch === '"') inQuotes = false;
+        continue;
+      }
+      if (ch === '"' && cur === '' && wrapped[parts.length]) { inQuotes = true; cur += ch; continue; }
+      if (ch === ' ') { parts.push(cur); cur = ''; continue; }
+      cur += ch;
+    }
+    parts.push(cur);
+    if (parts.length !== count) return null;
+    return parts.map((part, idx) => {
+      if (!wrapped[idx]) return part;
+      if (part.length >= 2 && part.startsWith('"') && part.endsWith('"')) {
+        return part.slice(1, -1).replace(/\\(["\\])/g, '$1');
+      }
+      return part;
+    });
   }
 
   function redactValue(value) {
@@ -2085,7 +2152,8 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // its own scan gave it.
         const copy = [];
         seen.set(node, copy);
-        const asCommand = node.every((child) => typeof child === 'string') ? node.join(' ') : null;
+        const joinedMeta = node.every((child) => typeof child === 'string') ? joinArgvForRedaction(node) : null;
+        const asCommand = joinedMeta ? joinedMeta.command : null;
         const masked = asCommand == null ? null : redactText(asCommand);
         // The joined read is what sees `-p SECRET` as a flag and its value. It is
         // not the whole answer: joining flattens an element's own structure, so
@@ -2101,7 +2169,7 @@ export function createRedactor({ enabled = true, envValues = [], extraPatterns =
         // it are a flag and its value, so it is asked first. Its counts are
         // merged **once** here, and only when `parts` is usable (non-null):
         // otherwise the fallback `walk` counts the same secret again.
-        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length) : null;
+        const parts = masked && masked.count > 0 ? splitMaskedCommand(masked.text, node.length, joinedMeta.wrapped) : null;
         if (parts) merge(masked.counts);
         for (let index = 0; index < node.length; index += 1) {
           const original = node[index];

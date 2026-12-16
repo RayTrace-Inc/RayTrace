@@ -19,7 +19,7 @@
  */
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path';
 
 export const VALID_ACTIONS = new Set(['allow', 'warn', 'deny']);
 export const VALID_OPERATIONS = new Set(['read', 'write', 'delete', 'execute', 'access']);
@@ -455,7 +455,7 @@ function expandHomeTokens(value, homeDir) {
   let out = String(value ?? '');
   out = out.replace(/\$\{HOME\}|\$HOME/g, home);
   if (out === '~') out = home;
-  else if (out.startsWith('~/') || out.startsWith('~\\')) out = (home.startsWith('/') ? posix.join : join)(home, out.slice(2));
+  else if (out.startsWith('~/') || out.startsWith('~\\')) out = `${home}${home.startsWith('/') ? '/' : sep}${out.slice(2)}`;
   return out;
 }
 
@@ -506,6 +506,22 @@ function resolveDangling(pathValue) {
   }
 }
 
+// Resolve each component before processing `..`: a symlink changes which
+// directory the operating system ascends from. Keep non-existent suffixes
+// lexical so rules also cover paths that may be created later.
+function resolveWithParents(pathValue) {
+  const root = parse(pathValue).root;
+  let current = root;
+  for (const part of pathValue.slice(root.length).split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') { current = dirname(current); continue; }
+    const next = join(current, part);
+    try { lstatSync(next); } catch { current = next; continue; }
+    current = resolveDangling(next);
+  }
+  return current;
+}
+
 /** Strips a Win32 device-namespace prefix: `\\?\C:\a` and `\\.\C:\a` name the
  * same file as `C:\a`, and `\\?\UNC\server\share` the same as `\\server\share`.
  * Left in place, `resolve()` keeps the prefix, so the path matches neither the
@@ -538,10 +554,11 @@ export function canonicalizePath(candidatePath, {
   workspaceRoot = process.cwd(),
   homeDir = null,
   virtualRoots = [],
+  platform = process.platform,
 } = {}) {
   const home = homeDir || process.env.HOME || homedir();
   const withHome = expandHomeTokens(candidatePath, home);
-  const expanded = process.platform === 'win32' ? stripWin32DevicePrefix(withHome) : withHome;
+  const expanded = platform === 'win32' ? stripWin32DevicePrefix(withHome) : withHome;
   if (!expanded) return '';
   const base = cwd || workspaceRoot || process.cwd();
   // Guest (POSIX) paths on a Windows host are canonicalized lexically:
@@ -552,7 +569,7 @@ export function canonicalizePath(candidatePath, {
   // the host to follow them in); upgrade if guest fs is ever mounted.
   const posixStyle = expanded.startsWith('/')
     || (!isAbsoluteLike(expanded) && typeof base === 'string' && base.startsWith('/'));
-  if (posixStyle && process.platform === 'win32') return posix.resolve(base, expanded);
+  if (posixStyle && platform === 'win32') return posix.resolve(base, expanded);
   const absolute = isAbsoluteLike(expanded) ? resolve(expanded) : resolve(base, expanded);
   const virtual = (virtualRoots ?? []).some((root) => {
     if (!root) return false;
@@ -564,7 +581,11 @@ export function canonicalizePath(candidatePath, {
   });
   if (virtual) return absolute;
   try {
-    return resolveDangling(absolute);
+    // Windows collapses `..` lexically before following links.
+    if (platform === 'win32') return resolveDangling(absolute);
+    const rawAbsolute = isAbsoluteLike(expanded) ? expanded : `${resolve(base)}${sep}${expanded}`;
+    if (rawAbsolute.length > 4096) return resolveDangling(absolute);
+    return resolveWithParents(rawAbsolute);
   } catch {
     return absolute;
   }
@@ -1345,9 +1366,11 @@ export function extractCommandTargets(command) {
 
       let gluedCurl = null;
       if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
-        const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcK])(.+)$/.exec(token))
+        const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcKb])(.+)$/.exec(token))
           || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token))
-          || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token));
+          || (base === 'tar' && /^(-C)(.+)$/.exec(token))
+          || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token))
+          || (base === 'unzip' && /^(-d)(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
           gluedCurl = glued[2];
@@ -1389,12 +1412,12 @@ export function extractCommandTargets(command) {
       if (base === 'curl' || base === 'wget') {
         const shortWrite = (base === 'curl' && /^-[A-Za-z]*[oc]$/.test(prevFlag ?? ''))
           || (base === 'wget' && /^-[A-Za-z]*[oOP]$/.test(prevFlag ?? ''));
-        const shortRead = (base === 'curl' && /^-[A-Za-z]*[TdFK]$/.test(prevFlag ?? ''))
+        const shortRead = (base === 'curl' && /^-[A-Za-z]*[TdFKb]$/.test(prevFlag ?? ''))
           || (base === 'wget' && /^-[A-Za-z]*i$/.test(prevFlag ?? ''));
         const longWrite = (base === 'curl' && (/^--cookie-jar(?:=|$)/.test(prevFlag ?? '') || /^--cookie-jar=/.test(effectiveToken)))
           || /^(?:--output|--output-document|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
           || /^(?:--output|--output-document|--directory-prefix)=/.test(effectiveToken);
-        const longRead = (base === 'curl' && (/^--config(?:=|$)/.test(prevFlag ?? '') || /^--config=/.test(effectiveToken)))
+        const longRead = (base === 'curl' && (/^--(?:config|cookie)(?:=|$)/.test(prevFlag ?? '') || /^--(?:config|cookie)=/.test(effectiveToken)))
           || (base === 'wget' && (/^--input-file(?:=|$)/.test(prevFlag ?? '') || /^--input-file=/.test(effectiveToken)))
           || /^(?:--upload-file|--data(?:-binary|-raw|-urlencode)?)(?:=|$)/.test(prevFlag ?? '')
           || effectiveToken.includes('@');

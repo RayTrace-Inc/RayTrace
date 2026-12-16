@@ -14,7 +14,7 @@ import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { safeOneLine as oneLine } from './text-safe.mjs';
-import { DEFAULT_RULES, PROVIDER_TOKENS, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
+import { DEFAULT_RULES, PROVIDER_TOKENS, isContainerUserFlag, looksLikeSecretValue, redactCommandSecrets, redactStdinSecrets, withLineContinuations } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -106,7 +106,7 @@ const SECRETS = [
 // closing quote of the shell word -- treating it as an opening one swallowed the
 // rest of the command, and hiding an `rm -rf` or an upload is worse than the gap
 // being fixed. The lookahead also covers `;&|)<>`, the shell separators.
-const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|passwd|pwd)["']?\s*[:=]\s*)(?:"(?!\s|[;&|)<>,]+(?:\s|$|["']))([^"\r\n]{8,})(?:"|$)|'(?!\s|[;&|)<>,]+(?:\s|$|["']))([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
+const NAMED_SECRET = /((?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|secret[_-]?key|token|secret|credential|credentials|bearer|password|(?<![/\\])passwd|pwd)["']?\s*[:=]\s*)(?:"(?!\s|[;&|)<>,]+(?:\s|$|["']))([^"\r\n]{8,})(?:"|$)|'(?!\s|[;&|)<>,]+(?:\s|$|["']))([^'\r\n]{8,})(?:'|$)|((?!\[REDACTED)[^\s"'&]{8,}))/gi;
 // Report keeps its own strict 8+ character name=value masking for public PR
 // comments (see #318). These extend that list; they never replace it. Boundaries
 // keep `bypass=` and `PASS_RATE=` readable, and the alternatives stay flat so
@@ -309,7 +309,7 @@ const USER_SECRETS_VALUE = /((?<=\bdotnet\s+user-secrets\s+set\s)(?:(?:-{1,2}(?!
 // Reuse the trace redactor's credential-file and (proxy) Digest response rules so
 // report output and stored traces mask the same values.
 const CREDENTIAL_FILE_RULES = DEFAULT_RULES
-  .filter((rule) => ['netrc_password', 'docker_auth', 'xml_password', 'digest_authorization', 'private_key'].includes(rule.type) && rule.group)
+  .filter((rule) => ['netrc_password', 'pgpass_password', 'docker_auth', 'xml_password', 'digest_authorization', 'private_key'].includes(rule.type) && rule.group)
   .map((rule) => ({ ...rule, pattern: new RegExp(rule.pattern.source, rule.pattern.flags.includes('d') ? rule.pattern.flags : `${rule.pattern.flags}d`) }));
 
 /** Masks a rule's capture group, the way the trace redactor applies it. */
@@ -477,10 +477,18 @@ function redactSecretsSingleLine(input) {
   for (const line of out.split('\n')) {
     let masked = line;
     if (AUTH_COMMAND.test(line)) {
-      masked = masked.replace(BASIC_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+      masked = masked.replace(BASIC_AUTH, (full, prefix, offset) => {
+        const lineStart = masked.lastIndexOf('\n', offset) + 1;
+        if (isContainerUserFlag(masked.slice(lineStart, offset))) return full;
+        count += 1;
+        return `${prefix}[REDACTED]`;
+      });
     }
     if (CURL_AUTH_COMMAND.test(line)) {
-      masked = masked.replace(CURL_PROXY_AUTH, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+      masked = masked.replace(CURL_PROXY_AUTH, (_, prefix) => {
+        count += 1;
+        return `${prefix}[REDACTED]`;
+      });
     }
     if (line.includes('curl')) {
       masked = maskCurlCertSegments(masked, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });

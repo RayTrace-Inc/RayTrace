@@ -36,3 +36,101 @@ test('lookalikes stay readable in the report', () => {
     'machine ghcr.io login octo password $NETRC_PASSWORD',
   ]) assert.equal(reportText(redactSecrets(text)), text, text);
 });
+
+test('the report masks .pgpass passwords and preserves readable fields', () => {
+  const cases = [
+    [`db.internal:5432:app:admin:${S}`, 'db.internal:5432:app:admin:[REDACTED]'],
+    [`*:*:*:admin:${S}`, '*:*:*:admin:[REDACTED]'],
+    [`localhost:*:*:postgres:${S}`, 'localhost:*:*:postgres:[REDACTED]'],
+  ];
+
+  for (const [input, expected] of cases) {
+    assert.ok(!redact(input).text.includes(S), 'the trace redactor masks it');
+    assert.equal(reportText(redactSecrets(input)), expected);
+  }
+});
+
+test('the report masks multiple .pgpass entries', () => {
+  const input = [
+    `db.internal:5432:app:admin:${S}`,
+    'ordinary output',
+    `localhost:*:*:postgres:${S}`,
+  ].join('\n');
+
+  const expected = [
+    'db.internal:5432:app:admin:[REDACTED]',
+    'ordinary output',
+    'localhost:*:*:postgres:[REDACTED]',
+  ].join('\n');
+
+  assert.equal(reportText(redactSecrets(input)), expected);
+});
+
+test('ordinary colon-separated text is not treated as .pgpass', () => {
+  for (const input of [
+    'a:b:c:d:e',
+    '12:34:56:78:90',
+    '/etc/passwd:root:x:0:0',
+    'db.internal:not-a-port:app:admin:ordinary-text',
+  ]) {
+    assert.equal(reportText(redactSecrets(input)), input);
+  }
+});
+
+test('the report masks .pgpass entries with escaped colons and keeps references and markers', () => {
+  assert.equal(
+    reportText(redactSecrets(String.raw`db\:internal:5432:app:ad\:min:pa\:ss`)),
+    String.raw`db\:internal:5432:app:ad\:min:[REDACTED]`,
+  );
+  for (const input of [
+    '*:*:*:*:$PGPASS',
+    '*:*:*:*:${PGPASS}',
+    'db:5432:app:admin:[REDACTED]',
+    'db:5432:app:admin:[REDACTED:pgpass_password]',
+  ]) {
+    assert.equal(reportText(redactSecrets(input)), input);
+  }
+});
+
+test('the report leaves .pgpass comment lines with entry-shaped text unchanged', () => {
+  const input = `# db.internal:5432:app:admin:${S}`;
+  assert.equal(reportText(redactSecrets(input)), input);
+});
+
+test('the report masks multiple CRLF-separated .pgpass entries and preserves line endings', () => {
+  const input = [
+    `db.internal:5432:app:admin:${S}`,
+    `localhost:*:*:postgres:${S}`,
+  ].join('\r\n');
+  const output = reportText(redactSecrets(input));
+
+  assert.ok(!output.includes(S));
+  assert.equal(
+    output,
+    [
+      'db.internal:5432:app:admin:[REDACTED]',
+      'localhost:*:*:postgres:[REDACTED]',
+    ].join('\r\n'),
+  );
+});
+
+test('the report leaves numeric-only .pgpass hostnames unchanged, with or without leading spaces', () => {
+  for (const input of [
+    `12:5432:app:admin:${S}`,
+    `  12:5432:app:admin:${S}`,
+  ]) {
+    assert.equal(reportText(redactSecrets(input)), input);
+  }
+});
+
+test('the report masks .pgpass entries with leading whitespace and a valid hostname', () => {
+  assert.equal(
+    reportText(redactSecrets(`  db.internal:5432:app:admin:${S}`)),
+    '  db.internal:5432:app:admin:[REDACTED]',
+  );
+});
+
+test('the report leaves indented .pgpass comment lines unchanged', () => {
+  const input = `  # db.internal:5432:app:admin:${S}`;
+  assert.equal(reportText(redactSecrets(input)), input);
+});

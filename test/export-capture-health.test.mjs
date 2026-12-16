@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { formatTraceJson } from '../src/export.mjs';
+
+test('JSON export retains recording gaps and their interval context', () => {
+  const health = { live: 'not_reporting', history: 'gaps_detected', issues: [{ reason: 'collection_gap', eventId: 'gap-1', at: 900, dropped: 4 }], checkedAt: 1000, scope: 'Selected recorded events; completeness is not certified' };
+  const exported = JSON.parse(formatTraceJson({ id: 'turn', captureHealth: health }));
+  assert.deepEqual(exported.trace.capture_health, health);
+});
+
+test('a recorded sandbox trace exports its SQLite capture health', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { openEvidenceStore } = await import('../proxy/evidence-store.mjs');
+  const { readTraces } = await import('../proxy/trace-view.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'rt-export-health-'));
+  const store = openEvidenceStore(join(dir, 'evidence.db'));
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const session = 'rtp-' + 'a'.repeat(32), start = Date.parse('2026-01-01T00:00:00Z');
+  store.recordExchange({ span_id: 'ex', trace_id: 'turn', session_id: session, provider: 'openai', route: '/v1/responses', method: 'POST', timestamp: new Date(start).toISOString(), completed_at: new Date(start + 1000).toISOString(), request: { payload: { input: [{ type: 'message', role: 'user', content: 'Hi' }] } }, response: { status: 200, payload: { output: [{ type: 'message', role: 'assistant', content: 'Hello' }] } } });
+  store.saveCaptureProgress({ containerId: 'box', projectId: session, sourceId: 'boot', cursor: 1, coverage: { source_instance_id: 'boot', checked_at_ms: start + 1000, unavailable: true, streams: [{ id: 'conn', collector_id: 'boot', started_ms: start - 1, heartbeat_ms: start + 1000, clock_measured: true }] } });
+  const [trace] = await readTraces(store, { includeHistory: true });
+  assert.equal(trace.captureHealth.live, 'not_reporting');
+  assert.deepEqual(JSON.parse(formatTraceJson(trace)).trace.capture_health, trace.captureHealth);
+});

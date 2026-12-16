@@ -56,7 +56,7 @@ function longestCommonSubstringLength(a, b) {
 // stripped before comparing, or it dilutes even an exact match's score.
 // Claude Code additionally wraps Bash calls in a shell snapshot + eval carrying
 // `export RAYTRACE_CALL_ID=<id>\n<actual command>`.
-const SHELL_WRAPPER_PREFIX = /^(?:(?:\/[^\s/]+)*\/env\s+|env\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
+const SHELL_WRAPPER_PREFIX = /^(?:(?:(?:\/[^\s/]+)*\/)?env(?:\s+[a-z_][a-z0-9_]*=\S+)*\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
 const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\s;]+/i;
 const CLAUDE_EVAL_HEAD = /\beval\s+(['"])export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\r\n;]+/i;
 
@@ -80,11 +80,24 @@ function extractEvalBody(command) {
   return (quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner).trim();
 }
 
+function unwrapMatchingQuotes(text) {
+  if (text.length < 2) return text;
+  const quote = text[0];
+  if ((quote !== '"' && quote !== "'") || text.at(-1) !== quote) return text;
+  for (let i = 1; i < text.length - 1; i++) {
+    if (quote === '"' && text[i] === '\\') { i++; continue; }
+    if (text[i] === quote) return text; // separate quoted segments like "a" && "b"
+  }
+  const inner = text.slice(1, -1);
+  return (quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner).trim();
+}
+
 function stripCommandWrapper(executedCommand) {
   let command = String(executedCommand ?? '').toLowerCase().trim();
   const evalBody = extractEvalBody(command);
   if (evalBody) return evalBody;
-  command = command.replace(SHELL_WRAPPER_PREFIX, '').trim();
+  const afterShell = command.replace(SHELL_WRAPPER_PREFIX, '').trim();
+  if (afterShell !== command) command = unwrapMatchingQuotes(afterShell);
   command = command.replace(HOOK_EXPORT_PREFIX, '').trim();
   return command;
 }
@@ -128,9 +141,10 @@ function scoreCommand(command, proposed) {
 export function similarity(executedCommand, candidateArgs) {
   const raw = String(executedCommand ?? '').toLowerCase().trim();
   const stripped = stripCommandWrapper(executedCommand);
-  const proposed = proposedCommandText(candidateArgs);
-  if (!raw || !proposed) return 0;
-  if (raw === proposed) return 1;
+  const rawProposed = proposedCommandText(candidateArgs);
+  if (!raw || !rawProposed) return 0;
+  if (raw === rawProposed) return 1;
+  const proposed = stripCommandWrapper(rawProposed);
   return scoreCommand(stripped, proposed);
 }
 

@@ -41,6 +41,17 @@ BUNDLE_DIR = "/var/lib/raytace/bundle"
 RUNSC_ROOT = "/var/lib/raytace/runsc-root"
 
 
+_INSTALL_HOOK_NODE = r"""# The recorder checks the resolved executable. Upgrade older adapter symlinks too.
+if [ "$NEED_NODE" -eq 1 ] || [ "$(readlink /usr/local/bin/node || true)" = /opt/node22/bin/node ]; then
+  NODE_TMP=$(mktemp /usr/local/bin/.raytrace-node.XXXXXXXX)
+  trap 'rm -f "$NODE_TMP"' EXIT
+  install -m 0755 /opt/node22/bin/node "$NODE_TMP"
+  mv -Tf "$NODE_TMP" /usr/local/bin/node
+  trap - EXIT
+  hash -r
+fi"""
+
+
 class RayTraceSandbox:
     """Provider-agnostic L2 guest-kernel recorded sandbox wrapper."""
 
@@ -279,6 +290,13 @@ PY
         timeout: int = 120,
     ) -> ExecResult:
         """Run a shell command inside the recorded gVisor container with RAYTRACE_CALL_ID."""
+        return self._exec(command, call_id=call_id, cwd=cwd, env=env, user=user, timeout=timeout,
+                          session_only=False)
+
+    def _exec(
+        self, command: str, *, call_id: str | None, env: dict[str, str] | None,
+        user: str | None, timeout: int, session_only: bool, cwd: str | None = None,
+    ) -> ExecResult:
         if not self._bootstrapped:
             self.start()
         cid = call_id or f"call_{self._call_seq:02d}"
@@ -286,14 +304,18 @@ PY
         workdir = cwd or self.workspace
 
         env_flags = [
-            f"--env RAYTRACE_CALL_ID={shlex.quote(cid)}",
             f"--env RAYTRACE_SESSION={shlex.quote(self.session_id)}",
             "--env HOME=/home/agent",
             "--env RAYTRACE_BROKER=http://127.0.0.1:8799",
             f"--env RAYTRACE_WORKSPACE={shlex.quote(self.workspace)}",
             "--env PATH=/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         ]
+        # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
+        if not session_only:
+            env_flags.append(f"--env RAYTRACE_CALL_ID={shlex.quote(cid)}")
         for k, v in (env or {}).items():
+            if session_only and k.partition("=")[0] in ("RAYTRACE_CALL_ID", "RAYTRACE_SESSION"):
+                continue
             env_flags.append(f"--env {shlex.quote(f'{k}={v}')}")
 
         user_flag = f"--user {shlex.quote(user)} " if user else ""
@@ -377,10 +399,10 @@ if [ "$NEED_NODE" -eq 1 ]; then
   rm -rf /opt/node22 && mkdir -p /opt/node22
   tar -xJf /tmp/node.tar.xz -C /opt/node22 --strip-components=1
   rm -f /tmp/node.tar.xz
-  ln -sf /opt/node22/bin/node /usr/local/bin/node
   ln -sf /opt/node22/bin/npm /usr/local/bin/npm
   ln -sf /opt/node22/bin/npx /usr/local/bin/npx
 fi
+""" + _INSTALL_HOOK_NODE + r"""
 if ! command -v claude >/dev/null 2>&1; then
   npm install -g @anthropic-ai/claude-code --no-audit --no-fund >/dev/null
   if [ -x /opt/node22/bin/claude ]; then
@@ -408,6 +430,21 @@ claude --version
         if self._dashboard_enabled:
             return
         self.ensure_claude()
+
+        # Both the proxy and managed hooks use this absolute path.
+        check_node = r"""
+set -eu
+if [ ! -e /usr/local/bin/node ] && [ -x /usr/bin/node ]; then
+  ln -s /usr/bin/node /usr/local/bin/node
+fi
+case "$(readlink -f /usr/local/bin/node)" in
+  /usr/local/bin/node|/usr/bin/node) test -x /usr/local/bin/node ;;
+  *) echo "Managed capture needs Node at /usr/local/bin/node or /usr/bin/node" >&2; exit 1 ;;
+esac
+"""
+        node = self.transport.run_host(check_node, as_root=True, timeout=10)
+        if node.exit_code:
+            raise RuntimeError(f"Managed hook Node check failed: {node.stderr}")
 
         api_token = uuid.uuid4().hex + uuid.uuid4().hex[:16]
         viewer_token = hashlib.sha256(f"viewer:{api_token}".encode("utf-8")).hexdigest()
@@ -650,7 +687,11 @@ PY
         timeout: int = 240,
         record_dashboard: bool = False,
     ) -> ExecResult:
-        """Run a real Claude Code prompt inside the recorded gVisor container as non-root uid 1000."""
+        """Run a real Claude Code prompt inside the recorded gVisor container as non-root uid 1000.
+
+        With dashboard capture enabled, call_id labels the returned receipt only.
+        Individual tools own runtime call IDs. Without hooks, retain launch attribution.
+        """
         self.ensure_claude()
         if record_dashboard:
             self.enable_dashboard_capture()
@@ -667,8 +708,9 @@ PY
         if model:
             args.extend(["--model", model])
         cmd = " ".join(shlex.quote(a) for a in args)
-        return self.exec(
+        return self._exec(
             cmd,
+            session_only=self._dashboard_enabled,
             call_id=call_id or "claude_run",
             env=env,
             user="1000:1000",

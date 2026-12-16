@@ -21,6 +21,18 @@ pip install -e "./adapters/python[e2b]"
 pip install -e "./adapters/python[modal]"
 ```
 
+The npm CLI package and the `raytrace-cli` wheels also bundle this adapter
+source. The adapter requires Python 3.10 or newer. To install it from a CLI
+wheel in the same Python environment, choose the provider extra you need.
+
+```bash
+adapter=$(python -c 'from pathlib import Path; import raytrace; print(Path(raytrace.__file__).parent / "app/adapters/python")')
+python -m pip install "$adapter[e2b]"  # or "$adapter[modal]"
+```
+
+Managed Claude runs currently use permission bypass. Use disposable, isolated
+sandboxes and grant access only to the files and credentials needed for the task.
+
 ## Quick Start
 
 ### E2B
@@ -57,6 +69,23 @@ try:
 finally:
     sbx.terminate()
 ```
+
+## Claude session and tool IDs
+
+With `enable_dashboard_capture()` or `run_claude(record_dashboard=True)`, Claude runs
+with the sandbox session ID. Hooks assign individual tool IDs to shell commands
+and file operations. The adapter ignores overrides for `RAYTRACE_SESSION` and
+`RAYTRACE_CALL_ID` in the managed launch environment.
+
+The returned `ExecResult.call_id` labels the launch receipt (default `claude_run`).
+Use `ExecResult.exit_code` for the launch outcome and the individual tool IDs
+for evidence queries. Looking up the receipt label with `exits_for_call()` or
+`verify_claim()` cannot verify a managed session. Ordinary `exec()` and
+`run_claude()` without managed hooks retain their process markers.
+
+The recorder checks the resolved Node executable. Setup migrates the adapter’s
+old Node symlink to a regular executable. Custom images need Node 22 or later
+resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.
 
 ## Tests
 
