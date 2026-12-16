@@ -34,7 +34,7 @@ export function anthropicStatus(stopReason, hasStreamError, output) {
 
 function chatStatus(payload, output) {
   const events = Array.isArray(payload?.events) ? payload.events : [];
-  if (events.some((ev) => ev?.type === 'error' || ev?.error)) return 'failed';
+  if (payload?.error || events.some((ev) => ev?.type === 'error' || ev?.error)) return 'failed';
   const direct = Array.isArray(payload?.choices) ? payload.choices.find((c) => c?.finish_reason)?.finish_reason : null;
   const streamed = events.findLast((ev) => ev?.choices?.some((c) => c?.finish_reason))?.choices?.findLast((c) => c?.finish_reason)?.finish_reason;
   const reason = direct ?? streamed ?? null;
@@ -61,7 +61,7 @@ function normalizeMessages(row) {
   const request = row.request?.payload ?? {}, response = row.response?.payload ?? {};
   const frames = Array.isArray(response.events) ? response.events : [response];
   const tools = new Map(), blocks = [], byIndex = new Map();
-  let started = null, usage = { ...response.usage }, stopReason = response.stop_reason ?? null, hasStreamError = false;
+  let started = null, usage = { ...response.usage }, stopReason = response.stop_reason ?? null, hasStreamError = Boolean(response?.error);
   const appendText = (chunk, index) => {
     const text = chunk ?? '';
     const last = blocks.at(-1);
