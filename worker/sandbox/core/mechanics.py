@@ -323,24 +323,28 @@ def hermes_config(bridge_url, token=''):
         lines.extend((f'  {task}:', '    provider: "main"', '    model: ""'))
     return ('\n'.join(lines) + '\n').encode()
 
-def install_claude_hooks(container, hook):
+def install_claude_hooks(container, hook, *, permission_mode=None, skip_permissions_prompt=None):
     """The hook script, root-owned, with Claude Code's managed settings, which
     user and project settings cannot override, and Codex's managed config: the
     agent can read them, not change them. Re-running replaces them with the
-    current version."""
+    current version. Capture never forces bypassPermissions unless explicitly
+    requested via permission_mode."""
     if not 0 < len(hook) <= 262144:
         raise ValueError('Expected the hook script')
     command = 'env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs'
-    # No permission prompts for any Claude Code session here: the sandbox is
-    # what contains the agent, and the hook still refuses restricted files.
-    settings = json.dumps({'permissions': {'defaultMode': 'bypassPermissions'}, 'skipDangerousModePermissionPrompt': True, 'hooks': {
+    settings_obj = {'hooks': {
         # Bash for the call id; the file and search tools so a denied path is refused by the file policy
         # (and edits to restricted files are refused, see guardrails()) and the recorder knows which call
         # is at the file (claude-hook.mjs announce()).
         'PreToolUse': [{'matcher': 'Bash|Read|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|LS', 'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]}],
         **{event: [{**({'matcher': '*'} if event == 'PostToolUse' else {}),
                     'hooks': [{'type': 'command', 'command': command, 'timeout': 15}]}]
-           for event in ('UserPromptSubmit', 'PostToolUse', 'Stop', 'SubagentStop', 'SessionEnd')}}}, indent=2).encode()
+           for event in ('UserPromptSubmit', 'PostToolUse', 'Stop', 'SubagentStop', 'SessionEnd')}}}
+    if permission_mode:
+        settings_obj['permissions'] = {'defaultMode': permission_mode}
+    if skip_permissions_prompt is True or (skip_permissions_prompt is None and permission_mode == 'bypassPermissions'):
+        settings_obj['skipDangerousModePermissionPrompt'] = True
+    settings = json.dumps(settings_obj, indent=2).encode()
     # Written by root from inside the container: docker cp does not keep
     # owners under gVisor, and a node-owned hook is one the agent can edit.
     # Needs the container running. Files an older install left node-owned
@@ -1416,9 +1420,9 @@ def set_token(sid, token):
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
     _refresh_bridge_configs(sid, token)
 
-def enable_claude(sid, hook):
+def enable_claude(sid, hook, *, permission_mode=None):
     """Installs the hook now and keeps the host's copy, which every start puts back."""
-    install_claude_hooks(sid, hook)
+    install_claude_hooks(sid, hook, permission_mode=permission_mode)
     HOOKS.mkdir(parents=True, exist_ok=True, mode=0o700)
     (HOOKS / (sid+'.mjs')).write_bytes(hook)
 
@@ -1643,6 +1647,8 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
     parser.add_argument('--until', type=int, default=0, help='activity: up to this epoch ms')
     parser.add_argument('--forget-evidence', action='store_true', help='delete: also delete what the collector recorded for it')
     parser.add_argument('--agent', choices=sorted(AGENTS), help='shell: start this agent first, without approval prompts; its exit leaves the shell')
+    parser.add_argument('--permission-mode', choices=('default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'), default=None,
+                        help='enable-claude: optional Claude Code permissions.defaultMode (default: leave caller policy untouched)')
     opts = parser.parse_args(argv)
     if opts.action in extra_actions and not opts.id:
         return extra_actions[opts.action](opts, None)
@@ -1716,7 +1722,7 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
         set_token(opts.id, sys.stdin.buffer.read(201).decode().strip())
         print('Sandbox token set')
     elif opts.action == 'enable-claude':
-        enable_claude(opts.id, sys.stdin.buffer.read(262145))
+        enable_claude(opts.id, sys.stdin.buffer.read(262145), permission_mode=opts.permission_mode)
         print('Claude Code hooks installed')
     elif opts.action in ('shell', 'start'):
         start(opts.id)
