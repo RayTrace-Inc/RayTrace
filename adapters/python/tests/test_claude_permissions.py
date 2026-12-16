@@ -56,6 +56,42 @@ class TestMicroVMClaudePermissions(unittest.TestCase):
         self.assertEqual(managed["permissions"]["defaultMode"], "bypassPermissions")
         self.assertTrue(managed["skipDangerousModePermissionPrompt"])
 
+    def test_consecutive_invocations_do_not_persist_bypass_or_stale_managed_settings(self):
+        tr = FakeTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        observed = []
+
+        def fake_exec(cmd, **kw):
+            managed = json.loads(tr.written["/etc/claude-code/managed-settings.json"].decode())
+            observed.append((cmd, managed))
+            return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="", stderr="")
+
+        with mock.patch.object(sb, "ensure_claude"), mock.patch.object(sb, "_exec", side_effect=fake_exec):
+            # Call 1: explicit bypass with dashboard capture
+            sb.run_claude("first task", permission_mode="bypassPermissions", record_dashboard=True)
+            # Call 2: no permission args -> MUST NOT inherit bypass in CLI or managed-settings.json
+            sb.run_claude("second task")
+            # Call 3: explicit dontAsk -> MUST update managed-settings.json to dontAsk without bypass
+            sb.run_claude("third task", permission_mode="dontAsk", allowed_tools=["Read"], disallowed_tools=["Write"])
+
+        cmd1, managed1 = observed[0]
+        self.assertIn("--dangerously-skip-permissions", cmd1)
+        self.assertEqual(managed1["permissions"]["defaultMode"], "bypassPermissions")
+        self.assertTrue(managed1["skipDangerousModePermissionPrompt"])
+
+        cmd2, managed2 = observed[1]
+        self.assertNotIn("--dangerously-skip-permissions", cmd2)
+        self.assertNotIn("--permission-mode", cmd2)
+        self.assertNotIn("permissions", managed2)
+        self.assertNotIn("skipDangerousModePermissionPrompt", managed2)
+
+        cmd3, managed3 = observed[2]
+        self.assertNotIn("--dangerously-skip-permissions", cmd3)
+        self.assertIn("--permission-mode dontAsk", cmd3)
+        self.assertEqual(managed3["permissions"]["defaultMode"], "dontAsk")
+        self.assertNotIn("skipDangerousModePermissionPrompt", managed3)
+
 
 if __name__ == "__main__":
     unittest.main()

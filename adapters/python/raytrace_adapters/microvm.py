@@ -85,7 +85,6 @@ class RayTraceSandbox:
         self._call_seq = 0
         self._bootstrapped = False
         self._dashboard_enabled = False
-        self._permission_mode: str | None = None
         self._api_token: str | None = None
         self._sandbox_token: str | None = None
 
@@ -423,6 +422,50 @@ claude --version
             raise RuntimeError(f"ensure_claude failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
         return res.stdout.strip().splitlines()[-1]
 
+    @staticmethod
+    def _build_managed_settings(
+        *,
+        permission_mode: str | None = None,
+        skip_permissions_prompt: bool | None = None,
+    ) -> str:
+        hook_cmd = "env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs"
+        settings_obj: dict[str, Any] = {
+            "hooks": {
+                "PreToolUse": [
+                    {
+                        "matcher": "Bash|Read|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|LS",
+                        "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}],
+                    }
+                ],
+                **{
+                    event: [
+                        {
+                            **({"matcher": "*"} if event == "PostToolUse" else {}),
+                            "hooks": [{"type": "command", "command": hook_cmd, "timeout": 15}],
+                        }
+                    ]
+                    for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
+                },
+            },
+        }
+        if permission_mode:
+            settings_obj["permissions"] = {"defaultMode": permission_mode}
+        if skip_permissions_prompt is True or (skip_permissions_prompt is None and permission_mode == "bypassPermissions"):
+            settings_obj["skipDangerousModePermissionPrompt"] = True
+        return json.dumps(settings_obj, indent=2)
+
+    def _write_managed_settings(
+        self,
+        *,
+        permission_mode: str | None = None,
+        skip_permissions_prompt: bool | None = None,
+    ) -> None:
+        managed_settings = self._build_managed_settings(
+            permission_mode=permission_mode,
+            skip_permissions_prompt=skip_permissions_prompt,
+        )
+        self.transport.write_bytes("/etc/claude-code/managed-settings.json", managed_settings.encode("utf-8"))
+
     def enable_dashboard_capture(
         self,
         *,
@@ -431,10 +474,19 @@ claude --version
         skip_permissions_prompt: bool | None = None,
     ) -> None:
         """Start viewer.py (:8798) + raytace-proxy.mjs (:8797/:8799) + managed Claude Code hooks
-        inside the VM so a full dashboard-ready `evidence.db` is produced (tool calls + gVisor)."""
+        inside the VM so a full dashboard-ready `evidence.db` is produced (tool calls + gVisor).
+
+        Dashboard setup is separated from per-invocation execution permissions:
+        it never stores a sticky permission mode for subsequent `run_claude()` calls.
+        """
         if not self._bootstrapped:
             self.start()
         if self._dashboard_enabled:
+            if permission_mode is not None or skip_permissions_prompt is not None:
+                self._write_managed_settings(
+                    permission_mode=permission_mode,
+                    skip_permissions_prompt=skip_permissions_prompt,
+                )
             return
         self.ensure_claude()
 
@@ -478,32 +530,10 @@ esac
             {"restricted": self.restricted_paths, "watched": self.watched_paths},
             indent=2,
         )
-        self._permission_mode = permission_mode
-        hook_cmd = "env -u NODE_OPTIONS -u LD_PRELOAD -u LD_AUDIT /usr/local/bin/node /opt/raytace-claude/hook.mjs"
-        settings_obj: dict[str, Any] = {
-            "hooks": {
-                "PreToolUse": [
-                    {
-                        "matcher": "Bash|Read|NotebookRead|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|LS",
-                        "hooks": [{"type": "command", "command": hook_cmd, "timeout": 5}],
-                    }
-                ],
-                **{
-                    event: [
-                        {
-                            **({"matcher": "*"} if event == "PostToolUse" else {}),
-                            "hooks": [{"type": "command", "command": hook_cmd, "timeout": 15}],
-                        }
-                    ]
-                    for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "SessionEnd")
-                },
-            },
-        }
-        if permission_mode:
-            settings_obj["permissions"] = {"defaultMode": permission_mode}
-        if skip_permissions_prompt is True or (skip_permissions_prompt is None and permission_mode == "bypassPermissions"):
-            settings_obj["skipDangerousModePermissionPrompt"] = True
-        managed_settings = json.dumps(settings_obj, indent=2)
+        managed_settings = self._build_managed_settings(
+            permission_mode=permission_mode,
+            skip_permissions_prompt=skip_permissions_prompt,
+        )
 
         self.transport.write_bytes("/var/lib/raytace/data/api-token", (api_token + "\n").encode("utf-8"))
         self.transport.write_bytes("/var/lib/raytace/data/sandboxes.json", sandboxes_json.encode("utf-8"))
@@ -703,12 +733,21 @@ PY
 
         With dashboard capture enabled, call_id labels the returned receipt only.
         Individual tools own runtime call IDs. Without hooks, retain launch attribution.
-        Capture never expands caller permissions: bypass requires explicit opt-in.
+        Capture never expands caller permissions: bypass requires explicit per-invocation
+        opt-in and never persists across subsequent calls.
         """
         self.ensure_claude()
-        effective_mode = permission_mode if permission_mode is not None else self._permission_mode
         if record_dashboard:
-            self.enable_dashboard_capture(permission_mode=effective_mode)
+            self.enable_dashboard_capture()
+        use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
+        managed_mode = "bypassPermissions" if use_bypass else permission_mode
+        if self._dashboard_enabled:
+            # Always synchronize managed-settings.json to this invocation's policy so
+            # an earlier bypass call can never leak permissions into a later call.
+            self._write_managed_settings(
+                permission_mode=managed_mode,
+                skip_permissions_prompt=True if use_bypass else False,
+            )
         args = [
             "claude",
             "-p",
@@ -718,10 +757,10 @@ PY
             "--max-turns",
             str(max_turns),
         ]
-        if dangerously_skip_permissions or effective_mode == "bypassPermissions":
+        if use_bypass:
             args.append("--dangerously-skip-permissions")
-        elif effective_mode:
-            args.extend(["--permission-mode", effective_mode])
+        elif permission_mode:
+            args.extend(["--permission-mode", permission_mode])
         if allowed_tools:
             args.extend(["--allowedTools", ",".join(allowed_tools)])
         if disallowed_tools:
