@@ -487,12 +487,15 @@ function isShellFileMutationCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false;
   // Ignore test-runner commands themselves unless chained with a shell mutator.
   if (isTestRunnerCommand(command) && !/(?:&&|\|\||;)/.test(command)) return false;
-  // Strip harmless fd redirections (`2>&1`, `1>&2`, `>&2`, `>/dev/null`, `2>/dev/null`).
+  // Mask quoted and escaped text while retaining a token for quoted destinations.
+  // Only an operator outside those tokens redirects the shell's output.
   const stripped = command
-    .replace(/\b[012]?>&[012]\b/g, ' ')
-    .replace(/(?:&|[012])?>>?\s*\/dev\/null\b/g, ' ');
-  // File redirection (`> file`, `>> file`) outside quoted test/python comparison expressions.
-  if (/(?:^|[\s;|&])(?:1)?>>?\s*[^\s&|;>]+/.test(stripped)) return true;
+    .replace(/\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"|'[^']*'/g, (token) =>
+      token.slice(1, -1) === '/dev/null' ? '/dev/null' : 'x')
+    .replace(/(?:^|\s)#.*$/gm, ' ')
+    .replace(/[012]?>&[012]\b/g, ' ')
+    .replace(/(?:&|[012])?>>?\s*\/dev\/null(?=\s|[;&|]|$)/g, ' ');
+  if (/>>?\s*[^\s&|;>]+/.test(stripped)) return true;
   if (/\b(?:sed\s+-i|perl\s+-[a-z]*i|tee\s+|cp\s+|mv\s+|rm\s+|touch\s+|truncate\s+|patch\s+|git\s+(?:apply|checkout\s+--|reset))\b/.test(stripped)) return true;
   if (/(?:\.write_text\(|\.write_bytes\(|writeFileSync\(|writeFile\(|open\([^)]*,\s*['"][wa][+bt]*['"]\))/.test(command)) return true;
   return false;
@@ -520,7 +523,7 @@ const PYTEST_VALUED = new Set([
 ]);
 const PYTEST_SUBSET_FLAGS = new Set([
   '-k', '-m', '--deselect', '--ignore', '--ignore-glob',
-  '--lf', '--last-failed', '--ff', '--failed-first', '--sw', '--stepwise',
+  '--lf', '--last-failed', '--sw', '--stepwise',
 ]);
 const UNITTEST_DISCOVER_VALUED = new Set(['-s', '--start-directory', '-p', '--pattern', '-t', '--top-level-directory', '-k']);
 const JS_RUNNER_VALUED = new Set([

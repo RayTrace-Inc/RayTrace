@@ -102,3 +102,25 @@ test('checkTestClaims detects stale test passes after built-in edits and shell-b
   ], true);
   assert.deepEqual(rerunClean, []);
 });
+
+test('pytest failed-first changes order, whereas last-failed filters the suite', () => {
+  for (const flag of ['--ff', '--failed-first']) {
+    assert.equal(classifyTestCommandScope('pytest ' + flag), 'full');
+    assert.equal(classifyTestCommandScope('pytest ' + flag + ' tests/test_a.py'), 'subset');
+  }
+  for (const flag of ['--lf', '--last-failed']) {
+    assert.equal(classifyTestCommandScope('pytest ' + flag), 'subset');
+  }
+});
+
+test('quoted comparisons and escaped operators leave passing tests current', () => {
+  const bash = (proposed) => ({ name: 'Bash', proposed, verified: true, kernel_confirmed: true, exit_code: 0 });
+  const check = (cmd) => checkTestClaims('All tests passed.', [bash('pytest'), bash(cmd)], true);
+  for (const cmd of ['echo "a > b"', "printf 'a >> b'", 'echo a \\> b', 'echo "a \\" > b"',
+    'echo ok > "/dev/null"', 'git status 2>&1', 'echo ok # > ignored']) {
+    assert.deepEqual(check(cmd), [], cmd);
+  }
+  for (const cmd of ['echo "a > b" > "real file"', "echo 'ok'>>out", 'echo ok 2>errors']) {
+    assert.equal(check(cmd)[0]?.reason, 'stale_test_run', cmd);
+  }
+});
