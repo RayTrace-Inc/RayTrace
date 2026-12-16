@@ -55,6 +55,8 @@ function executionResult(output) {
 const RUNNER_HEADER_START = /^(?:(?:Chunk ID: [\w-]+|Exit code: -?\d+)\r?\n)?Wall time:/i;
 const RUNNER_EXIT_CODE = /^(?:Process exited with code|Exit code:) (-?\d+)\s*$/m;
 
+const isFailedStatus = (status) => status === 'failed' || status === 'error';
+
 /** What the runner itself reported about a finished command: exit code and
  * wall time, from its header only (never from command output). Either field
  * is null when the runner did not state it -- including a command still
@@ -118,7 +120,7 @@ export function toolResultFacts(item) {
   if (typeof output === 'string' || Array.isArray(output)) {
     const exit = item?.is_error === true ? text.match(/^Exit code (-?\d+)\s*(?:\n|$)/) : null;
     if (exit) facts.exitCode = Number(exit[1]);
-    else if (item?.is_error !== true) facts.impliedSuccess = true;
+    else if (item?.is_error !== true && !isFailedStatus(item?.status)) facts.impliedSuccess = true;
   }
   return facts;
 }
@@ -135,7 +137,7 @@ export function toolResultFacts(item) {
  */
 export function reportedSuccess(item) {
   if (!item || typeof item !== 'object') return null;
-  if (item.is_error === true || item.status === 'failed') return false;
+  if (item.is_error === true || isFailedStatus(item.status)) return false;
   if (item.status === 'in_progress' || item.status === 'cancelled' || item.status === 'omitted' || item.omitted === true) return null;
   const facts = toolResultFacts(item);
   if (typeof facts.exitCode === 'number') return facts.exitCode === 0;
@@ -149,7 +151,7 @@ export function reportedSuccess(item) {
 // Remove only the runner's header, not identifiers inside actual command output.
 export function toolResultStatus(item) {
   const output = item.output ?? item.content;
-  if (item.is_error === true || item.status === 'failed') return 'Failed';
+  if (item.is_error === true || isFailedStatus(item.status)) return 'Failed';
   if (item.status === 'omitted' || item.omitted === true) return 'Output omitted';
   if (item.status === 'cancelled') return 'Cancelled';
   if (item.status === 'in_progress') return 'Still running';
