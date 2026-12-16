@@ -166,7 +166,7 @@ function maskCurlCertSegments(line, onMask) {
     const ch = p < line.length ? line.charCodeAt(p) : -1;
     if (p === line.length || (q === 0 && (ch === 124 || ch === 59 || ch === 38))) {
       const seg = line.slice(segStart, p);
-      out += CURL_CERT_COMMAND.test(seg) ? seg.replace(CURL_CERT_PASS, onMask) : seg;
+      out += CURL_CERT_COMMAND.test(seg.trimStart()) ? seg.replace(CURL_CERT_PASS, onMask) : seg;
       if (p < line.length) out += line[p];
       segStart = p + 1;
     } else if (q === 0) {
