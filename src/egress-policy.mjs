@@ -278,10 +278,11 @@ export function loadEgressPolicy(options = {}) {
 }
 
 export function matchDomain(pattern, host) {
+  const pat = String(pattern ?? '').trim().toLowerCase().replace(/\.+$/, '');
   const clean = String(host ?? '').trim().toLowerCase().replace(/\.+$/, '');
-  if (!pattern || !clean || /[\s/@?#:[\]]/.test(clean) || clean.startsWith('.') || clean.includes('..')) return false;
-  if (!pattern.startsWith('*.')) return clean === pattern;
-  const suffix = pattern.slice(2);
+  if (!pat || !clean || /[\s/@?#:[\]]/.test(clean) || clean.startsWith('.') || clean.includes('..')) return false;
+  if (!pat.startsWith('*.')) return clean === pat;
+  const suffix = pat.slice(2);
   return clean.endsWith(`.${suffix}`) && clean.length > suffix.length + 1;
 }
 
@@ -346,7 +347,7 @@ export function evaluateCallEgressViolations({ network = [], activityFacts = [],
   for (const fact of activityFacts ?? []) {
     if (fact?.kind !== 'network' || !fact?.subject) continue;
     const subject = String(fact.subject);
-    if (fact.effect === 'listen') { listenSubjects.add(subject); continue; }
+    if (fact.effect === 'listen' || fact.effect === 'lookup') { listenSubjects.add(subject); continue; }
     const parsed = splitDestination(subject);
     const ips = [];
     if (fact.ip) ips.push(fact.ip);

@@ -568,7 +568,7 @@ export async function readTraces(db, {
       // stay in the call's activity, since neither is outbound egress.
       const callFacts = isUnique(origin) ? activityFacts.get(origin.call_id) ?? [] : [];
       const callNetwork = [...new Set(callFacts
-        .filter((fact) => fact.kind === 'network' && fact.effect !== 'listen' && fact.subject)
+        .filter((fact) => fact.kind === 'network' && fact.effect !== 'listen' && fact.effect !== 'lookup' && fact.subject)
         .map((fact) => String(fact.subject)))];
       const egressViolations = evaluateCallEgressViolations({
         network: callNetwork,
