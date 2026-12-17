@@ -231,7 +231,12 @@ export function callKind(name) {
 export function nativeFileOperation(name, argsRaw) {
   if (!Object.hasOwn(FILE_TOOLS, name)) return null;
   const args = toolArgs(argsRaw) ?? {};
-  const path = [args.file_path, args.filePath, args.absolute_path, args.dir_path, args.notebook_path, args.path].find((value) => typeof value === 'string' && value);
+  const path = [
+    args.file_path, args.filePath, args.absolute_path, args.AbsolutePath,
+    args.dir_path, args.DirectoryPath, args.notebook_path, args.target_file,
+    args.TargetFile, args.targetPath, args.SearchDirectory, args.SearchPath,
+    args.file, args.filename, args.path,
+  ].find((value) => typeof value === 'string' && value);
   const lower = name.toLowerCase();
   const isSearch = lower === 'grep' || lower === 'grep_files' || lower === 'grep_search' || lower === 'search_files' || lower === 'search_file_content';
   const isGlob = lower === 'glob';
@@ -241,9 +246,12 @@ export function nativeFileOperation(name, argsRaw) {
   const op = isEditor
     ? (String(args.command ?? '').toLowerCase() === 'view' ? 'read' : 'wrote')
     : (isSearch && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name]);
-  const pattern = typeof args.pattern === 'string' ? args.pattern : (typeof args.query === 'string' ? args.query : null);
+  const pattern = [args.pattern, args.Pattern, args.query, args.Query].find((value) => typeof value === 'string' && value) ?? null;
   if (!path && !pattern) return null;
-  const range = (lower === 'read' || lower === 'read_file' || lower === 'view_file') && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
+  const startLine = Number.isFinite(args.offset) ? args.offset
+    : Number.isFinite(args.StartLine) ? args.StartLine
+    : Number.isFinite(args.start_line) ? args.start_line : null;
+  const range = (lower === 'read' || lower === 'read_file' || lower === 'view_file') && startLine != null ? `, from line ${startLine}` : '';
   return { op, path: path ?? '.',
     text: isSearch ? `"${pattern ?? ''}" in ${path ?? '.'}` : isGlob ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
 }
