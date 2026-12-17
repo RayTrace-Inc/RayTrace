@@ -260,10 +260,10 @@ export const DEFAULT_RULES = [
     // excluded from that lookbehind: `$authorization = "Bearer …"` (PHP, shell)
     // is a real credential that `main` masks, and with the scheme list an
     // assignment to `new AuthorizationService(...)` matches no scheme anyway.
-    pattern: /((?<!\w)Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+)([A-Za-z0-9._~+/=:-]{8,})/gi,
+    pattern: /((?<!\w)Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|Api-Key|Splunk|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+)([A-Za-z0-9._~+/=:-]{8,})/gi,
     group: 2,
   },
-  { type: 'authorization', pattern: /(\b(?:x-api-key|api-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
+  { type: 'authorization', pattern: /(\b(?:x-api-key|api-key|ocp-apim-subscription-key|x-functions-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)([A-Za-z0-9._~+/=-]{16,})/gi, group: 2 },
   // A custom header whose name ends in a credential word: `X-Webhook-Secret`,
   // `X-Service-Token`, `X-Session-Key`. The prefix is bounded so a long header
   // name stays linear, and the value has to look generated so an ordinary

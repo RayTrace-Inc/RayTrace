@@ -202,7 +202,8 @@ const CURL_AUTH_COMMAND = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|tim
 // both of which read as `scheme` + `credential` to an any-word rule, so the
 // original text was lost. `\b` alone is not enough there -- `getAuthorization`
 // ends in a word boundary -- hence the lookbehind.
-const AUTH_HEADER = /((?<![\w])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+(?!\[REDACTED|\$))[A-Za-z0-9._~+/=:-]{8,}/gi;
+const AUTH_HEADER = /((?<![\w])Authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:Bearer|Basic|Token|Bot|Digest|Negotiate|SSWS|ApiKey|Api-Key|Splunk|AWS4-HMAC-[A-Z0-9]+|JWT|OAuth2?|HMAC)\s+(?!\[REDACTED|\$))[A-Za-z0-9._~+/=:-]{8,}/gi;
+const DEDICATED_KEY_HEADER = /(\b(?:ocp-apim-subscription-key|x-functions-key)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)(?!\[REDACTED|\$)([A-Za-z0-9._~+/=-]{16,})/gi;
 // A custom header whose name ends in a credential word: `X-Webhook-Secret`,
 // `X-Service-Token`, `X-Session-Key`. The prefix is bounded so a long header
 // name stays linear. `x-api-key` is the one name that already ends in `-key`
@@ -433,6 +434,7 @@ function redactSecretsSingleLine(input) {
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(AUTH_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(DEDICATED_KEY_HEADER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(X_HEADER_SECRET, (match, prefix, value) => {
     if (!value || /^\[REDACTED/i.test(value) || ENV_REF.test(value) || PLACEHOLDER_VAL.test(value) || !looksLikeSecretValue(value)) return match;
     count += 1;
