@@ -159,6 +159,13 @@ export async function exportSandboxEvidence({
   projectId,
   sessionName = 'sandbox',
   agentHomes = [],
+  workspaceSlug = '-workspace',
+  expectedSessionIds = null,
+  sessionStartedAfterMs = null,
+  requireTranscripts = false,
+  requireClosedTurns = false,
+  finalizeWaitMs = 0,
+  finalizePollMs = 200,
   bridgeTimeoutMs = 10_000,
   maxFactPages = 500,
   maxPolls = 500,
@@ -352,60 +359,150 @@ export async function exportSandboxEvidence({
     }
   }
 
-  // Collect best available transcript file per Claude agentSessionId across both
-  // the proxy's transcript cache (transcriptsDir/<projectId>) and guest agentHomes.
-  // When both exist, prefer the fuller file on disk so dropped Stop/PostToolUse hooks
-  // cannot leave truncated tails missing final tool_result or end_turn lines.
-  const discoveredTranscripts = new Map();
-  const considerTranscript = (agentSessionId, filePath, source) => {
-    try {
-      const size = statSync(filePath).size;
-      const prev = discoveredTranscripts.get(agentSessionId);
-      if (!prev || size > prev.size) {
-        discoveredTranscripts.set(agentSessionId, { filePath, size, source });
+  // Discover and reconcile transcripts with strict workspace-slug scoping,
+  // session provenance validation, and prefix/requestId consistency checks.
+  const expectedIdsSet = Array.isArray(expectedSessionIds) && expectedSessionIds.length > 0
+    ? new Set(expectedSessionIds.map(String))
+    : null;
+
+  const extractSignature = (lines) => {
+    const requestIds = new Set();
+    const callIds = new Set();
+    let sessionId = null;
+    let firstTsMs = null;
+    for (const line of lines) {
+      if (!sessionId && typeof line?.sessionId === 'string' && line.sessionId) sessionId = line.sessionId;
+      if (firstTsMs === null && line?.timestamp) {
+        const parsed = Date.parse(line.timestamp);
+        if (Number.isFinite(parsed)) firstTsMs = parsed;
       }
-    } catch { /* unreadable or vanished */ }
-  };
-  const scanClaudeProjectsDir = (homeDir) => {
-    const projectsRoot = join(homeDir, '.claude', 'projects');
-    if (!existsSync(projectsRoot)) return;
-    let projectDirs = [];
-    try { projectDirs = readdirSync(projectsRoot, { withFileTypes: true }); } catch { return; }
-    for (const pdir of projectDirs) {
-      if (!pdir.isDirectory()) continue;
-      const fullProjectDir = join(projectsRoot, pdir.name);
-      let entries = [];
-      try { entries = readdirSync(fullProjectDir, { withFileTypes: true }); } catch { continue; }
-      for (const entry of entries) {
-        if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-        considerTranscript(entry.name.slice(0, -'.jsonl'.length), join(fullProjectDir, entry.name), 'agent_home');
+      if (line?.type === 'assistant' && line.message) {
+        const rid = line.requestId ?? line.message.id;
+        if (rid) requestIds.add(rid);
+        if (Array.isArray(line.message.content)) {
+          for (const block of line.message.content) {
+            if (block?.type === 'tool_use' && block.id) callIds.add(block.id);
+          }
+        }
       }
     }
+    return { sessionId, firstTsMs, requestIds, callIds };
   };
 
-  let transcriptStatus = null;
-  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0)));
-  if (hasTranscriptSources) {
-    if (transcriptsDir) {
+  const isConsistentExtension = (proxyLines, guestLines, expectedAgentUuid) => {
+    const pSig = extractSignature(proxyLines);
+    const gSig = extractSignature(guestLines);
+    if (gSig.sessionId && gSig.sessionId !== expectedAgentUuid) return false;
+    if (pSig.sessionId && gSig.sessionId && pSig.sessionId !== gSig.sessionId) return false;
+    for (const rid of pSig.requestIds) {
+      if (!gSig.requestIds.has(rid)) return false;
+    }
+    for (const cid of pSig.callIds) {
+      if (!gSig.callIds.has(cid)) return false;
+    }
+    return true;
+  };
+
+  const scanWorkspaceProjectDir = (homeDir, slug) => {
+    const out = [];
+    const targetDir = join(homeDir, '.claude', 'projects', slug);
+    if (!existsSync(targetDir)) return out;
+    let entries = [];
+    try { entries = readdirSync(targetDir, { withFileTypes: true }); } catch { return out; }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+      out.push({
+        agentSessionId: entry.name.slice(0, -'.jsonl'.length),
+        filePath: join(targetDir, entry.name),
+      });
+    }
+    return out;
+  };
+
+  const reconcileTranscriptsPass = async () => {
+    const proxyFiles = new Map();
+    const guestCandidates = new Map();
+    const knownDbUuids = db.knownAgentSessionIdsForProject ? db.knownAgentSessionIdsForProject(projectId) : new Set();
+
+    if (transcriptsDir && projectId) {
       const dir = join(transcriptsDir, projectId);
       if (existsSync(dir)) {
         const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
         for (const entry of entries) {
           if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-          considerTranscript(entry.name.slice(0, -'.jsonl'.length), join(dir, entry.name), 'proxy_cache');
+          const sid = entry.name.slice(0, -'.jsonl'.length);
+          const fp = join(dir, entry.name);
+          try { proxyFiles.set(sid, { filePath: fp, size: statSync(fp).size }); } catch { /* vanished */ }
         }
       }
     }
-    if (Array.isArray(agentHomes)) {
+
+    let skippedUnrelated = 0;
+    const divergentCopies = [];
+    if (Array.isArray(agentHomes) && agentHomes.length > 0 && projectId) {
+      const slug = workspaceSlug || '-workspace';
+      const rawGuest = [];
       for (const homeRoot of agentHomes) {
         if (!homeRoot || !existsSync(homeRoot)) continue;
-        scanClaudeProjectsDir(homeRoot);
+        rawGuest.push(...scanWorkspaceProjectDir(homeRoot, slug));
         let subdirs = [];
         try { subdirs = readdirSync(homeRoot, { withFileTypes: true }); } catch { subdirs = []; }
         for (const sub of subdirs) {
           if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
-          scanClaudeProjectsDir(join(homeRoot, sub.name));
+          rawGuest.push(...scanWorkspaceProjectDir(join(homeRoot, sub.name), slug));
         }
+      }
+      for (const item of rawGuest) {
+        let size = 0;
+        let lines = [];
+        try {
+          size = statSync(item.filePath).size;
+          lines = parseTranscript(readFileSync(item.filePath, 'utf8'));
+        } catch { continue; }
+        const sig = extractSignature(lines);
+        // Session provenance check: accept guest transcript ONLY if it belongs to a known session
+        // of this sandbox (proxy cache, DB, expectedSessionIds) or started within this sandbox window.
+        const knownToSandbox = proxyFiles.has(item.agentSessionId)
+          || knownDbUuids.has(item.agentSessionId)
+          || (expectedIdsSet ? expectedIdsSet.has(item.agentSessionId) : false);
+        const withinWindow = !expectedIdsSet
+          && typeof sessionStartedAfterMs === 'number'
+          && sig.firstTsMs !== null
+          && sig.firstTsMs >= (sessionStartedAfterMs - 2000);
+        if (!knownToSandbox && !withinWindow) {
+          skippedUnrelated += 1;
+          continue;
+        }
+        if (sig.sessionId && sig.sessionId !== item.agentSessionId) {
+          skippedUnrelated += 1;
+          continue;
+        }
+        const prev = guestCandidates.get(item.agentSessionId);
+        if (!prev || size > prev.size) {
+          guestCandidates.set(item.agentSessionId, { filePath: item.filePath, size, lines });
+        }
+      }
+    }
+
+    const chosen = new Map();
+    for (const [sid, pInfo] of proxyFiles.entries()) {
+      let pLines = null;
+      try { pLines = parseTranscript(readFileSync(pInfo.filePath, 'utf8')); } catch { pLines = []; }
+      const gInfo = guestCandidates.get(sid);
+      if (gInfo && gInfo.size > pInfo.size) {
+        if (isConsistentExtension(pLines, gInfo.lines, sid)) {
+          chosen.set(sid, { filePath: gInfo.filePath, lines: gInfo.lines, source: 'agent_home' });
+        } else {
+          divergentCopies.push(sid);
+          chosen.set(sid, { filePath: pInfo.filePath, lines: pLines, source: 'proxy_cache' });
+        }
+      } else {
+        chosen.set(sid, { filePath: pInfo.filePath, lines: pLines, source: 'proxy_cache' });
+      }
+    }
+    for (const [sid, gInfo] of guestCandidates.entries()) {
+      if (!chosen.has(sid)) {
+        chosen.set(sid, { filePath: gInfo.filePath, lines: gInfo.lines, source: 'agent_home' });
       }
     }
 
@@ -414,13 +511,12 @@ export async function exportSandboxEvidence({
     let updated = 0;
     let resultsLinked = 0;
     const errors = [];
-    const sortedSessions = [...discoveredTranscripts.keys()].sort((a, b) => a.localeCompare(b));
+    const sortedSessions = [...chosen.keys()].sort((a, b) => a.localeCompare(b));
     for (const agentSessionId of sortedSessions) {
-      const { filePath } = discoveredTranscripts.get(agentSessionId);
+      const { lines } = chosen.get(agentSessionId);
       scanned += 1;
       const sessionKey = formatSandboxSessionId(projectId, agentSessionId);
       try {
-        const lines = parseTranscript(readFileSync(filePath, 'utf8'));
         const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
         const existing = db.recordedSpanIdsForSession ? db.recordedSpanIdsForSession(sessionKey) : new Set();
         const beforeCalls = db.exportCoverageSummary ? db.exportCoverageSummary(sessionKey).toolCallsCaptured : 0;
@@ -448,10 +544,46 @@ export async function exportSandboxEvidence({
         recordExportIssue('transcript_finalize_failed', detail);
       }
     }
-    transcriptStatus = { scanned, finalized, updated, results_linked: resultsLinked, errors };
+    return { scanned, finalized, updated, results_linked: resultsLinked, skipped_unrelated: skippedUnrelated, divergent_copies: divergentCopies, errors };
+  };
+
+  let transcriptStatus = null;
+  let cov = null;
+  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts));
+  const deadlineMs = Date.now() + Math.max(0, Number(finalizeWaitMs) || 0);
+  while (true) {
+    if (hasTranscriptSources) {
+      const pass = await reconcileTranscriptsPass();
+      if (!transcriptStatus) {
+        transcriptStatus = pass;
+      } else {
+        transcriptStatus = {
+          scanned: pass.scanned,
+          finalized: transcriptStatus.finalized + pass.finalized,
+          updated: transcriptStatus.updated + pass.updated,
+          results_linked: transcriptStatus.results_linked + pass.results_linked,
+          skipped_unrelated: pass.skipped_unrelated,
+          divergent_copies: pass.divergent_copies,
+          errors: [...transcriptStatus.errors, ...pass.errors],
+        };
+      }
+    }
+    cov = projectId && db.exportCoverageSummary ? db.exportCoverageSummary(projectId) : null;
+    const missingRequiredTranscripts = Boolean(requireTranscripts && (!transcriptStatus || transcriptStatus.scanned === 0) && (!cov || cov.toolCallsCaptured === 0));
+    const missingResults = Boolean(cov && (cov.missingToolResults > 0 || cov.unresolvedResultPayloads > 0));
+    const hasOpenRequiredTurns = Boolean(requireClosedTurns && cov && cov.activeTurns > 0);
+    if ((!missingRequiredTranscripts && !missingResults && !hasOpenRequiredTurns) || Date.now() >= deadlineMs) {
+      break;
+    }
+    if (finalizePollMs > 0) await sleep(Math.min(finalizePollMs, Math.max(1, deadlineMs - Date.now())));
   }
 
-  const cov = projectId && db.exportCoverageSummary ? db.exportCoverageSummary(projectId) : null;
+  if (transcriptStatus?.divergent_copies?.length) {
+    recordExportIssue('transcript_divergent_copy', `guest transcript diverged from proxy cache for: ${transcriptStatus.divergent_copies.join(', ')}`);
+  }
+  if (requireTranscripts && (!transcriptStatus || transcriptStatus.scanned === 0) && (!cov || cov.toolCallsCaptured === 0)) {
+    recordExportIssue('missing_transcripts', 'expected Claude transcript(s) for managed session but none were captured');
+  }
   if (cov) {
     if (cov.missingToolResults > 0) {
       recordExportIssue(
@@ -463,6 +595,12 @@ export async function exportSandboxEvidence({
       recordExportIssue(
         'unresolved_result_payloads',
         `${cov.unresolvedResultPayloads} tool call results reference missing agent_payloads rows`,
+      );
+    }
+    if (requireClosedTurns && cov.activeTurns > 0) {
+      recordExportIssue(
+        'active_turns_remaining',
+        `${cov.activeTurns}/${cov.totalTurns} turn(s) remained active after finalization`,
       );
     }
   }

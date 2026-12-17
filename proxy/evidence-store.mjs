@@ -1208,14 +1208,19 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
           ORDER BY e.started_at_ms DESC LIMIT 1`).get(externalCallId, canReplaceInProgress, sessionId);
         if (!call) {
           const scope = sessionScopeWhere(sessionId);
-          const candidates = q(`SELECT c.id, e.session_id FROM agent_tool_calls c
+          // Determine session ambiguity across ALL matching calls BEFORE filtering for unlinked/replaceable results.
+          // Otherwise a duplicate bare-sandbox result for an already-answered session A would attach to session B.
+          const allMatchingSessions = q(`SELECT DISTINCT e.session_id FROM agent_tool_calls c
             JOIN agent_exchanges e ON e.id = c.exchange_id
             JOIN agent_sessions s ON s.id = e.session_id
-            ${baseWhere} AND ${scope.sql}
-            ORDER BY e.started_at_ms DESC`).all(externalCallId, canReplaceInProgress, ...scope.params);
-          const distinctSessions = new Set(candidates.map((row) => row.session_id));
-          // Refuse ambiguous sandbox-wide attachment when multiple sessions share the same external_call_id.
-          if (distinctSessions.size === 1) call = candidates[0];
+            WHERE c.external_call_id = ? AND ${scope.sql}`).all(externalCallId, ...scope.params);
+          if (allMatchingSessions.length === 1) {
+            call = q(`SELECT c.id FROM agent_tool_calls c
+              JOIN agent_exchanges e ON e.id = c.exchange_id
+              JOIN agent_sessions s ON s.id = e.session_id
+              ${baseWhere} AND ${scope.sql}
+              ORDER BY e.started_at_ms DESC LIMIT 1`).get(externalCallId, canReplaceInProgress, ...scope.params);
+          }
         }
       }
       if (!call) return null;
@@ -1224,6 +1229,17 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       checkReported({ toolCallId: call.id });
       indexGuarded(() => indexCall(call.id));
       return call.id;
+    },
+    knownAgentSessionIdsForProject(projectId) {
+      if (!projectId) return new Set();
+      const scope = sessionScopeWhere(projectId);
+      const rows = q(`SELECT external_session_id FROM agent_sessions s WHERE ${scope.sql}`).all(...scope.params);
+      const uuids = new Set();
+      for (const row of rows) {
+        const parsed = parseSandboxSessionId(row.external_session_id);
+        if (parsed.agentSessionId) uuids.add(parsed.agentSessionId);
+      }
+      return uuids;
     },
     exportCoverageSummary(projectId) {
       if (!projectId) return null;

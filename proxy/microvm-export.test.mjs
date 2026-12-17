@@ -621,6 +621,13 @@ test('recordToolResult refuses ambiguous bare-sandbox match when two sessions sh
     assert.ok(db.recordToolResult('shared_call_id', item, { sessionId: sessA }), 'exact session lookup must attach cleanly');
     assert.equal(db.toolCallResult('shared_call_id', { sessionId: sessA })?.output, 'ok');
     assert.equal(db.toolCallResult('shared_call_id', { sessionId: sessB }), null);
+
+    // Regression for #958 Finding 1: once session A is already answered, a duplicate bare-sandbox
+    // result must NOT fall through and misattribute A's outcome to session B.
+    const dupA = { type: 'function_call_output', call_id: 'shared_call_id', output: 'duplicate-from-A', status: 'completed' };
+    assert.equal(db.recordToolResult('shared_call_id', dupA, { sessionId: PROJECT }), null, 'duplicate bare-sandbox result must never attach to session B');
+    assert.equal(db.toolCallResult('shared_call_id', { sessionId: sessB }), null, 'session B must remain unlinked');
+    assert.equal(db.toolCallResult('shared_call_id', { sessionId: sessA })?.output, 'ok', 'session A must keep its original result');
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -669,6 +676,168 @@ test('exportSandboxEvidence distinguishes bridge_wrong_service and bridge_timeou
   } finally {
     db1.close();
     db2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('exportSandboxEvidence enforces requireTranscripts, requireClosedTurns, and bounded finalization wait', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-req-scope-'));
+  const dbEmpty = openEvidenceStore(join(dir, 'empty.db'));
+  const dbActive = openEvidenceStore(join(dir, 'active.db'));
+  const dbDelayed = openEvidenceStore(join(dir, 'delayed.db'));
+  const txDir = join(dir, 'tx');
+  const delayedTxDir = join(dir, 'delayed-tx');
+  const agentUuid = '44444444-4444-4444-8444-444444444444';
+  mkdirSync(join(txDir, PROJECT), { recursive: true });
+  mkdirSync(join(delayedTxDir, PROJECT), { recursive: true });
+
+  const healthyFetch = async (url, init) => (String(url).startsWith('http://bridge.local')
+    ? makeJsonResponse({ service: 'raytrace-bridge', version: 1 }, 200)
+    : makeViewerFetch({ totalFacts: 1, eventPages: [[]] })(url, init));
+
+  try {
+    // 1. Healthy bridge + 0 transcripts with requireTranscripts=true -> incomplete
+    const missingTx = await exportSandboxEvidence({
+      db: dbEmpty,
+      viewerBase: 'http://viewer.local',
+      bridgeBase: 'http://bridge.local',
+      fetchImpl: healthyFetch,
+      containerId: CONTAINER,
+      projectId: PROJECT,
+      transcriptsDir: join(dir, 'no-such-dir'),
+      requireTranscripts: true,
+    });
+    assert.equal(missingTx.complete, false);
+    assert.ok(missingTx.incomplete_reasons.includes('missing_transcripts'));
+
+    // 2. Healthy bridge + 1 linked result + 1 active turn with requireClosedTurns=true -> incomplete
+    const activeLines = [
+      { type: 'user', sessionId: agentUuid, timestamp: '2026-12-17T10:00:00.000Z', message: { role: 'user', content: 'Check' } },
+      { type: 'assistant', sessionId: agentUuid, timestamp: '2026-12-17T10:00:01.000Z', requestId: 'req_act',
+        message: { id: 'msg_act', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'toolu_act', name: 'Read', input: { file_path: '/workspace/a.py' } }],
+          usage: { input_tokens: 10, output_tokens: 5 } } },
+      { type: 'user', sessionId: agentUuid, timestamp: '2026-12-17T10:00:02.000Z',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_act', content: 'ok' }] } },
+    ];
+    writeFileSync(join(txDir, PROJECT, `${agentUuid}.jsonl`), activeLines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const activeStatus = await exportSandboxEvidence({
+      db: dbActive,
+      viewerBase: 'http://viewer.local',
+      bridgeBase: 'http://bridge.local',
+      fetchImpl: healthyFetch,
+      containerId: CONTAINER,
+      projectId: PROJECT,
+      transcriptsDir: txDir,
+      requireTranscripts: true,
+      requireClosedTurns: true,
+    });
+    assert.equal(activeStatus.complete, false);
+    assert.ok(activeStatus.incomplete_reasons.includes('active_turns_remaining'));
+    assert.equal(activeStatus.coverage.turns.active, 1);
+
+    // 3. Bounded finalization wait catches late end_turn arriving within finalizeWaitMs
+    const delayedFile = join(delayedTxDir, PROJECT, `${agentUuid}.jsonl`);
+    writeFileSync(delayedFile, activeLines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const timer = setTimeout(() => {
+      const endLine = {
+        type: 'assistant', sessionId: agentUuid, timestamp: '2026-12-17T10:00:03.000Z', requestId: 'req_done',
+        message: { id: 'msg_done', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Finished.' }], usage: { input_tokens: 12, output_tokens: 3 } },
+      };
+      writeFileSync(delayedFile, [...activeLines, endLine].map((l) => JSON.stringify(l)).join('\n') + '\n');
+    }, 60);
+    try {
+      const settled = await exportSandboxEvidence({
+        db: dbDelayed,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: delayedTxDir,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+        finalizeWaitMs: 600,
+        finalizePollMs: 30,
+      });
+      assert.equal(settled.complete, true);
+      assert.equal(settled.coverage.turns.active, 0);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    dbEmpty.close();
+    dbActive.close();
+    dbDelayed.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('guest transcript recovery ignores historical/unrelated projects and flags divergent copies', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-guest-scope-'));
+  const db = openEvidenceStore(join(dir, 'evidence.db'));
+  const transcriptsDir = join(dir, 'claude-code');
+  const guestHome = join(dir, 'home-agent');
+  const validUuid = '55555555-5555-4555-8555-555555555555';
+  const oldUuid = '66666666-6666-4666-8666-666666666666';
+  const otherProjUuid = '77777777-7777-4777-8777-777777777777';
+  const divUuid = '88888888-8888-4888-8888-888888888888';
+
+  mkdirSync(join(transcriptsDir, PROJECT), { recursive: true });
+  mkdirSync(join(guestHome, '.claude', 'projects', '-workspace'), { recursive: true });
+  mkdirSync(join(guestHome, '.claude', 'projects', '-other-project'), { recursive: true });
+
+  const mkSimple = (uuid, req, call, ts, text = 'ok') => [
+    { type: 'user', sessionId: uuid, timestamp: ts, message: { role: 'user', content: 'Run' } },
+    { type: 'assistant', sessionId: uuid, timestamp: ts, requestId: req,
+      message: { id: `m_${req}`, role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: call, name: 'Read', input: { file_path: '/workspace/x.py' } }],
+        usage: { input_tokens: 10, output_tokens: 4 } } },
+    { type: 'user', sessionId: uuid, timestamp: ts,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: call, content: text }] } },
+  ];
+
+  // Valid session in -workspace (proxy truncated, guest full)
+  const validFull = mkSimple(validUuid, 'req_v1', 'toolu_v1', '2026-12-17T12:00:01.000Z');
+  writeFileSync(join(transcriptsDir, PROJECT, `${validUuid}.jsonl`), validFull.slice(0, 2).map((l) => JSON.stringify(l)).join('\n') + '\n');
+  writeFileSync(join(guestHome, '.claude', 'projects', '-workspace', `${validUuid}.jsonl`), validFull.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+  // Historical unrelated session from yesterday sitting in reused HOME under -workspace
+  const oldLines = mkSimple(oldUuid, 'req_old', 'toolu_old', '2026-12-10T01:00:00.000Z');
+  writeFileSync(join(guestHome, '.claude', 'projects', '-workspace', `${oldUuid}.jsonl`), oldLines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+  // Unrelated project slug (-other-project)
+  const otherProjLines = mkSimple(otherProjUuid, 'req_oth', 'toolu_oth', '2026-12-17T12:00:02.000Z');
+  writeFileSync(join(guestHome, '.claude', 'projects', '-other-project', `${otherProjUuid}.jsonl`), otherProjLines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+  // Divergent guest copy: larger than proxy cache, but does NOT contain proxy cache's req_orig
+  const divProxy = mkSimple(divUuid, 'req_orig', 'toolu_orig', '2026-12-17T12:00:03.000Z');
+  const divGuest = mkSimple(divUuid, 'req_different', 'toolu_different', '2026-12-17T12:00:03.000Z', 'x'.repeat(500));
+  writeFileSync(join(transcriptsDir, PROJECT, `${divUuid}.jsonl`), divProxy.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  writeFileSync(join(guestHome, '.claude', 'projects', '-workspace', `${divUuid}.jsonl`), divGuest.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+  try {
+    const status = await exportSandboxEvidence({
+      db,
+      viewerBase: 'http://viewer.local',
+      fetchImpl: makeViewerFetch({ totalFacts: 1, eventPages: [[]] }),
+      containerId: CONTAINER,
+      projectId: PROJECT,
+      transcriptsDir,
+      agentHomes: [guestHome],
+      workspaceSlug: '-workspace',
+      sessionStartedAfterMs: Date.parse('2026-12-17T11:55:00.000Z'),
+    });
+    // Divergent copy must be flagged and keep proxy cache intact
+    assert.equal(status.complete, false);
+    assert.ok(status.incomplete_reasons.includes('transcript_divergent_copy'));
+    assert.equal(status.transcripts.skipped_unrelated, 1, 'old historical session must be skipped');
+
+    const recordedCalls = db.db.prepare('SELECT external_call_id FROM agent_tool_calls ORDER BY external_call_id').all().map((r) => r.external_call_id);
+    assert.deepEqual(recordedCalls, ['toolu_orig', 'toolu_v1'], 'neither old historical, unrelated project, nor divergent guest calls may be ingested');
+  } finally {
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
