@@ -273,14 +273,43 @@ class TestEngineAttributionAndOutsideWrites(unittest.TestCase):
                 eng_u.numbered_call(box_u, ev)
                 self.assertEqual(list(eng_u.facts.values()), [])
 
-        # 4. Multiple relative outside operands stay ambiguous (path=None, resolution='unknown')
-        eng_multi = _make_engine()
-        box_multi = rt_engine.Sandbox('d' * 64)
-        box_multi.processes[303] = {'start_ns': '100', 'ppid': 1, 'name': 'rm', 'argv': ['rm', 'a.txt', 'b.txt'], 'call_id': 'toolu_m', 'own': False}
-        eng_multi.numbered_call(box_multi, {'pid': 303, 'ppid': 1, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4005', 'cwd': '/tmp/adv-outside-zone'})
-        fact_m, = eng_multi.facts.values()
-        self.assertIsNone(fact_m['path'])
-        self.assertEqual(fact_m['basis']['resolution'], 'unknown')
+        # 4. Multiple relative outside operands AND mixed workspace+outside operands stay ambiguous (#960 Finding 1)
+        for multi_argv in (
+            ['rm', 'a.txt', 'b.txt'],
+            ['rm', '/workspace/inside.txt', 'ephemeral.txt'],
+            ['rm', 'ephemeral.txt', '/workspace/inside.txt'],
+            ['mv', '/workspace/a.txt', '/workspace/b.txt', '/tmp/adv-outside-zone'],
+        ):
+            with self.subTest(multi_argv=multi_argv):
+                eng_multi = _make_engine()
+                box_multi = rt_engine.Sandbox('d' * 64)
+                box_multi.processes[303] = {'start_ns': '100', 'ppid': 1, 'name': multi_argv[0], 'argv': multi_argv, 'call_id': 'toolu_m', 'own': False}
+                eng_multi.numbered_call(box_multi, {
+                    'pid': 303, 'ppid': 1, 'sysno': 276 if multi_argv[0] == 'mv' else 35,
+                    'errno': 0, 'timestamp_ns': '4005', 'cwd': '/tmp/adv-outside-zone',
+                })
+                fact_m, = eng_multi.facts.values()
+                self.assertIsNone(fact_m['path'])
+                self.assertEqual(fact_m['basis']['resolution'], 'unknown')
+
+        # 5. cwd provenance (#960 Finding 2): event_cwd overrides exec_cwd after chdir;
+        # cloned child never inherits stale parent exec_cwd
+        eng_cwd = _make_engine()
+        box_cwd = rt_engine.Sandbox('e' * 64)
+        box_cwd.processes[400] = {'start_ns': '100', 'ppid': 1, 'name': 'bash', 'argv': ['bash'], 'exec_cwd': '/tmp/stale-parent', 'call_id': 'toolu_p', 'own': False}
+        # Cloned child with no exec_cwd of its own and no event cwd must NOT inherit parent's /tmp/stale-parent
+        box_cwd.processes[401] = {'start_ns': '101', 'ppid': 400, 'name': 'rm', 'argv': ['rm', 'ephemeral.txt'], 'call_id': 'toolu_p', 'own': False}
+        eng_cwd.numbered_call(box_cwd, {'pid': 401, 'ppid': 400, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4010'})
+        self.assertEqual(list(eng_cwd.facts.values()), [])
+
+        # Same-PID exec_cwd is used with explicit base_origin='exec_cwd' when event omits cwd,
+        # and an explicit event cwd after chdir overrides exec_cwd with base_origin='event_cwd'.
+        box_cwd.processes[402] = {'start_ns': '102', 'ppid': 400, 'name': 'rm', 'argv': ['rm', 'ephemeral.txt'], 'exec_cwd': '/tmp/dir-a', 'call_id': 'toolu_p', 'own': False}
+        eng_cwd.numbered_call(box_cwd, {'pid': 402, 'ppid': 400, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4011'})
+        eng_cwd.numbered_call(box_cwd, {'pid': 402, 'ppid': 400, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4012', 'cwd': '/tmp/dir-b'})
+        by_path = {f['path']: f for f in eng_cwd.facts.values()}
+        self.assertEqual(by_path['/tmp/dir-a/ephemeral.txt']['basis']['base_origin'], 'exec_cwd')
+        self.assertEqual(by_path['/tmp/dir-b/ephemeral.txt']['basis']['base_origin'], 'event_cwd')
 
 
 if __name__ == '__main__':
