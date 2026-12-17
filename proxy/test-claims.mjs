@@ -519,7 +519,7 @@ const PYTEST_VALUED = new Set([
   '-o', '-c', '--rootdir', '--basetemp', '--junitxml', '--cov', '--cov-report',
   '--maxfail', '-n', '--dist', '--durations', '-W', '--log-level', '--tb',
   '--capture', '-p', '--confcutdir', '--import-mode', '--override-ini', '-r',
-  '--color', '-l', '--verbosity',
+  '--color', '--verbosity',
 ]);
 const PYTEST_SUBSET_FLAGS = new Set([
   '-k', '-m', '--deselect', '--ignore', '--ignore-glob',
@@ -529,7 +529,7 @@ const UNITTEST_DISCOVER_VALUED = new Set(['-s', '--start-directory', '-p', '--pa
 const JS_RUNNER_VALUED = new Set([
   '-c', '--config', '--reporter', '--reporters', '--env', '--environment',
   '--coverageDirectory', '--maxWorkers', '-w', '--timeout', '--root', '--dir',
-  '--mode', '--pool', '--outputFile', '--bail',
+  '--mode', '--pool', '--outputFile',
 ]);
 const JS_RUNNER_SUBSET_FLAGS = new Set([
   '-t', '--testNamePattern', '--testPathPattern', '--grep', '-g', '-f', '--fgrep',
@@ -749,6 +749,7 @@ export function classifyTestCommandScope(command) {
         const [flag, eqVal] = splitFlag(w);
         if (JS_RUNNER_SUBSET_FLAGS.has(flag)) return 'subset';
         if (eqVal === null && JS_RUNNER_VALUED.has(flag) && i + 1 < args.length) i += 1;
+        else if (eqVal === null && flag === '--bail' && /^\d+$/.test(args[i + 1] ?? '')) i += 1;
         continue;
       }
       if (runner === 'vitest' && positionals.length === 0 && (w === 'run' || w === 'watch')) continue;
