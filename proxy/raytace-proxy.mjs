@@ -445,7 +445,7 @@ async function appendSandboxTranscript(sandbox, note) {
   return serially(path, async () => {
     const size = await stat(path).then((info) => info.size, () => 0);
     if (note.offset !== size) return { status: 409, body: { size } };
-    const hasSnapshot = sandboxSnapshot(note.snapshot) !== null;
+    const hasSnapshot = typeof note.snapshot?.commit === 'string' && note.snapshot.commit.length > 0;
     const hasEvents = Array.isArray(note.events) && note.events.length > 0;
     if (size === 0 && note.text.length === 0 && !hasSnapshot && !hasEvents) {
       return { status: 200, body: { size: 0 }, path: null };
