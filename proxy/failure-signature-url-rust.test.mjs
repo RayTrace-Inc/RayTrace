@@ -9,6 +9,10 @@ test('preserves URL paths instead of rewriting them as filesystem <dir>/basename
 
   const httpsLine = normalizeErrorLine('Request to https://api.github.com/repos/org/repo/issues failed');
   assert.equal(httpsLine, 'request to https://api.github.com/repos/org/repo/issues failed');
+
+  assert.equal(normalizeErrorLine('at file:///home/u/a/b/c.js:12:4'), 'at file://<dir>/c.js:<n>');
+  assert.equal(normalizeErrorLine('cwd:/home/u/proj/src/a.js failed'), 'cwd:<dir>/a.js failed');
+  assert.equal(normalizeErrorLine('C:/x/y/z.js missing'), 'c:<dir>/z.js missing');
 });
 
 test('includes Rust panic message line so distinct panics at the same location get distinct signatures', () => {
