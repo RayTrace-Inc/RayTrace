@@ -57,6 +57,14 @@ function longestCommonSubstringLength(a, b) {
 // Claude Code additionally wraps Bash calls in a shell snapshot + eval carrying
 // `export RAYTRACE_CALL_ID=<id>\n<actual command>`.
 const SHELL_WRAPPER_PREFIX = /^(?:(?:(?:\/[^\s/]+)*\/)?env(?:\s+[a-z_][a-z0-9_]*=\S+)*\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
+const PROCESS_WRAPPER_PREFIXES = [
+  /^(?:\/[^\s/]+\/)*env(?:\s+(?:-(?:u|C|-unset|-chdir)\s+\S+|-[a-z0-9]+|--[a-z0-9-]+(?:=\S+)?|[a-z_][a-z0-9_]*=\S+))*\s+(?=\S)/i,
+  /^(?:\/[^\s/]+\/)*nohup\s+(?=\S)/i,
+  /^(?:\/[^\s/]+\/)*timeout(?:\s+(?:-(?:k|s|-kill-after|-signal)\s+\S+|-[a-z]+|--[a-z-]+(?:=\S+)?))*\s+\d+(?:\.\d+)?[smhd]?\s+(?=\S)/i,
+  /^(?:\/[^\s/]+\/)*nice(?:\s+(?:-n\s+-?\d+|--adjustment=-?\d+|-\d+))?\s+(?=\S)/i,
+  /^(?:\/[^\s/]+\/)*stdbuf(?:\s+(?:-[ioe]\s*\S+|--(?:input|output|error)=\S+))+\s+(?=\S)/i,
+  /^(?:\/[^\s/]+\/)*ionice(?:\s+(?:-[cnpt]\s+\S+|--class\s+\S+|--classdata\s+\S+|-[a-z]+))*\s+(?=\S)/i,
+];
 const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\s;]+/i;
 const CLAUDE_EVAL_HEAD = /\beval\s+(['"])export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\r\n;]+/i;
 
@@ -92,12 +100,29 @@ function unwrapMatchingQuotes(text) {
   return (quote === '"' ? inner.replace(/\\(["\\])/g, '$1') : inner).trim();
 }
 
+function stripProcessWrappers(command) {
+  let current = command;
+  for (let pass = 0; pass < 6; pass++) {
+    let changed = false;
+    for (const pattern of PROCESS_WRAPPER_PREFIXES) {
+      const next = current.replace(pattern, '').trim();
+      if (next !== current && next.length > 0) {
+        current = next;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return current;
+}
+
 function stripCommandWrapper(executedCommand) {
   let command = String(executedCommand ?? '').toLowerCase().trim();
   const evalBody = extractEvalBody(command);
   if (evalBody) return evalBody;
+  command = stripProcessWrappers(command);
   const afterShell = command.replace(SHELL_WRAPPER_PREFIX, '').trim();
-  if (afterShell !== command) command = unwrapMatchingQuotes(afterShell);
+  if (afterShell !== command) command = stripProcessWrappers(unwrapMatchingQuotes(afterShell));
   command = command.replace(HOOK_EXPORT_PREFIX, '').trim();
   return command;
 }
