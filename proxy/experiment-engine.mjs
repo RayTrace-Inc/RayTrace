@@ -47,8 +47,35 @@ export function proposedCommand(argsRaw, name) {
   const value = args && typeof args === 'object' && !Array.isArray(args) ? (args.cmd ?? args.command ?? args.script) : args;
   if (Array.isArray(value)) {
     const parts = value.map(String);
-    const wrapped = /(^|\/)(ba|z)?sh$/.test(parts[0] || '') && /^-\w*c$/.test(parts[1] || '');
-    const text = (wrapped ? parts.slice(2) : parts).join(' ').trim();
+    let idx = 0;
+    while (idx < parts.length) {
+      const head = parts[idx].split('/').pop();
+      if (/^\w+=/.test(parts[idx])) { idx += 1; continue; }
+      if (head === 'env') {
+        idx += 1;
+        while (idx < parts.length && (parts[idx].startsWith('-') || /^\w+=/.test(parts[idx]))) {
+          const f = parts[idx++];
+          if (!f.includes('=') && (f === '-u' || f === '-C' || f === '--unset' || f === '--chdir') && idx < parts.length) idx += 1;
+        }
+        continue;
+      }
+      break;
+    }
+    let unwrapped = parts;
+    if (/(^|\/)(?:ba|z|da|k|a)?sh$/i.test(parts[idx] || '')) {
+      for (let i = idx + 1; i < parts.length; i += 1) {
+        const arg = parts[i];
+        if (arg === '--') break;
+        if (!arg.startsWith('-') && !arg.startsWith('+')) break;
+        if (/^-[a-z]*c[a-z]*$/i.test(arg)) {
+          const next = parts[i + 1] === '--' ? i + 2 : i + 1;
+          if (next < parts.length) unwrapped = parts.slice(next);
+          break;
+        }
+        if (/^[-+][a-z]*o$/i.test(arg) && i + 1 < parts.length) i += 1;
+      }
+    }
+    const text = unwrapped.join(' ').trim();
     if (text) return clip(text, 200);
   }
   if (typeof value === 'string' && value.trim() && !/\*\*\* Begin Patch|apply_patch/.test(value)) return clip(value.trim(), 200);
@@ -98,9 +125,9 @@ export function evidenceFor(payload, exchangeId) {
       later_items: items.length - index - 1,
       call_id: callId || null,
       action: call ? describeCall(call.arguments) : null,
-      succeeded: result?.is_error === true || result?.status === 'failed' ? false
+      succeeded: result?.is_error === true || result?.status === 'failed' || result?.status === 'error' ? false
         : ['in_progress', 'cancelled', 'omitted'].includes(result?.status) || result?.omitted === true ? null
-          : !/Script failed|command not found|Traceback|^Error:/im.test(content),
+          : !/Script failed|command not found|Traceback|^Error:|\bexit(?:_code|ed)?(?:\s+(?:with\s+)?(?:code|status))?["':=\s]+[1-9]\d*\b/im.test(content),
       source_call: call ? { name: call.name, arguments: clip(call.arguments, 600) } : null,
     };
   };
