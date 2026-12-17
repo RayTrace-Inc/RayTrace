@@ -840,7 +840,34 @@ export function classifyTestCommandScope(command) {
     return 'full';
   }
 
-  if (runner === 'ctest' || runner === 'rspec' || runner === 'phpunit' || runner === 'playwright' || runner === 'deno') {
+  if (runner === 'dotnet' || runner === 'swift') {
+    if (args.some((w) => {
+      const [flag] = splitFlag(w);
+      return flag === '--filter' || flag === '--testcasefilter';
+    })) return 'subset';
+    return args.some((w) => w === 'test') ? 'full' : 'unknown';
+  }
+
+  if (runner === 'mvn' || runner === 'mvnw') {
+    if (args.some((w) => /^-D(?:test|it\.test|groups|excludedGroups)=/i.test(w))) return 'subset';
+    return args.some((w) => w === 'test' || w === 'verify') ? 'full' : 'unknown';
+  }
+
+  if (runner === 'gradle' || runner === 'gradlew') {
+    if (args.some((w) => w === '--tests' || w.startsWith('--tests='))) return 'subset';
+    return args.some((w) => w === 'test' || w === 'check') ? 'full' : 'unknown';
+  }
+
+  if (runner === 'deno') {
+    for (const w of args) {
+      const [flag] = splitFlag(w);
+      if (flag === '--filter') return 'subset';
+      if (!w.startsWith('-') && w !== 'test') return 'subset';
+    }
+    return args.some((w) => w === 'test') ? 'full' : 'unknown';
+  }
+
+  if (runner === 'ctest' || runner === 'rspec' || runner === 'phpunit' || runner === 'playwright') {
     for (const w of args) {
       const [flag] = splitFlag(w);
       if (['-R', '-E', '--filter', '-g', '--grep', '-e'].includes(flag)) return 'subset';
