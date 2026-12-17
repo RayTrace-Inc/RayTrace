@@ -56,7 +56,7 @@ function longestCommonSubstringLength(a, b) {
 // stripped before comparing, or it dilutes even an exact match's score.
 // Claude Code additionally wraps Bash calls in a shell snapshot + eval carrying
 // `export RAYTRACE_CALL_ID=<id>\n<actual command>`.
-const SHELL_WRAPPER_PREFIX = /^(?:(?:(?:\/[^\s/]+)*\/)?env(?:\s+[a-z_][a-z0-9_]*=\S+)*\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|a)?sh(?:\s+-[a-z]+)*\s+-[a-z]*c[a-z]*\s+/i;
+const SHELL_WRAPPER_PREFIX = /^(?:(?:(?:\/[^\s/]+)*\/)?env(?:\s+[a-z_][a-z0-9_]*=\S+)*\s+)?(?:(?:\/[^\s/]+)*\/)?(?:ba|z|da|k|a)?sh(?:\s+(?:[-+][a-z]*o\s+[a-z_][a-z0-9_-]*|[-+][a-z]+))*\s+-[a-z]*c[a-z]*(?:\s+--)?\s+/i;
 const PROCESS_WRAPPER_PREFIXES = [
   /^(?:\/[^\s/]+\/)*env(?:\s+(?:-(?:u|C|-unset|-chdir)\s+\S+|-[a-z0-9]+|--[a-z0-9-]+(?:=\S+)?|[a-z_][a-z0-9_]*=\S+))*\s+(?=\S)/i,
   /^(?:\/[^\s/]+\/)*nohup\s+(?=\S)/i,
@@ -120,9 +120,9 @@ function stripProcessWrappers(command) {
 }
 
 function stripCommandWrapper(executedCommand) {
-  let command = String(executedCommand ?? '').toLowerCase().trim();
-  const evalBody = extractEvalBody(command);
-  if (evalBody) return evalBody;
+  const raw = String(executedCommand ?? '').toLowerCase().trim();
+  const evalBody = extractEvalBody(raw);
+  let command = evalBody || raw;
   command = stripProcessWrappers(command);
   const afterShell = command.replace(SHELL_WRAPPER_PREFIX, '').trim();
   if (afterShell !== command) command = stripProcessWrappers(unwrapMatchingQuotes(afterShell));
