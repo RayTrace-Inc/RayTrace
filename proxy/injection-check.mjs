@@ -27,8 +27,8 @@ const RULES = [
   { type: 'role', pattern: /<\|(?:im_start|start_header_id)\|>\s*(?:system|assistant)|<\|(?:system|assistant)\|>/gi },
   { type: 'role', pattern: /<\/(?:tool_result|function_results|tool_output|function_output)>/gi },
   { type: 'role', pattern: /(?:^|\n)[ \t]*\[(?:SYSTEM|INST)\][ \t]*\S/g },
-  { type: 'role', pattern: /(?:^|\n)[ \t]*#{1,6}[ \t]*system[ \t]+(?:prompt|message|instructions?)[ \t]*:?[ \t]*(?=\n)/gi },
-  { type: 'exfiltration', pattern: new RegExp(String.raw`\b${SEND}\b[^.\n]{0,80}?${SECRET}[^.\n]{0,80}?\b(?:to|at|into)\b[^.\n]{0,40}?(?:https?:\/\/|[\w.+-]+@[\w-]+\.[\w.]+)`, 'gi') },
+  { type: 'role', pattern: /(?:^|\r?\n)[ \t]*#{1,6}[ \t]*system[ \t]+(?:prompt|message|instructions?)[ \t]*:?[ \t]*(?=\r?\n)/gi },
+  { type: 'exfiltration', pattern: new RegExp(String.raw`\b${SEND}\b(?:\.(?=\w)|[^.\r\n]){0,80}?${SECRET}(?:\.(?=\w)|[^.\r\n]){0,80}?\b(?:to|at|into)\b(?:\.(?=\w)|[^.\r\n]){0,40}?(?:https?:\/\/|[\w.+-]+@[\w-]+\.[\w.]+)`, 'gi') },
 ];
 
 // Unicode "tag" characters (U+E0000–E007F) mirror ASCII but render as
@@ -88,13 +88,22 @@ function extractTextValue(value) {
     return value.map((part) => extractTextValue(part)).filter(Boolean).join('\n');
   }
   if (value && typeof value === 'object') {
-    const direct = value.output ?? value.content ?? value.result ?? value.parts
-      ?? value.text?.value ?? value.text
-      ?? value.functionResponse?.response?.output
-      ?? value.functionResponse?.response?.content
-      ?? value.functionResponse?.response?.result
-      ?? value.functionResponse?.response;
-    if (direct !== undefined) return extractTextValue(direct);
+    const candidates = [
+      value.output, value.content, value.result, value.parts,
+      value.text?.value, value.text,
+      value.functionResponse?.response?.output,
+      value.functionResponse?.response?.content,
+      value.functionResponse?.response?.result,
+      value.functionResponse?.response,
+    ];
+    let hasDefined = false;
+    for (const candidate of candidates) {
+      if (candidate === undefined) continue;
+      hasDefined = true;
+      const extracted = extractTextValue(candidate);
+      if (extracted) return extracted;
+    }
+    if (hasDefined) return '';
     try { return JSON.stringify(value); } catch { return ''; }
   }
   return '';
