@@ -1012,7 +1012,7 @@ function expandShellTokensMeta(command, depth = 0) {
 }
 
 const DELETE_COMMANDS = new Set(['rm', 'unlink', 'rmdir', 'shred']);
-const WRITE_COMMANDS = new Set(['touch', 'mkdir', 'tee', 'truncate']);
+const WRITE_COMMANDS = new Set(['touch', 'mkdir', 'tee', 'truncate', 'sponge', 'patch']);
 const BARE_FILE_COMMANDS = new Set([
   ...DELETE_COMMANDS,
   ...WRITE_COMMANDS,
@@ -1154,7 +1154,14 @@ function clauseOperation(tokens) {
   if (WRITE_COMMANDS.has(base)) return 'write';
   if (base === 'sed' || base === 'perl') {
     if (args.some((t) => /^-[a-zA-Z]*i|^--in-place/.test(t))) return 'write';
-    if (base === 'sed') return 'read';
+    return 'read';
+  }
+  if (base === 'awk' || base === 'gawk') {
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '-i' && args[i + 1] === 'inplace') return 'write';
+      if (args[i] === '-iinplace') return 'write';
+    }
+    return 'read';
   }
   if (base === 'find') {
     if (args.includes('-delete')) return 'delete';
@@ -1348,6 +1355,7 @@ export function extractCommandTargets(command) {
     let skipNextHeredocDelim = false;
     let prevFlag = null;
     let sedScriptPending = base === 'sed';
+    let inlineScriptPending = false;
     let seenCommand = false;
     let tarKeyFlagsPending = base === 'tar';
     let targetDir = null;
@@ -1404,12 +1412,19 @@ export function extractCommandTargets(command) {
           || (base === 'tar' && /^(-C)(.+)$/.exec(token))
           || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token))
           || (base === 'unzip' && /^(-d)(.+)$/.exec(token))
-          || (base === 'sort' && /^(-[A-NP-Za-np-z]*o)(.+)$/.exec(token));
+          || (base === 'sort' && /^(-[A-NP-Za-np-z]*o)(.+)$/.exec(token))
+          || (base === 'patch' && /^(-[A-Za-z]*[io])(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
           gluedCurl = glued[2];
         } else {
           if (base === 'sed' && (token === '-e' || token === '-f')) sedScriptPending = token === '-e';
+          if (base === 'perl' && /^-[A-Za-z]*[eE]$/.test(token)) inlineScriptPending = true;
+          if ((base === 'awk' || base === 'gawk') && (token === '-f' || token === '-i' || token === '-F')) {
+            inlineScriptPending = false;
+          } else if ((base === 'awk' || base === 'gawk') && !token.startsWith('--')) {
+            inlineScriptPending = !expanded.some((t) => t.text === '-f' || t.text.startsWith('--file='));
+          }
           prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
           continue;
         }
@@ -1417,15 +1432,29 @@ export function extractCommandTargets(command) {
       const effectiveToken = gluedCurl ?? token;
 
       const isKnownPathCmd = !effectiveToken.includes('<') && !effectiveToken.includes('>')
-        && (Boolean(COMMAND_VALUED_FLAGS[base]) || base === 'sed' || base === 'tar' || base === 'curl' || base === 'wget' || base === 'dd' || base === 'unzip' || base === 'sort');
+        && (Boolean(COMMAND_VALUED_FLAGS[base]) || base === 'sed' || base === 'tar' || base === 'curl' || base === 'wget' || base === 'dd' || base === 'unzip' || base === 'sort' || base === 'patch' || base === 'perl' || base === 'awk' || base === 'gawk');
       if (!seenCommand && !tokenRedirect && (effectiveToken === base || (isKnownPathCmd && effectiveToken === cmd))) {
         seenCommand = true;
         prevFlag = null;
+        if (base === 'awk' || base === 'gawk') {
+          inlineScriptPending = !expanded.some((t) => t.text === '-f' || t.text.startsWith('--file='));
+        }
         continue;
       }
 
       if (base === 'sed' && !tokenRedirect && sedScriptPending && (prevFlag === '-e' || prevFlag === null)) {
         sedScriptPending = false;
+        prevFlag = null;
+        continue;
+      }
+
+      if (!tokenRedirect && inlineScriptPending) {
+        inlineScriptPending = false;
+        prevFlag = null;
+        continue;
+      }
+
+      if ((base === 'awk' || base === 'gawk') && !tokenRedirect && (prevFlag === '-i' || prevFlag === '-F')) {
         prevFlag = null;
         continue;
       }
@@ -1488,6 +1517,21 @@ export function extractCommandTargets(command) {
           curlOp = 'write';
           curlAllowBare = true;
         }
+      } else if (base === 'patch') {
+        if (/^-[A-Za-z]*i$/.test(prevFlag ?? '') || prevFlag === '--input' || effectiveToken.startsWith('--input=')) {
+          curlOp = 'read';
+          curlAllowBare = true;
+        } else if (/^-[A-Za-z]*o$/.test(prevFlag ?? '') || prevFlag === '--output' || effectiveToken.startsWith('--output=')) {
+          curlOp = 'write';
+          curlAllowBare = true;
+        }
+      } else if (base === 'perl' || base === 'awk' || base === 'gawk') {
+        if ((base === 'awk' || base === 'gawk') && (prevFlag === '-f' || effectiveToken.startsWith('--file='))) {
+          curlOp = 'read';
+          curlAllowBare = true;
+        } else if (!tokenObj.quoted) {
+          curlAllowBare = true;
+        }
       }
       prevFlag = null;
 
@@ -1495,7 +1539,7 @@ export function extractCommandTargets(command) {
       const pieces = tokenObj.quoted ? [{ text: effectiveToken, redirectOp: null }] : splitRedirectPieces(effectiveToken);
       for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
-        const allowBare = !INLINE_CODE_RUNNERS.has(base)
+        const allowBare = (!INLINE_CODE_RUNNERS.has(base) || curlAllowBare)
           && (Boolean(pieceOp) || curlAllowBare || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed' || isPositionalCopy)));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
