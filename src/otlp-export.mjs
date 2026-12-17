@@ -84,7 +84,7 @@ export function formatTraceOtlp(trace) {
       }) });
       // A connection is a span of its own, so a viewer lists it beside the call
       // that opened it instead of folding it into that call's event list.
-      if (fact.kind !== 'network' || fact.effect === 'listen') continue;
+      if (fact.kind !== 'network' || fact.effect === 'listen' || fact.effect === 'lookup') continue;
       const [address, port] = fact.port == null ? [fact.subject, null] : [fact.host || fact.ip || fact.subject, fact.port];
       children.push(span(id(`net:${trace.id}:${index}:${callId}:${factIndex}:${fact.subject}`, 16), toolSpanId,
         `connect ${fact.subject}`, factTime, factTime,
@@ -93,7 +93,8 @@ export function formatTraceOtlp(trace) {
         }));
     }
     const toolError = verification?.status === 'failed' || verification?.succeeded === false
-      || (typeof verification?.exit_code === 'number' && verification.exit_code !== 0);
+      || (typeof verification?.exit_code === 'number' && verification.exit_code !== 0)
+      || (verification == null && event.status === 'Failed');
     const toolOk = verification?.verified === true && (verification.exit_code === 0
       || (verification.kind === 'file' && verification.status === 'completed'));
     spans.push(span(toolSpanId, requestIds.get(event.exchange_id) || rootId,
