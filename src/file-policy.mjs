@@ -1447,7 +1447,7 @@ export function extractCommandTargets(command) {
       } else if (base === 'tar') {
         if (/^(?:-C|--directory)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.startsWith('--directory=')) {
           curlOp = tarExtract ? 'write' : 'read';
-        } else if (prevFlag && /f$/.test(prevFlag) && prevFlag.startsWith('-')) {
+        } else if ((prevFlag && prevFlag.startsWith('-') && (/f$/.test(prevFlag) || prevFlag === '--file')) || effectiveToken.startsWith('--file=')) {
           curlOp = tarCreate ? 'write' : 'read';
         }
       } else if (base === 'unzip') {
