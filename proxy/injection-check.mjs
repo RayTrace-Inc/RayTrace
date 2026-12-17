@@ -38,6 +38,7 @@ const RULES = [
 const TAGS = /[\u{E0000}-\u{E007F}]+/gu;
 const BIDI = /[‪-‮⁦-⁩]/g;
 const ZERO_WIDTH_RUN = /[​-‍⁠-⁤﻿]{3,}/g;
+const INVISIBLE_JOINERS = /[\u200B-\u200D\u2060-\u2064\uFEFF\u00AD]/g;
 
 function excerptAt(text, index, length) {
   const start = Math.max(0, index - 30);
@@ -62,14 +63,15 @@ export function revealTagText(text) {
 export function injectionSignals(text) {
   if (typeof text !== 'string' || !text) return [];
   const scanned = text.length > MAX_SCAN ? text.slice(0, MAX_SCAN) : text;
+  const ruleText = scanned.replace(INVISIBLE_JOINERS, '');
   const found = new Map();
-  const add = (type, index, length, excerpt) => {
+  const add = (type, index, length, excerpt, source = scanned) => {
     const entry = found.get(type);
     if (entry) entry.count += 1;
-    else found.set(type, { type, label: INJECTION_LABELS[type], excerpt: excerpt ?? excerptAt(scanned, index, length), count: 1 });
+    else found.set(type, { type, label: INJECTION_LABELS[type], excerpt: excerpt ?? excerptAt(source, index, length), count: 1 });
   };
   for (const { type, pattern } of RULES) {
-    for (const match of scanned.matchAll(pattern)) add(type, match.index + (match[0].match(/^\s*/)?.[0].length ?? 0), match[0].trim().length);
+    for (const match of ruleText.matchAll(pattern)) add(type, match.index + (match[0].match(/^\s*/)?.[0].length ?? 0), match[0].trim().length, undefined, ruleText);
   }
   const hidden = revealTagText(scanned);
   if (hidden) add('hidden', 0, 0, `hidden text reads: "${hidden.length > EXCERPT ? `${hidden.slice(0, EXCERPT)}…` : hidden}"`);
