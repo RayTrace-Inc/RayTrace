@@ -1,5 +1,9 @@
 import { captureHealth, sourceStreamId } from './capture-health.mjs';
 import { SANDBOX_ID_RE, parseSandboxSessionId, sandboxIdFromSession } from './sandbox-session.mjs';
+
+const sessionScopeWhere = (sessionId, alias = 's') => (SANDBOX_ID_RE.test(sessionId)
+  ? { sql: `(${alias}.external_session_id = ? OR ${alias}.external_session_id LIKE ? || ':%' OR ${alias}.id = ?)`, params: [sessionId, sessionId, sessionId] }
+  : { sql: `(${alias}.external_session_id = ? OR ${alias}.id = ?)`, params: [sessionId, sessionId] });
 /**
  * RayTrace storage layer over the evidence database (proxy/schema/*.sql,
  * created and verified by init-evidence-db.mjs). This module is the only
@@ -925,8 +929,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         WHERE c.external_call_id IN (${marks(list)})`;
       const params = [...list];
       if (sessionId) {
-        sql += ' AND (s.external_session_id = ? OR s.id = ?)';
-        params.push(sessionId, sessionId);
+        const scope = sessionScopeWhere(sessionId);
+        sql += ` AND ${scope.sql}`;
+        params.push(...scope.params);
       }
       sql += ' ORDER BY sc.id, t.id';
       const byCall = new Map();
@@ -1090,8 +1095,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         WHERE c.external_call_id IN (${marks(list)})`;
       const params = [...list];
       if (sessionId) {
-        sql += ' AND (s.external_session_id = ? OR s.id = ?)';
-        params.push(sessionId, sessionId);
+        const scope = sessionScopeWhere(sessionId);
+        sql += ` AND ${scope.sql}`;
+        params.push(...scope.params);
       }
       sql += ' ORDER BY e.started_at_ms';
       const rows = q(sql).all(...params);
@@ -1102,15 +1108,18 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     toolCallResult(externalCallId, { exchangeId, sessionId } = {}) {
       if (!externalCallId) return null;
       let sql = `SELECT c.reported_result_sha
-        FROM agent_tool_calls c JOIN agent_exchanges e ON e.id = c.exchange_id
+        FROM agent_tool_calls c
+        JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
         WHERE c.external_call_id = ? AND c.reported_result_sha IS NOT NULL`;
       const params = [externalCallId];
       if (exchangeId) {
         sql += ' AND c.exchange_id = ?';
         params.push(exchangeId);
       } else if (sessionId) {
-        sql += ' AND (e.session_id = ? OR e.session_id IN (SELECT id FROM agent_sessions WHERE external_session_id = ?))';
-        params.push(sessionId, sessionId);
+        const scope = sessionScopeWhere(sessionId);
+        sql += ` AND ${scope.sql}`;
+        params.push(...scope.params);
       }
       sql += ' ORDER BY e.started_at_ms DESC LIMIT 1';
       const row = q(sql).get(...params);
@@ -1120,6 +1129,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       if (!externalCallId || !resultItem || (!exchangeId && !sessionId)) return null;
       let sql = `SELECT c.id FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
         WHERE c.external_call_id = ? AND (c.reported_result_sha IS NULL OR (? AND EXISTS
           (SELECT 1 FROM agent_payloads p WHERE p.sha = c.reported_result_sha
             AND json_extract(p.content, '$.status') = 'in_progress'
@@ -1129,8 +1139,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         sql += ' AND c.exchange_id = ?';
         params.push(exchangeId);
       } else {
-        sql += ' AND (e.session_id = ? OR e.session_id IN (SELECT id FROM agent_sessions WHERE external_session_id = ?))';
-        params.push(sessionId, sessionId);
+        const scope = sessionScopeWhere(sessionId);
+        sql += ` AND ${scope.sql}`;
+        params.push(...scope.params);
       }
       sql += ' ORDER BY e.started_at_ms DESC LIMIT 1';
       const call = q(sql).get(...params);
