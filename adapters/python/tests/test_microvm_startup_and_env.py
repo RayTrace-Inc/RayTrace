@@ -92,6 +92,49 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
         self.assertTrue(sb._bootstrapped)
         self.assertEqual(attempts["n"], 2)
 
+    def test_partial_start_failure_rolls_back_collector_and_reconciles_on_retry(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        state = {"active_collectors": 0, "active_containers": 0, "container_attempts": 0, "cleanups": 0}
+
+        def fake_bootstrap() -> None:
+            return None
+
+        def fake_collector() -> None:
+            state["active_collectors"] += 1
+
+        def flaky_container() -> None:
+            state["container_attempts"] += 1
+            if state["container_attempts"] == 1:
+                raise RuntimeError("runsc create failed")
+            state["active_containers"] += 1
+
+        orig_cleanup = sb._cleanup_partial_start
+
+        def tracked_cleanup() -> None:
+            state["cleanups"] += 1
+            state["active_collectors"] = max(0, state["active_collectors"] - 1)
+            orig_cleanup()
+
+        sb._bootstrap_runtime = fake_bootstrap  # type: ignore[method-assign]
+        sb._start_collector = fake_collector  # type: ignore[method-assign]
+        sb._start_container = flaky_container  # type: ignore[method-assign]
+        sb._cleanup_partial_start = tracked_cleanup  # type: ignore[method-assign]
+
+        # 1-3: Collector starts, container fails, rollback cleans partial collector & container
+        with self.assertRaisesRegex(RuntimeError, "runsc create failed"):
+            sb.start()
+        self.assertFalse(sb._bootstrapped)
+        self.assertEqual(state["cleanups"], 1)
+        self.assertEqual(state["active_collectors"], 0)
+        self.assertTrue(any("runsc" in c and "delete -force" in c and "collector.pid" in c for c in tr.commands))
+
+        # 4-5: Next start succeeds with exactly 1 active collector and 1 active container
+        sb.start()
+        self.assertTrue(sb._bootstrapped)
+        self.assertEqual(state["active_collectors"], 1)
+        self.assertEqual(state["active_containers"], 1)
+
     def test_prepare_agent_home_validates_root_and_creates_dir_before_writing_token(self) -> None:
         tr = _EnvTransport()
         sb = RayTraceSandbox(tr)

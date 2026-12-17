@@ -100,18 +100,41 @@ class RayTraceSandbox:
         self._claude_version: str | None = None
         self._setup_lock = threading.RLock()
         self._prepared_agent_homes: set[str] = {posixpath.normpath(self.host_home)}
+        self._claude_runs: int = 0
+        self._session_started_ms: int = int(time.time() * 1000)
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
         self._sandbox_token: str | None = None
+
+    def _cleanup_partial_start(self) -> None:
+        """Reconcile partially started collector/container resources after a failed start()."""
+        cleanup_cmd = (
+            f"/usr/local/bin/runsc --root={RUNSC_ROOT} delete -force {shlex.quote(self.container_id)} 2>/dev/null || true; "
+            f"if [ -f /var/lib/raytace/collector.pid ]; then "
+            f"kill $(cat /var/lib/raytace/collector.pid) 2>/dev/null || true; "
+            f"rm -f /var/lib/raytace/collector.pid; fi; "
+            f"rm -f {shlex.quote(SOCKET_PATH)}"
+        )
+        try:
+            self.transport.run_host(cleanup_cmd, as_root=True, timeout=30)
+        except Exception:
+            pass
 
     def start(self) -> "RayTraceSandbox":
         """Install (if needed), start collector.py, and boot the persistent runsc container."""
         with self._setup_lock:
             if self._bootstrapped:
                 return self
-            self._bootstrap_runtime()
-            self._start_collector()
-            self._start_container()
+            collector_started = False
+            try:
+                self._bootstrap_runtime()
+                self._start_collector()
+                collector_started = True
+                self._start_container()
+            except Exception:
+                if collector_started:
+                    self._cleanup_partial_start()
+                raise
             self._bootstrapped = True
             return self
 
@@ -625,7 +648,7 @@ PY
                 pass
             raise
 
-    def prepare_agent_home(self, home: str, *, verify_in_guest: bool = False) -> None:
+    def prepare_agent_home(self, home: str, *, verify_in_guest: bool = True) -> None:
         """Provision a per-session HOME under host_home with its protected .raytace/sandbox-token."""
         raw = str(home or "").strip()
         if not raw or not raw.startswith("/"):
@@ -692,6 +715,9 @@ PY
         *,
         settle_seconds: float = 1.5,
         include_secrets: bool = False,
+        require_transcripts: bool | None = None,
+        require_closed_turns: bool | None = None,
+        finalize_wait_ms: int = 5000,
     ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
         download evidence.db and runtime.db to `dest_dir`.
@@ -724,6 +750,9 @@ PY
         tmp_ev = f"/tmp/raytrace-export-evidence.db.{export_tag}"
         tmp_rt = f"/tmp/raytrace-export-runtime.db.{export_tag}"
         agent_homes_json = json.dumps(sorted(self._prepared_agent_homes | {posixpath.normpath(self.host_home)}))
+        workspace_slug = posixpath.normpath(self.workspace).replace("/", "-")
+        req_tx = bool(self._claude_runs > 0) if require_transcripts is None else bool(require_transcripts)
+        req_closed = bool(self._claude_runs > 0) if require_closed_turns is None else bool(require_closed_turns)
 
         # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
         merge_script = f"""
@@ -744,6 +773,11 @@ const status = await exportSandboxEvidence({{
   bridgeBase: 'http://127.0.0.1:8799',
   transcriptsDir: '/var/lib/raytace/data/claude-code',
   agentHomes: {agent_homes_json},
+  workspaceSlug: {workspace_slug!r},
+  sessionStartedAfterMs: {int(self._session_started_ms)},
+  requireTranscripts: {'true' if req_tx else 'false'},
+  requireClosedTurns: {'true' if req_closed else 'false'},
+  finalizeWaitMs: {max(0, int(finalize_wait_ms))},
   fetchImpl: (url, init = {{}}) => {{
     const headers = String(url).startsWith('http://127.0.0.1:8798')
       ? {{ ...(init.headers || {{}}), authorization: `Bearer ${{vToken}}` }}
@@ -853,7 +887,8 @@ PY
         if self._dashboard_enabled:
             target_home = (env or {}).get("HOME") or self.host_home
             if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
-                self.prepare_agent_home(target_home)
+                self.prepare_agent_home(target_home, verify_in_guest=True)
+            self._claude_runs += 1
         use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
         # All agents in this VM share managed-settings.json, even during overlapping runs.
         # Pass the caller's policy only to the process being launched.
