@@ -141,7 +141,7 @@ const GLUED_PASSWORD = /(?<=^|[\s(])(-p)(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["
 // `aws configure set aws_secret_access_key <key>`, and `aws_session_token`.
 const AWS_CONFIG_SECRET = /(?<=(?:aws[_-]?secret[_-]?access[_-]?key|aws[_-]?session[_-]?token)\s{1,32})(?:\\*"(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^"\r\n]{8,})\\*"?|\\*'(?![$./~-]|\s|[;&|)<>]+(?:\s|$|["']))([^'\r\n]{8,})\\*'?|((?!\[REDACTED|\$)[^\s"'&\\]{8,}))/gi;
 // A password inside a URL: scheme://user:PASSWORD@host. The user name stays.
-const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?:@[^\s@/?#,;&|"'<>]*)*(?=@)/gi;
+const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]{0,63}:\/\/[^\s:/@]+:)(?!\[REDACTED|\$)[^\s@/]+(?:@[^\s@/?#,;&|"'<>]*)*(?=@)/gi;
 // The same pair typed on the command line: `curl -u user:PASSWORD`,
 // `--user`, `--proxy-user`, and the glued `curl -uuser:PASSWORD` that curl
 // accepts and people type. `curl -u user` alone asks for the password and a
@@ -238,8 +238,8 @@ const SMB_PASSWORD = /((?:^|[\s(])(?:smbclient|rpcclient|smbcacls|smbget|smbtree
 // take no secret and stay readable.
 const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:config\s+)?set\b[^\n;&|]*?(?:_authToken|\._auth)\s+\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
 const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh(?:\s+-(?:R|r)\s+\S+|\s+--repo(?:=\S+|\s+\S+))?\s+(?:secret|variable)\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*\\?["']?)(?!\[REDACTED|\$)(?:[^\s"'&;|`\\]|\\(?!["'])){8,}/gim;
-const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
-const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]+(?:@[^\s@/?#,;&|"'<>]*)*(?=@)/gi;
+const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]{0,63}:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
+const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]{0,63}:\/\/:)(?!\[REDACTED|\$)[^\s@/]+(?:@[^\s@/?#,;&|"'<>]*)*(?=@)/gi;
 // `gpg --passphrase VALUE`, `ssh-keygen -N VALUE` (the passphrase of the key it
 // writes), and `htpasswd -b FILE USER VALUE`, where the password is an operand
 // rather than a flag's value. A `--passphrase-file`, an empty `-N ""` and a
