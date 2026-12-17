@@ -161,6 +161,7 @@ export async function exportSandboxEvidence({
   agentHomes = [],
   workspaceSlug = '-workspace',
   expectedSessionIds = null,
+  expectedSessionCount = null,
   sessionStartedAfterMs = null,
   requireTranscripts = false,
   requireClosedTurns = false,
@@ -364,6 +365,9 @@ export async function exportSandboxEvidence({
   const expectedIdsSet = Array.isArray(expectedSessionIds) && expectedSessionIds.length > 0
     ? new Set(expectedSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
     : null;
+  const expectedCount = Number.isInteger(expectedSessionCount) && expectedSessionCount > 0
+    ? expectedSessionCount
+    : null;
 
   const canonicalJson = (val) => {
     if (val === null || typeof val !== 'object') return JSON.stringify(val);
@@ -376,6 +380,7 @@ export async function exportSandboxEvidence({
     const requestIds = new Set();
     const toolCalls = new Map();
     const toolResults = new Map();
+    const assistantTexts = new Map();
     let sessionId = null;
     let firstTsMs = null;
     for (const line of lines) {
@@ -391,6 +396,9 @@ export async function exportSandboxEvidence({
           for (const block of line.message.content) {
             if (block?.type === 'tool_use' && block.id) {
               toolCalls.set(block.id, canonicalJson({ name: block.name ?? null, input: block.input ?? null }));
+            } else if (block?.type === 'text' && typeof block.text === 'string' && block.text && rid) {
+              if (!assistantTexts.has(rid)) assistantTexts.set(rid, []);
+              assistantTexts.get(rid).push(block.text);
             }
           }
         }
@@ -399,24 +407,38 @@ export async function exportSandboxEvidence({
     for (const [callId, item] of toolResultsFromTranscript(lines)) {
       toolResults.set(callId, canonicalJson({ output: item.output ?? null, is_error: Boolean(item.is_error) }));
     }
-    return { sessionId, firstTsMs, requestIds, toolCalls, toolResults };
+    return { sessionId, firstTsMs, requestIds, toolCalls, toolResults, assistantTexts };
   };
 
-  const isConsistentExtension = (proxyLines, guestLines, expectedAgentUuid) => {
-    const pSig = extractSignature(proxyLines);
-    const gSig = extractSignature(guestLines);
-    if (gSig.sessionId && gSig.sessionId !== expectedAgentUuid) return false;
-    if (pSig.sessionId && gSig.sessionId && pSig.sessionId !== gSig.sessionId) return false;
-    for (const rid of pSig.requestIds) {
-      if (!gSig.requestIds.has(rid)) return false;
+  const isSignatureSubset = (small, big) => {
+    for (const rid of small.requestIds) {
+      if (!big.requestIds.has(rid)) return false;
     }
-    for (const [cid, expectedCall] of pSig.toolCalls.entries()) {
-      if (!gSig.toolCalls.has(cid) || gSig.toolCalls.get(cid) !== expectedCall) return false;
+    for (const [cid, expectedCall] of small.toolCalls.entries()) {
+      if (!big.toolCalls.has(cid) || big.toolCalls.get(cid) !== expectedCall) return false;
     }
-    for (const [cid, expectedResult] of pSig.toolResults.entries()) {
-      if (!gSig.toolResults.has(cid) || gSig.toolResults.get(cid) !== expectedResult) return false;
+    for (const [cid, expectedResult] of small.toolResults.entries()) {
+      if (!big.toolResults.has(cid) || big.toolResults.get(cid) !== expectedResult) return false;
+    }
+    for (const [rid, texts] of small.assistantTexts.entries()) {
+      const bigTexts = big.assistantTexts.get(rid);
+      if (!bigTexts || bigTexts.length < texts.length) return false;
+      for (let i = 0; i < texts.length; i += 1) {
+        if (bigTexts[i] !== texts[i]) return false;
+      }
     }
     return true;
+  };
+
+  const compareTranscriptCopies = (proxyLines, guestLines, expectedAgentUuid) => {
+    const pSig = extractSignature(proxyLines);
+    const gSig = extractSignature(guestLines);
+    if (gSig.sessionId && gSig.sessionId !== expectedAgentUuid) return { consistent: false, preferGuest: false };
+    if (pSig.sessionId && gSig.sessionId && pSig.sessionId !== gSig.sessionId) return { consistent: false, preferGuest: false };
+    const pSubsetOfG = isSignatureSubset(pSig, gSig);
+    const gSubsetOfP = isSignatureSubset(gSig, pSig);
+    if (!pSubsetOfG && !gSubsetOfP) return { consistent: false, preferGuest: false };
+    return { consistent: true, preferGuest: pSubsetOfG && !gSubsetOfP };
   };
 
   const scanWorkspaceProjectDir = (homeDir, slug) => {
@@ -505,11 +527,14 @@ export async function exportSandboxEvidence({
       let pLines = null;
       try { pLines = parseTranscript(readFileSync(pInfo.filePath, 'utf8')); } catch { pLines = []; }
       const gInfo = guestCandidates.get(sid);
-      if (gInfo && gInfo.size > pInfo.size) {
-        if (isConsistentExtension(pLines, gInfo.lines, sid)) {
+      if (gInfo) {
+        const cmp = compareTranscriptCopies(pLines, gInfo.lines, sid);
+        if (!cmp.consistent) {
+          divergentCopies.push(sid);
+          chosen.set(sid, { filePath: pInfo.filePath, lines: pLines, source: 'proxy_cache' });
+        } else if (cmp.preferGuest || (gInfo.size > pInfo.size && gInfo.lines.length >= pLines.length)) {
           chosen.set(sid, { filePath: gInfo.filePath, lines: gInfo.lines, source: 'agent_home' });
         } else {
-          divergentCopies.push(sid);
           chosen.set(sid, { filePath: pInfo.filePath, lines: pLines, source: 'proxy_cache' });
         }
       } else {
@@ -574,9 +599,13 @@ export async function exportSandboxEvidence({
     const missingSessions = requiredSessionIds.size > 0
       ? [...requiredSessionIds].filter((id) => !usableSessions.has(id)).sort((a, b) => a.localeCompare(b))
       : [];
+    const missingSessionCount = expectedCount !== null
+      ? Math.max(0, expectedCount - usableSessions.size)
+      : 0;
     return {
       scanned,
       usable: usableSessions.size,
+      expected_count: expectedCount,
       finalized,
       updated,
       results_linked: resultsLinked,
@@ -584,13 +613,14 @@ export async function exportSandboxEvidence({
       divergent_copies: divergentCopies,
       empty_transcripts: emptyTranscripts,
       missing_sessions: missingSessions,
+      missing_session_count: missingSessionCount,
       errors,
     };
   };
 
   let transcriptStatus = null;
   let cov = null;
-  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts || expectedIdsSet));
+  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts || expectedIdsSet || expectedCount !== null));
   const deadlineMs = Date.now() + Math.max(0, Number(finalizeWaitMs) || 0);
   while (true) {
     if (hasTranscriptSources) {
@@ -601,6 +631,7 @@ export async function exportSandboxEvidence({
         transcriptStatus = {
           scanned: pass.scanned,
           usable: pass.usable,
+          expected_count: pass.expected_count,
           finalized: transcriptStatus.finalized + pass.finalized,
           updated: transcriptStatus.updated + pass.updated,
           results_linked: transcriptStatus.results_linked + pass.results_linked,
@@ -608,12 +639,13 @@ export async function exportSandboxEvidence({
           divergent_copies: pass.divergent_copies,
           empty_transcripts: pass.empty_transcripts,
           missing_sessions: pass.missing_sessions,
+          missing_session_count: pass.missing_session_count,
           errors: [...transcriptStatus.errors, ...pass.errors],
         };
       }
     }
     cov = projectId && db.exportCoverageSummary ? db.exportCoverageSummary(projectId) : null;
-    const missingExpected = Boolean(transcriptStatus && transcriptStatus.missing_sessions.length > 0);
+    const missingExpected = Boolean(transcriptStatus && (transcriptStatus.missing_sessions.length > 0 || transcriptStatus.missing_session_count > 0));
     const hasEmptyRequired = Boolean(requireTranscripts && transcriptStatus && transcriptStatus.empty_transcripts.length > 0);
     const missingRequiredTranscripts = Boolean(requireTranscripts && (!transcriptStatus || transcriptStatus.usable === 0) && (!cov || cov.toolCallsCaptured === 0));
     const missingResults = Boolean(cov && (cov.missingToolResults > 0 || cov.unresolvedResultPayloads > 0));
@@ -629,6 +661,12 @@ export async function exportSandboxEvidence({
   }
   if (transcriptStatus?.missing_sessions?.length) {
     recordExportIssue('missing_expected_sessions', `missing expected session transcript(s): ${transcriptStatus.missing_sessions.join(', ')}`);
+  }
+  if (transcriptStatus?.missing_session_count > 0) {
+    recordExportIssue(
+      'missing_expected_sessions',
+      `captured ${transcriptStatus.usable}/${expectedCount} expected Claude session transcript(s)`,
+    );
   }
   if (requireTranscripts && transcriptStatus?.empty_transcripts?.length) {
     recordExportIssue('empty_transcript', `empty or unusable transcript file(s): ${transcriptStatus.empty_transcripts.join(', ')}`);
@@ -677,11 +715,13 @@ export async function exportSandboxEvidence({
           state: (transcriptStatus.errors.length > 0
             || transcriptStatus.divergent_copies.length > 0
             || transcriptStatus.missing_sessions.length > 0
+            || transcriptStatus.missing_session_count > 0
             || (requireTranscripts && (transcriptStatus.empty_transcripts.length > 0 || transcriptStatus.usable === 0)))
             ? 'incomplete'
             : (transcriptStatus.usable > 0 ? 'complete' : 'not_applicable'),
           scanned: transcriptStatus.scanned,
           usable: transcriptStatus.usable,
+          expected_count: transcriptStatus.expected_count,
           finalized: transcriptStatus.finalized,
           updated: transcriptStatus.updated,
           missing_sessions: transcriptStatus.missing_sessions,

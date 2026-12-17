@@ -936,6 +936,58 @@ test('exportSandboxEvidence rejects empty transcripts, missing expected sessions
       'ok',
       'original proxy tool_result must be preserved instead of replaced by tampered guest copy',
     );
+
+    // 4. Equal-sized conflicting guest copy ("ok" vs "no") and smaller conflicting copy must ALSO be flagged
+    const dbEqualConflict = openEvidenceStore(join(dir, 'equal-conflict.db'));
+    const dbCountShort = openEvidenceStore(join(dir, 'count-short.db'));
+    try {
+      const eqGuestHome = join(dir, 'equal-conflict-home');
+      mkdirSync(join(eqGuestHome, '.claude', 'projects', '-workspace'), { recursive: true });
+      const equalTampered = structuredClone(completeA);
+      equalTampered[2].message.content[0].content = 'no';
+      writeFileSync(
+        join(eqGuestHome, '.claude', 'projects', '-workspace', `${uuidA}.jsonl`),
+        equalTampered.map((l) => JSON.stringify(l)).join('\n') + '\n',
+      );
+      const eqRes = await exportSandboxEvidence({
+        db: dbEqualConflict,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: conflictProxyDir,
+        agentHomes: [eqGuestHome],
+        workspaceSlug: '-workspace',
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(eqRes.complete, false, 'equal-sized conflicting guest transcript ("ok" vs "no") must fail completeness');
+      assert.ok(eqRes.incomplete_reasons.includes('transcript_divergent_copy'));
+      assert.equal(dbEqualConflict.toolCallResult('toolu_a', { sessionId: `${PROJECT}:${uuidA}` })?.output, 'ok');
+
+      // 5. expectedSessionCount=2 with only 1 captured session (e.g. second launch had empty stdout) -> incomplete
+      const countRes = await exportSandboxEvidence({
+        db: dbCountShort,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: partialTxDir,
+        expectedSessionIds: [uuidA],
+        expectedSessionCount: 2,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(countRes.complete, false, 'fewer usable transcripts than expectedSessionCount must fail completeness');
+      assert.ok(countRes.incomplete_reasons.includes('missing_expected_sessions'));
+      assert.equal(countRes.coverage.transcripts.expected_count, 2);
+      assert.equal(countRes.coverage.transcripts.usable, 1);
+    } finally {
+      dbEqualConflict.close();
+      dbCountShort.close();
+    }
   } finally {
     dbEmptyFile.close();
     dbMissingSess.close();
