@@ -857,6 +857,9 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
  * A flag only counts for the program that owns it: `-a` is a password in
  * redis-cli and nothing in `ls -a`. */
 const FLAG_SECRETS = [
+  ...['--creds', '--src-creds', '--dest-creds'].map((flag) => (
+    { flag, programs: /^(?:podman|skopeo|buildah|crictl)$/, after: ':', exact: true }
+  )),
   // docker & friends: `-p` is a password only for `login`.
   // A registry password may hold spaces and is usually quoted: `-p 'a b c'`.
   // Without `quoted` the value stopped at the first space and the rest of the
