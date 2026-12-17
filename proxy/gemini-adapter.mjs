@@ -42,8 +42,18 @@ export function geminiStatus(events, hasCandidates) {
  * names the call itself, so the same call resent in a later request keeps its
  * id and its `functionResponse` still pairs.
  */
+const canonicalArgs = (value) => {
+  if (value == null) return {};
+  if (Array.isArray(value)) return value.map(canonicalArgs);
+  if (typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) sorted[key] = canonicalArgs(value[key]);
+    return sorted;
+  }
+  return value;
+};
 const stableCallId = (scope, slot, name, args) => `gemini_${createHash('sha1')
-  .update(`${scope ?? ''}:${slot}:${name}:${JSON.stringify(args ?? null)}`)
+  .update(`${scope ?? ''}:${slot}:${name}:${JSON.stringify(canonicalArgs(args))}`)
   .digest('hex').slice(0, 12)}`;
 const textOf = (parts) => (Array.isArray(parts) ? parts.filter((p) => typeof p?.text === 'string' && !p?.thought).map((p) => p.text).join('') : '');
 
@@ -84,7 +94,7 @@ export function normalizeGeminiExchange(row) {
   const repeats = new Map();
   const orphanRepeats = new Map();
   const callSlot = (signature, raw) => {
-    const key = `${raw}|${JSON.stringify(signature.args ?? '')}`;
+    const key = `${raw}|${JSON.stringify(canonicalArgs(signature.args))}`;
     const slot = repeats.get(key) ?? 0;
     repeats.set(key, slot + 1);
     return slot;
@@ -105,6 +115,7 @@ export function normalizeGeminiExchange(row) {
       if (part?.functionCall) {
         const raw = part.functionCall.name, id = part.functionCall.id || stableCallId(scope, callSlot(part.functionCall, raw), raw, part.functionCall.args);
         (callIdsByName.get(raw) ?? callIdsByName.set(raw, []).get(raw)).push(id);
+        input.push({ type: 'function_call', call_id: id, name: normalizeGeminiToolName(raw), arguments: JSON.stringify(part.functionCall.args ?? {}) });
       } else if (part?.functionResponse) {
         const raw = part.functionResponse.name, queue = callIdsByName.get(raw);
         // An explicitly matched response consumes that call too. Otherwise a
