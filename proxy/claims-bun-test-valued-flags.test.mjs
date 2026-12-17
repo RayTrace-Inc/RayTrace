@@ -21,6 +21,8 @@ test('classifyTestCommandScope still classifies bun test filters and file paths 
     'bun test src/auth.test.ts',
     'bun test -t auth',
     'bun test --timeout 5000 src/auth.test.ts',
+    'bun test --dots src/auth.test.ts',
+    'bun test --bail src/auth.test.ts',
   ]) {
     assert.equal(classifyTestCommandScope(cmd), 'subset', cmd);
   }
