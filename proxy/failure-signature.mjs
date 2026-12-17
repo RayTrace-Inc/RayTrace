@@ -91,7 +91,7 @@ export function normalizeErrorLine(text) {
 export function failureSignature({ errorText, exitCode = null, toolName = null } = {}) {
   const label = normalizeErrorLine(errorText);
   if (!label && exitCode == null) return null;
-  const shown = exitCode != null && !/exit/.test(label) ? `exit ${String(exitCode)} · ${label}`.slice(0, 240) : (label || `exit ${String(exitCode)}`);
+  const shown = label && exitCode != null && !/exit/.test(label) ? `exit ${String(exitCode)} · ${label}`.slice(0, 240) : (label || `exit ${String(exitCode)}`);
   const signature = createHash('sha256')
     .update(JSON.stringify([toolName ?? '', exitCode ?? '', label]))
     .digest('hex').slice(0, 16);
