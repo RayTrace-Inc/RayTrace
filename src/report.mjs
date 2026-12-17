@@ -479,7 +479,7 @@ function redactSecretsSingleLine(input) {
   out = out.replace(AZURE_ACCOUNT_KEY, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(URL_TOKEN_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(URL_EMPTY_USER, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
-  for (const line of out.split('\n')) {
+  out = out.split('\n').map((line) => {
     let masked = line;
     if (AUTH_COMMAND.test(line)) {
       masked = masked.replace(BASIC_AUTH, (full, prefix, offset) => {
@@ -498,12 +498,8 @@ function redactSecretsSingleLine(input) {
     if (line.includes('curl')) {
       masked = maskCurlCertSegments(masked, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
     }
-    // `masked` is built from the command text, so it can contain `$&`, `` $` ``,
-    // `$'` or `$$`. Passed as a string, `.replace` expands those: `$&` puts the
-    // whole unmasked line -- password included -- back after the masked one.
-    // A function replacement is used verbatim.
-    if (masked !== line) out = out.replace(line, () => masked);
-  }
+    return masked;
+  }).join('\n');
   out = redactStdinSecrets(out, () => { count += 1; }, '[REDACTED]');
   return { text: out, count };
 }
