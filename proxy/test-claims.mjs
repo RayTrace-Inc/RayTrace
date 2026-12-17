@@ -237,6 +237,21 @@ const NON_EXECUTING_FLAGS = new Set([
 ]);
 const MAVEN_SKIP_RE = /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/i;
 
+const PYTEST_INFO_FLAGS = ['-V', '--fixtures', '--fixtures-per-test', '--markers', '--setup-plan'];
+const RUNNER_NON_EXECUTING = {
+  pytest: PYTEST_INFO_FLAGS,
+  'py.test': PYTEST_INFO_FLAGS,
+  jest: ['--showConfig', '--clearCache'],
+  ctest: ['-N'],
+};
+
+function isRunnerListingOnly(prog, args) {
+  if (args.some((a) => RUNNER_NON_EXECUTING[prog]?.includes(a))) return true;
+  if (prog === 'go' && args[0] === 'test') return args.includes('-c');
+  if (prog === 'cargo') return args.includes('--list');
+  return false;
+}
+
 function hasNonExecutingFlag(args) {
   return args.some((a) => NON_EXECUTING_FLAGS.has(a.toLowerCase()) || MAVEN_SKIP_RE.test(a));
 }
@@ -303,7 +318,7 @@ function isSegmentTestRunner(words, depth = 0) {
       return isSegmentTestRunner(inner, depth + 1);
     }
   }
-  if (hasNonExecutingFlag(args)) return false;
+  if (hasNonExecutingFlag(args) || isRunnerListingOnly(prog, args)) return false;
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
     const rest = unwrapExecRunnerArgs(args);
     return rest.length > 0 && isSegmentTestRunner(rest, depth);
