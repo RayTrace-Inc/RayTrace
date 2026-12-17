@@ -102,9 +102,10 @@ export function extractFilePaths(value, out = new Set(), depth = 0) {
 /** Path-like tokens in free text (a Bash command naming src/parser.js),
  * so file: works for shell tools too, not only file-tool arguments. */
 export function pathsFromText(text, out = new Set()) {
-  for (const match of String(text ?? '').matchAll(/(?<![\w/.-])((?:(?:\.?\.?\/)?(?:[\w@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+)\b/gi)) {
+  const pathPattern = /(?<![:/\w.-])((?:(?:\.?\.?\/|~\/)?(?:[\w.@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+|(?:~\/|\.{1,2}\/|\/)(?:[\w.@+~-]+\/)*\.?[\w@+~-]+(?:\.[\w@+~-]+)*|(?:\.[\w@+~-]+\/)+[\w@+~-]+(?:\.[\w@+~-]+)*)\b/gi;
+  for (const match of String(text ?? '').matchAll(pathPattern)) {
     if (out.size > 40) break;
-    out.add(match[1]);
+    if (match[1].includes('/')) out.add(match[1]);
   }
   return out;
 }
@@ -167,15 +168,19 @@ function parsePipe(text, errors) {
   const trimmed = text.trim();
   let m = trimmed.match(/^stats\s+(count|avg\s*\(\s*duration\s*\))(?:\s+by\s+([a-z_]+))?$/i);
   if (m) return { type: 'stats', agg: /^avg/i.test(m[1]) ? 'avg_duration' : 'count', by: m[2]?.toLowerCase() ?? null };
-  m = trimmed.match(/^timechart\s+count(?:\s+by\s+([a-z_]+))?(?:\s+span=(\d+)([mhd]))?$/i);
+  m = trimmed.match(/^timechart(?:\s+span=(\d+)([mhd]))?\s+count(?:\s+span=(\d+)([mhd]))?(?:\s+by\s+([a-z_]+))?(?:\s+span=(\d+)([mhd]))?$/i);
   if (m) {
-    const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[(m[3] ?? 'd').toLowerCase()];
-    const spanMs = unit * Number(m[2] ?? 1);
-    if (!Number.isSafeInteger(spanMs) || spanMs <= 0) {
-      errors.push('Timechart span is out of range. Use a positive number of minutes, hours, or days.');
-      return null;
+    const spanArgs = [[m[1], m[2]], [m[3], m[4]], [m[6], m[7]]].filter(([n]) => n != null);
+    if (spanArgs.length <= 1) {
+      const [spanNum, spanUnit] = spanArgs[0] ?? [undefined, undefined];
+      const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[(spanUnit ?? 'd').toLowerCase()];
+      const spanMs = unit * Number(spanNum ?? 1);
+      if (!Number.isSafeInteger(spanMs) || spanMs <= 0) {
+        errors.push('Timechart span is out of range. Use a positive number of minutes, hours, or days.');
+        return null;
+      }
+      return { type: 'timechart', by: m[5]?.toLowerCase() ?? null, spanMs };
     }
-    return { type: 'timechart', by: m[1]?.toLowerCase() ?? null, spanMs };
   }
   errors.push(`Unsupported pipe: | ${trimmed.slice(0, 60)}`);
   return null;
