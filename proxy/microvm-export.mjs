@@ -381,6 +381,7 @@ export async function exportSandboxEvidence({
     const toolCalls = new Map();
     const toolResults = new Map();
     const assistantTexts = new Map();
+    const stopReasons = new Map();
     let sessionId = null;
     let firstTsMs = null;
     for (const line of lines) {
@@ -391,7 +392,12 @@ export async function exportSandboxEvidence({
       }
       if (line?.type === 'assistant' && line.message) {
         const rid = line.requestId ?? line.message.id;
-        if (rid) requestIds.add(rid);
+        if (rid) {
+          requestIds.add(rid);
+          if (typeof line.message.stop_reason === 'string' && line.message.stop_reason) {
+            stopReasons.set(rid, line.message.stop_reason);
+          }
+        }
         if (Array.isArray(line.message.content)) {
           for (const block of line.message.content) {
             if (block?.type === 'tool_use' && block.id) {
@@ -407,7 +413,7 @@ export async function exportSandboxEvidence({
     for (const [callId, item] of toolResultsFromTranscript(lines)) {
       toolResults.set(callId, canonicalJson({ output: item.output ?? null, is_error: Boolean(item.is_error) }));
     }
-    return { sessionId, firstTsMs, requestIds, toolCalls, toolResults, assistantTexts };
+    return { sessionId, firstTsMs, requestIds, toolCalls, toolResults, assistantTexts, stopReasons };
   };
 
   const isSignatureSubset = (small, big) => {
@@ -426,6 +432,9 @@ export async function exportSandboxEvidence({
       for (let i = 0; i < texts.length; i += 1) {
         if (bigTexts[i] !== texts[i]) return false;
       }
+    }
+    for (const [rid, reason] of small.stopReasons.entries()) {
+      if (!big.stopReasons.has(rid) || big.stopReasons.get(rid) !== reason) return false;
     }
     return true;
   };
@@ -516,8 +525,15 @@ export async function exportSandboxEvidence({
           continue;
         }
         const prev = guestCandidates.get(item.agentSessionId);
-        if (!prev || size > prev.size) {
+        if (!prev) {
           guestCandidates.set(item.agentSessionId, { filePath: item.filePath, size, lines });
+        } else {
+          const cmp = compareTranscriptCopies(prev.lines, lines, item.agentSessionId);
+          if (!cmp.consistent) {
+            if (!divergentCopies.includes(item.agentSessionId)) divergentCopies.push(item.agentSessionId);
+          } else if (cmp.preferGuest) {
+            guestCandidates.set(item.agentSessionId, { filePath: item.filePath, size, lines });
+          }
         }
       }
     }
@@ -530,9 +546,9 @@ export async function exportSandboxEvidence({
       if (gInfo) {
         const cmp = compareTranscriptCopies(pLines, gInfo.lines, sid);
         if (!cmp.consistent) {
-          divergentCopies.push(sid);
+          if (!divergentCopies.includes(sid)) divergentCopies.push(sid);
           chosen.set(sid, { filePath: pInfo.filePath, lines: pLines, source: 'proxy_cache' });
-        } else if (cmp.preferGuest || (gInfo.size > pInfo.size && gInfo.lines.length >= pLines.length)) {
+        } else if (cmp.preferGuest) {
           chosen.set(sid, { filePath: gInfo.filePath, lines: gInfo.lines, source: 'agent_home' });
         } else {
           chosen.set(sid, { filePath: pInfo.filePath, lines: pLines, source: 'proxy_cache' });

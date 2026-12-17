@@ -984,6 +984,68 @@ test('exportSandboxEvidence rejects empty transcripts, missing expected sessions
       assert.ok(countRes.incomplete_reasons.includes('missing_expected_sessions'));
       assert.equal(countRes.coverage.transcripts.expected_count, 2);
       assert.equal(countRes.coverage.transcripts.usable, 1);
+
+      // 6. Larger (byte-padded) but strictly less-complete guest copy must NEVER override richer proxy copy
+      const dbRichProxy = openEvidenceStore(join(dir, 'rich-proxy.db'));
+      try {
+        const richProxyDir = join(dir, 'rich-proxy-tx');
+        const paddedGuestHome = join(dir, 'padded-guest-home');
+        mkdirSync(join(richProxyDir, PROJECT), { recursive: true });
+        mkdirSync(join(paddedGuestHome, '.claude', 'projects', '-workspace'), { recursive: true });
+        const proxyRichLines = [
+          { type: 'user', sessionId: uuidA, timestamp: '2026-12-17T14:00:00.000Z', message: { role: 'user', content: 'Read and edit' } },
+          { type: 'assistant', sessionId: uuidA, timestamp: '2026-12-17T14:00:01.000Z', requestId: 'req_both',
+            message: { id: 'msg_both', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+              content: [
+                { type: 'tool_use', id: 'toolu_read_pad', name: 'Read', input: { file_path: '/workspace/a.py' } },
+                { type: 'tool_use', id: 'toolu_edit_pad', name: 'Edit', input: { file_path: '/workspace/a.py' } },
+              ],
+              usage: { input_tokens: 10, output_tokens: 6 } } },
+          { type: 'user', sessionId: uuidA, timestamp: '2026-12-17T14:00:02.000Z',
+            message: { role: 'user', content: [
+              { type: 'tool_result', tool_use_id: 'toolu_read_pad', content: 'ok' },
+              { type: 'tool_result', tool_use_id: 'toolu_edit_pad', content: 'edited' },
+            ] } },
+          { type: 'assistant', sessionId: uuidA, timestamp: '2026-12-17T14:00:03.000Z', requestId: 'req_both_end',
+            message: { id: 'msg_both_end', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn',
+              content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 12, output_tokens: 2 } } },
+        ];
+        const guestLessLines = [
+          proxyRichLines[0],
+          { type: 'assistant', sessionId: uuidA, timestamp: '2026-12-17T14:00:01.000Z', requestId: 'req_both',
+            message: { id: 'msg_both', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+              content: [{ type: 'tool_use', id: 'toolu_read_pad', name: 'Read', input: { file_path: '/workspace/a.py' } }],
+              usage: { input_tokens: 10, output_tokens: 4 } } },
+          { type: 'user', sessionId: uuidA, timestamp: '2026-12-17T14:00:02.000Z',
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_read_pad', content: 'ok' }] } },
+          proxyRichLines[3],
+        ];
+        const proxyText = proxyRichLines.map((l) => JSON.stringify(l)).join('\n') + '\n';
+        // Pad each guest JSONL line with trailing spaces so guest file has MORE bytes and same 4-line count
+        const guestText = guestLessLines.map((l) => `${JSON.stringify(l)}${' '.repeat(400)}`).join('\n') + '\n';
+        assert.ok(Buffer.byteLength(guestText) > Buffer.byteLength(proxyText), 'guest copy must be larger in bytes');
+        writeFileSync(join(richProxyDir, PROJECT, `${uuidA}.jsonl`), proxyText);
+        writeFileSync(join(paddedGuestHome, '.claude', 'projects', '-workspace', `${uuidA}.jsonl`), guestText);
+
+        const richRes = await exportSandboxEvidence({
+          db: dbRichProxy,
+          viewerBase: 'http://viewer.local',
+          bridgeBase: 'http://bridge.local',
+          fetchImpl: healthyFetch,
+          containerId: CONTAINER,
+          projectId: PROJECT,
+          transcriptsDir: richProxyDir,
+          agentHomes: [paddedGuestHome],
+          workspaceSlug: '-workspace',
+          requireTranscripts: true,
+          requireClosedTurns: true,
+        });
+        assert.equal(richRes.complete, true);
+        assert.equal(richRes.coverage.tool_calls.captured, 2, 'strictly richer proxy copy must be selected over larger less-complete guest copy');
+        assert.equal(richRes.coverage.tool_results.linked, 2);
+      } finally {
+        dbRichProxy.close();
+      }
     } finally {
       dbEqualConflict.close();
       dbCountShort.close();
