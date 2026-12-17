@@ -23,4 +23,6 @@ test('pathsFromText extracts anchored extensionless paths and dotfiles without m
     ['/etc/passwd', '/app/.env', '.ssh/id_rsa', './Makefile'],
   );
   assert.deepEqual([...pathsFromText('GET https://api.github.com/repos/org/repo; echo v1.2')], []);
+  assert.deepEqual([...pathsFromText('cmd 2>/dev/null; ls /tmp; cp a.txt /var/log/; find / -not -path "*/node_modules/*"')], []);
+  assert.deepEqual([...pathsFromText('scp ssh host:/srv/data/f.txt ./out.log')], ['/srv/data/f.txt', './out.log']);
 });

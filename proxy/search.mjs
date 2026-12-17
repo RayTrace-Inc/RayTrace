@@ -102,10 +102,14 @@ export function extractFilePaths(value, out = new Set(), depth = 0) {
 /** Path-like tokens in free text (a Bash command naming src/parser.js),
  * so file: works for shell tools too, not only file-tool arguments. */
 export function pathsFromText(text, out = new Set()) {
-  const pathPattern = /(?<![:/\w.-])((?:(?:\.?\.?\/|~\/)?(?:[\w.@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+|(?:~\/|\.{1,2}\/|\/)(?:[\w.@+~-]+\/)*\.?[\w@+~-]+(?:\.[\w@+~-]+)*|(?:\.[\w@+~-]+\/)+[\w@+~-]+(?:\.[\w@+~-]+)*)\b/gi;
-  for (const match of String(text ?? '').matchAll(pathPattern)) {
+  const input = String(text ?? '');
+  const pathPattern = /(?<!https?:\/\/\S*)(?<!https?:\/)(?<![/\w.-])((?:(?:\.?\.?\/|~\/)?(?:[\w.@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+|(?:~\/|\.{1,2}\/)(?:[\w.@+~-]+\/)*\.?[\w@+~-]+(?:\.[\w@+~-]+)*|\/(?:[\w.@+~-]+\/)+\.?[\w@+~-]+(?:\.[\w@+~-]+)*|(?:\.[\w@+~-]+\/)+[\w@+~-]+(?:\.[\w@+~-]+)*)\b/gi;
+  for (const match of input.matchAll(pathPattern)) {
     if (out.size > 40) break;
-    if (match[1].includes('/')) out.add(match[1]);
+    const p = match[1];
+    const nextChar = input[match.index + match[0].length] ?? '';
+    if (nextChar === '/' || p.startsWith('/dev/')) continue;
+    if (p.includes('/')) out.add(p);
   }
   return out;
 }
