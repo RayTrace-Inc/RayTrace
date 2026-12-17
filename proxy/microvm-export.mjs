@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
-import { formatSandboxSessionId } from './sandbox-session.mjs';
+import { formatSandboxSessionId, parseSandboxSessionId } from './sandbox-session.mjs';
 import { redact } from './capture.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -362,12 +362,20 @@ export async function exportSandboxEvidence({
   // Discover and reconcile transcripts with strict workspace-slug scoping,
   // session provenance validation, and prefix/requestId consistency checks.
   const expectedIdsSet = Array.isArray(expectedSessionIds) && expectedSessionIds.length > 0
-    ? new Set(expectedSessionIds.map(String))
+    ? new Set(expectedSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
     : null;
+
+  const canonicalJson = (val) => {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
+    const keys = Object.keys(val).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(val[k])}`).join(',')}}`;
+  };
 
   const extractSignature = (lines) => {
     const requestIds = new Set();
-    const callIds = new Set();
+    const toolCalls = new Map();
+    const toolResults = new Map();
     let sessionId = null;
     let firstTsMs = null;
     for (const line of lines) {
@@ -381,12 +389,17 @@ export async function exportSandboxEvidence({
         if (rid) requestIds.add(rid);
         if (Array.isArray(line.message.content)) {
           for (const block of line.message.content) {
-            if (block?.type === 'tool_use' && block.id) callIds.add(block.id);
+            if (block?.type === 'tool_use' && block.id) {
+              toolCalls.set(block.id, canonicalJson({ name: block.name ?? null, input: block.input ?? null }));
+            }
           }
         }
       }
     }
-    return { sessionId, firstTsMs, requestIds, callIds };
+    for (const [callId, item] of toolResultsFromTranscript(lines)) {
+      toolResults.set(callId, canonicalJson({ output: item.output ?? null, is_error: Boolean(item.is_error) }));
+    }
+    return { sessionId, firstTsMs, requestIds, toolCalls, toolResults };
   };
 
   const isConsistentExtension = (proxyLines, guestLines, expectedAgentUuid) => {
@@ -397,8 +410,11 @@ export async function exportSandboxEvidence({
     for (const rid of pSig.requestIds) {
       if (!gSig.requestIds.has(rid)) return false;
     }
-    for (const cid of pSig.callIds) {
-      if (!gSig.callIds.has(cid)) return false;
+    for (const [cid, expectedCall] of pSig.toolCalls.entries()) {
+      if (!gSig.toolCalls.has(cid) || gSig.toolCalls.get(cid) !== expectedCall) return false;
+    }
+    for (const [cid, expectedResult] of pSig.toolResults.entries()) {
+      if (!gSig.toolResults.has(cid) || gSig.toolResults.get(cid) !== expectedResult) return false;
     }
     return true;
   };
@@ -510,6 +526,8 @@ export async function exportSandboxEvidence({
     let finalized = 0;
     let updated = 0;
     let resultsLinked = 0;
+    const usableSessions = new Set();
+    const emptyTranscripts = [];
     const errors = [];
     const sortedSessions = [...chosen.keys()].sort((a, b) => a.localeCompare(b));
     for (const agentSessionId of sortedSessions) {
@@ -518,6 +536,11 @@ export async function exportSandboxEvidence({
       const sessionKey = formatSandboxSessionId(projectId, agentSessionId);
       try {
         const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
+        if (lines.length === 0 || rows.length === 0) {
+          emptyTranscripts.push(agentSessionId);
+          continue;
+        }
+        usableSessions.add(agentSessionId);
         const existing = db.recordedSpanIdsForSession ? db.recordedSpanIdsForSession(sessionKey) : new Set();
         const beforeCalls = db.exportCoverageSummary ? db.exportCoverageSummary(sessionKey).toolCallsCaptured : 0;
         let added = 0;
@@ -544,12 +567,30 @@ export async function exportSandboxEvidence({
         recordExportIssue('transcript_finalize_failed', detail);
       }
     }
-    return { scanned, finalized, updated, results_linked: resultsLinked, skipped_unrelated: skippedUnrelated, divergent_copies: divergentCopies, errors };
+    const requiredSessionIds = new Set(expectedIdsSet ?? []);
+    if (requireTranscripts) {
+      for (const id of knownDbUuids) requiredSessionIds.add(id);
+    }
+    const missingSessions = requiredSessionIds.size > 0
+      ? [...requiredSessionIds].filter((id) => !usableSessions.has(id)).sort((a, b) => a.localeCompare(b))
+      : [];
+    return {
+      scanned,
+      usable: usableSessions.size,
+      finalized,
+      updated,
+      results_linked: resultsLinked,
+      skipped_unrelated: skippedUnrelated,
+      divergent_copies: divergentCopies,
+      empty_transcripts: emptyTranscripts,
+      missing_sessions: missingSessions,
+      errors,
+    };
   };
 
   let transcriptStatus = null;
   let cov = null;
-  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts));
+  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts || expectedIdsSet));
   const deadlineMs = Date.now() + Math.max(0, Number(finalizeWaitMs) || 0);
   while (true) {
     if (hasTranscriptSources) {
@@ -559,20 +600,25 @@ export async function exportSandboxEvidence({
       } else {
         transcriptStatus = {
           scanned: pass.scanned,
+          usable: pass.usable,
           finalized: transcriptStatus.finalized + pass.finalized,
           updated: transcriptStatus.updated + pass.updated,
           results_linked: transcriptStatus.results_linked + pass.results_linked,
           skipped_unrelated: pass.skipped_unrelated,
           divergent_copies: pass.divergent_copies,
+          empty_transcripts: pass.empty_transcripts,
+          missing_sessions: pass.missing_sessions,
           errors: [...transcriptStatus.errors, ...pass.errors],
         };
       }
     }
     cov = projectId && db.exportCoverageSummary ? db.exportCoverageSummary(projectId) : null;
-    const missingRequiredTranscripts = Boolean(requireTranscripts && (!transcriptStatus || transcriptStatus.scanned === 0) && (!cov || cov.toolCallsCaptured === 0));
+    const missingExpected = Boolean(transcriptStatus && transcriptStatus.missing_sessions.length > 0);
+    const hasEmptyRequired = Boolean(requireTranscripts && transcriptStatus && transcriptStatus.empty_transcripts.length > 0);
+    const missingRequiredTranscripts = Boolean(requireTranscripts && (!transcriptStatus || transcriptStatus.usable === 0) && (!cov || cov.toolCallsCaptured === 0));
     const missingResults = Boolean(cov && (cov.missingToolResults > 0 || cov.unresolvedResultPayloads > 0));
     const hasOpenRequiredTurns = Boolean(requireClosedTurns && cov && cov.activeTurns > 0);
-    if ((!missingRequiredTranscripts && !missingResults && !hasOpenRequiredTurns) || Date.now() >= deadlineMs) {
+    if ((!missingExpected && !hasEmptyRequired && !missingRequiredTranscripts && !missingResults && !hasOpenRequiredTurns) || Date.now() >= deadlineMs) {
       break;
     }
     if (finalizePollMs > 0) await sleep(Math.min(finalizePollMs, Math.max(1, deadlineMs - Date.now())));
@@ -581,7 +627,13 @@ export async function exportSandboxEvidence({
   if (transcriptStatus?.divergent_copies?.length) {
     recordExportIssue('transcript_divergent_copy', `guest transcript diverged from proxy cache for: ${transcriptStatus.divergent_copies.join(', ')}`);
   }
-  if (requireTranscripts && (!transcriptStatus || transcriptStatus.scanned === 0) && (!cov || cov.toolCallsCaptured === 0)) {
+  if (transcriptStatus?.missing_sessions?.length) {
+    recordExportIssue('missing_expected_sessions', `missing expected session transcript(s): ${transcriptStatus.missing_sessions.join(', ')}`);
+  }
+  if (requireTranscripts && transcriptStatus?.empty_transcripts?.length) {
+    recordExportIssue('empty_transcript', `empty or unusable transcript file(s): ${transcriptStatus.empty_transcripts.join(', ')}`);
+  }
+  if (requireTranscripts && (!transcriptStatus || transcriptStatus.usable === 0) && (!cov || cov.toolCallsCaptured === 0)) {
     recordExportIssue('missing_transcripts', 'expected Claude transcript(s) for managed session but none were captured');
   }
   if (cov) {
@@ -622,12 +674,18 @@ export async function exportSandboxEvidence({
       : { state: 'not_applicable' },
     transcripts: transcriptStatus
       ? {
-          state: transcriptStatus.errors.length > 0
+          state: (transcriptStatus.errors.length > 0
+            || transcriptStatus.divergent_copies.length > 0
+            || transcriptStatus.missing_sessions.length > 0
+            || (requireTranscripts && (transcriptStatus.empty_transcripts.length > 0 || transcriptStatus.usable === 0)))
             ? 'incomplete'
-            : (transcriptStatus.scanned > 0 ? 'complete' : 'not_applicable'),
+            : (transcriptStatus.usable > 0 ? 'complete' : 'not_applicable'),
           scanned: transcriptStatus.scanned,
+          usable: transcriptStatus.usable,
           finalized: transcriptStatus.finalized,
           updated: transcriptStatus.updated,
+          missing_sessions: transcriptStatus.missing_sessions,
+          empty_transcripts: transcriptStatus.empty_transcripts,
         }
       : { state: 'not_applicable' },
     tool_calls: cov ? { captured: cov.toolCallsCaptured } : { captured: 0 },

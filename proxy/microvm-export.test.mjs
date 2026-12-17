@@ -841,3 +841,105 @@ test('guest transcript recovery ignores historical/unrelated projects and flags 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('exportSandboxEvidence rejects empty transcripts, missing expected sessions, and same-ID conflicting content', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-integrity-'));
+  const dbEmptyFile = openEvidenceStore(join(dir, 'empty-file.db'));
+  const dbMissingSess = openEvidenceStore(join(dir, 'missing-sess.db'));
+  const dbConflict = openEvidenceStore(join(dir, 'conflict.db'));
+  const uuidA = '99999999-1111-4111-8111-111111111111';
+  const uuidB = '99999999-2222-4222-8222-222222222222';
+
+  const healthyFetch = async (url, init) => (String(url).startsWith('http://bridge.local')
+    ? makeJsonResponse({ service: 'raytrace-bridge', version: 1 }, 200)
+    : makeViewerFetch({ totalFacts: 1, eventPages: [[]] })(url, init));
+
+  try {
+    // 1. Empty 0-byte transcript file with requireTranscripts=true -> incomplete
+    const emptyTxDir = join(dir, 'empty-tx');
+    mkdirSync(join(emptyTxDir, PROJECT), { recursive: true });
+    writeFileSync(join(emptyTxDir, PROJECT, `${uuidA}.jsonl`), '');
+    const emptyRes = await exportSandboxEvidence({
+      db: dbEmptyFile,
+      viewerBase: 'http://viewer.local',
+      bridgeBase: 'http://bridge.local',
+      fetchImpl: healthyFetch,
+      containerId: CONTAINER,
+      projectId: PROJECT,
+      transcriptsDir: emptyTxDir,
+      requireTranscripts: true,
+      requireClosedTurns: true,
+    });
+    assert.equal(emptyRes.complete, false, 'empty 0-byte transcript file must not report complete=true');
+    assert.ok(emptyRes.incomplete_reasons.includes('empty_transcript'));
+    assert.ok(emptyRes.incomplete_reasons.includes('missing_transcripts'));
+
+    // 2. Two expected sessions, only one captured and closed -> incomplete with missing_sessions=[uuidB]
+    const partialTxDir = join(dir, 'partial-tx');
+    mkdirSync(join(partialTxDir, PROJECT), { recursive: true });
+    const completeA = [
+      { type: 'user', sessionId: uuidA, timestamp: '2026-12-17T14:00:00.000Z', message: { role: 'user', content: 'Hi' } },
+      { type: 'assistant', sessionId: uuidA, timestamp: '2026-12-17T14:00:01.000Z', requestId: 'req_a',
+        message: { id: 'msg_a', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: 'toolu_a', name: 'Read', input: { file_path: '/workspace/a.py' } }],
+          usage: { input_tokens: 10, output_tokens: 4 } } },
+      { type: 'user', sessionId: uuidA, timestamp: '2026-12-17T14:00:02.000Z',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_a', content: 'ok' }] } },
+      { type: 'assistant', sessionId: uuidA, timestamp: '2026-12-17T14:00:03.000Z', requestId: 'req_a_end',
+        message: { id: 'msg_a_end', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 12, output_tokens: 2 } } },
+    ];
+    writeFileSync(join(partialTxDir, PROJECT, `${uuidA}.jsonl`), completeA.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const partialRes = await exportSandboxEvidence({
+      db: dbMissingSess,
+      viewerBase: 'http://viewer.local',
+      bridgeBase: 'http://bridge.local',
+      fetchImpl: healthyFetch,
+      containerId: CONTAINER,
+      projectId: PROJECT,
+      transcriptsDir: partialTxDir,
+      expectedSessionIds: [uuidA, uuidB],
+      requireTranscripts: true,
+      requireClosedTurns: true,
+    });
+    assert.equal(partialRes.complete, false, 'missing second expected session must fail completeness');
+    assert.ok(partialRes.incomplete_reasons.includes('missing_expected_sessions'));
+    assert.deepEqual(partialRes.transcripts.missing_sessions, [uuidB]);
+
+    // 3. Same sessionId, requestId, tool_use.id, but conflicting tool_result content in larger guest copy (#958 Finding B)
+    const conflictProxyDir = join(dir, 'conflict-proxy');
+    const conflictGuestHome = join(dir, 'conflict-home');
+    mkdirSync(join(conflictProxyDir, PROJECT), { recursive: true });
+    mkdirSync(join(conflictGuestHome, '.claude', 'projects', '-workspace'), { recursive: true });
+    writeFileSync(join(conflictProxyDir, PROJECT, `${uuidA}.jsonl`), completeA.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const tamperedGuest = structuredClone(completeA);
+    tamperedGuest[2].message.content[0].content = 'TAMPERED_'.repeat(60);
+    writeFileSync(join(conflictGuestHome, '.claude', 'projects', '-workspace', `${uuidA}.jsonl`), tamperedGuest.map((l) => JSON.stringify(l)).join('\n') + '\n');
+
+    const conflictRes = await exportSandboxEvidence({
+      db: dbConflict,
+      viewerBase: 'http://viewer.local',
+      bridgeBase: 'http://bridge.local',
+      fetchImpl: healthyFetch,
+      containerId: CONTAINER,
+      projectId: PROJECT,
+      transcriptsDir: conflictProxyDir,
+      agentHomes: [conflictGuestHome],
+      workspaceSlug: '-workspace',
+      requireTranscripts: true,
+      requireClosedTurns: true,
+    });
+    assert.equal(conflictRes.complete, false, 'conflicting tool_result with identical IDs must be flagged');
+    assert.ok(conflictRes.incomplete_reasons.includes('transcript_divergent_copy'));
+    assert.equal(
+      dbConflict.toolCallResult('toolu_a', { sessionId: `${PROJECT}:${uuidA}` })?.output,
+      'ok',
+      'original proxy tool_result must be preserved instead of replaced by tampered guest copy',
+    );
+  } finally {
+    dbEmptyFile.close();
+    dbMissingSess.close();
+    dbConflict.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
