@@ -1,8 +1,10 @@
 """Regression tests for cold-start serialization, HOME validation, PATH dedupe, and Claude effort."""
 from __future__ import annotations
 
+import json
 import shlex
 import sys
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -210,6 +212,90 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
             sb.run_claude("check", effort="turbo")
         with self.assertRaisesRegex(ValueError, "Conflicting Claude effort"):
             sb.run_claude("check", effort="medium", env={"CLAUDE_CODE_EFFORT_LEVEL": "high"})
+
+    def test_collector_readiness_failure_triggers_partial_start_cleanup_and_recovers(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        state = {"active_collectors": 0, "active_containers": 0, "collector_attempts": 0, "cleanups": 0}
+
+        def fake_bootstrap() -> None:
+            return None
+
+        def flaky_collector() -> None:
+            state["collector_attempts"] += 1
+            state["active_collectors"] += 1
+            if state["collector_attempts"] == 1:
+                raise RuntimeError("Failed to start collector.py (rc=1):\ncollector failed to open socket")
+
+        def fake_container() -> None:
+            state["active_containers"] += 1
+
+        orig_cleanup = sb._cleanup_partial_start
+
+        def tracked_cleanup() -> None:
+            state["cleanups"] += 1
+            state["active_collectors"] = max(0, state["active_collectors"] - 1)
+            orig_cleanup()
+
+        sb._bootstrap_runtime = fake_bootstrap  # type: ignore[method-assign]
+        sb._start_collector = flaky_collector  # type: ignore[method-assign]
+        sb._start_container = fake_container  # type: ignore[method-assign]
+        sb._cleanup_partial_start = tracked_cleanup  # type: ignore[method-assign]
+
+        with self.assertRaisesRegex(RuntimeError, "collector failed to open socket"):
+            sb.start()
+        self.assertFalse(sb._bootstrapped)
+        self.assertEqual(state["cleanups"], 1)
+        self.assertEqual(state["active_collectors"], 0)
+        self.assertEqual(state["active_containers"], 0)
+        self.assertTrue(any("collector.pid" in c and "events.sock" in c for c in tr.commands))
+
+        sb.start()
+        self.assertTrue(sb._bootstrapped)
+        self.assertEqual(state["active_collectors"], 1)
+        self.assertEqual(state["active_containers"], 1)
+
+    def test_run_claude_records_expected_session_ids_for_pull_evidence_db(self) -> None:
+        class _ExportTransport(_EnvTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self._claude_sessions = iter(["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"])
+                self.merge_cmd = ""
+
+            def run_host(self, cmd: str, *, as_root: bool = False, timeout: int = 60):
+                self.commands.append(cmd)
+                self.events.append(("run_host", cmd))
+                if "exportSandboxEvidence" in cmd:
+                    self.merge_cmd = cmd
+                    status = {"complete": True, "incomplete_reasons": []}
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"EXPORT_STATUS: {json.dumps(status)}\n", stderr="")
+                if "claude -p" in cmd:
+                    sid = next(self._claude_sessions)
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=json.dumps({"session_id": sid, "result": "ok"}), stderr="")
+                return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="ok\n", stderr="")
+
+            def read_bytes(self, path: str) -> bytes:
+                return b"sqlite-stub"
+
+        tr = _ExportTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb._claude_ready = True
+        sb._claude_version = "2.1.322"
+        sb.enable_dashboard_capture()
+
+        sb.run_claude("first")
+        sb.run_claude("second")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sb.pull_evidence_db(tmp, settle_seconds=0)
+
+        self.assertIn(
+            'expectedSessionIds: ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]',
+            tr.merge_cmd,
+        )
+        self.assertIn("requireTranscripts: true", tr.merge_cmd)
+        self.assertIn("requireClosedTurns: true", tr.merge_cmd)
 
 
 if __name__ == "__main__":

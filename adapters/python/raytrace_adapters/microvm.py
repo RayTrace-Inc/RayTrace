@@ -101,6 +101,7 @@ class RayTraceSandbox:
         self._setup_lock = threading.RLock()
         self._prepared_agent_homes: set[str] = {posixpath.normpath(self.host_home)}
         self._claude_runs: int = 0
+        self._expected_claude_session_ids: set[str] = set()
         self._session_started_ms: int = int(time.time() * 1000)
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
@@ -125,14 +126,14 @@ class RayTraceSandbox:
         with self._setup_lock:
             if self._bootstrapped:
                 return self
-            collector_started = False
+            collector_attempted = False
             try:
                 self._bootstrap_runtime()
+                collector_attempted = True
                 self._start_collector()
-                collector_started = True
                 self._start_container()
             except Exception:
-                if collector_started:
+                if collector_attempted:
                     self._cleanup_partial_start()
                 raise
             self._bootstrapped = True
@@ -263,6 +264,11 @@ for _ in range(80):
     time.sleep(0.1)
 
 print('collector failed to open socket:', Path('/var/lib/raytace/collector.log').read_text(errors='replace'))
+if proc.poll() is None:
+    try:
+        proc.terminate()
+    except Exception:
+        pass
 raise SystemExit(1)
 PY
 """
@@ -717,6 +723,7 @@ PY
         include_secrets: bool = False,
         require_transcripts: bool | None = None,
         require_closed_turns: bool | None = None,
+        expected_session_ids: Iterable[str] | None = None,
         finalize_wait_ms: int = 5000,
     ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
@@ -753,6 +760,13 @@ PY
         workspace_slug = posixpath.normpath(self.workspace).replace("/", "-")
         req_tx = bool(self._claude_runs > 0) if require_transcripts is None else bool(require_transcripts)
         req_closed = bool(self._claude_runs > 0) if require_closed_turns is None else bool(require_closed_turns)
+        with self._setup_lock:
+            expected_sids = (
+                sorted({str(s).strip() for s in expected_session_ids if str(s).strip()})
+                if expected_session_ids is not None
+                else sorted(self._expected_claude_session_ids)
+            )
+        expected_sids_js = json.dumps(expected_sids) if expected_sids else "null"
 
         # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
         merge_script = f"""
@@ -774,6 +788,7 @@ const status = await exportSandboxEvidence({{
   transcriptsDir: '/var/lib/raytace/data/claude-code',
   agentHomes: {agent_homes_json},
   workspaceSlug: {workspace_slug!r},
+  expectedSessionIds: {expected_sids_js},
   sessionStartedAfterMs: {int(self._session_started_ms)},
   requireTranscripts: {'true' if req_tx else 'false'},
   requireClosedTurns: {'true' if req_closed else 'false'},
@@ -888,7 +903,8 @@ PY
             target_home = (env or {}).get("HOME") or self.host_home
             if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
                 self.prepare_agent_home(target_home, verify_in_guest=True)
-            self._claude_runs += 1
+            with self._setup_lock:
+                self._claude_runs += 1
         use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
         # All agents in this VM share managed-settings.json, even during overlapping runs.
         # Pass the caller's policy only to the process being launched.
@@ -914,7 +930,7 @@ PY
         if effort:
             args.extend(["--effort", effort])
         cmd = " ".join(shlex.quote(a) for a in args)
-        return self._exec(
+        res = self._exec(
             cmd,
             session_only=self._dashboard_enabled,
             call_id=call_id or "claude_run",
@@ -922,6 +938,16 @@ PY
             user="1000:1000",
             timeout=timeout,
         )
+        stdout = getattr(res, "stdout", None)
+        if self._dashboard_enabled and isinstance(stdout, str) and stdout:
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict) and isinstance(parsed.get("session_id"), str) and parsed["session_id"].strip():
+                    with self._setup_lock:
+                        self._expected_claude_session_ids.add(parsed["session_id"].strip())
+            except (ValueError, TypeError):
+                pass
+        return res
 
     def write_workspace_file(self, rel_path: str, content: str | bytes) -> None:
         """Write a file into the sandbox workspace (outside gVisor, e.g. seeding project files)."""
