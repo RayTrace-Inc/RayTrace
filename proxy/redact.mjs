@@ -926,8 +926,8 @@ const FLAG_SECRETS = [
   // gh takes its global flags before the subcommand, and the common form names
   // the repo that way, so `-R`/`--repo` and their value are skipped first:
   //   gh -R owner/repo secret set NAME --body VALUE
-  { flag: '--body', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
-  { flag: '-b', programs: /^gh$/, needs: /^secret$/, adjacent: true, skippable: true, exact: true },
+  { flag: '--body', programs: /^gh$/, needs: /^(?:secret|variable)$/, adjacent: true, skippable: true, exact: true },
+  { flag: '-b', programs: /^gh$/, needs: /^(?:secret|variable)$/, adjacent: true, skippable: true, exact: true },
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
   { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
