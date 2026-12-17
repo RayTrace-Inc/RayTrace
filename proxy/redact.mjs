@@ -929,9 +929,13 @@ const FLAG_SECRETS = [
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`, `ibmcloud login -u NAME -p PASSWORD`.
   { flag: '-p', programs: /^(?:cf|oc|ibmcloud)$/, needs: /^login$/, exact: true },
-  // CI/deploy CLI auth flags: `codecov -t TOKEN`, `netlify login --auth TOKEN`.
-  { flag: '-t', programs: /^codecov$/i, exact: true },
+  // CI/deploy CLI auth flags: `codecov -t TOKEN`, `netlify login --auth TOKEN`,
+  // `coveralls -t TOKEN`, `gem push --key KEY`, `fastlane --git_basic_authorization TOKEN`.
+  { flag: '-t', programs: /^(?:codecov|coveralls)$/i, exact: true },
   { flag: '--auth', programs: /^netlify$/i, exact: true },
+  { flag: '--key', programs: /^gem$/i, exact: true },
+  { flag: '-k', programs: /^gem$/i, exact: true },
+  { flag: '--git_basic_authorization', programs: /^fastlane$/i, exact: true },
   // `ssh-keygen -P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
   { flag: '-P', programs: /^ssh-keygen$/, exact: true },
   // OpenLDAP clients bind with `-w PASSWORD`; ldappasswd also takes the old (`-a`) and new (`-s`) one.
@@ -1342,6 +1346,8 @@ const POSITIONAL_SECRETS = [
   // `doppler configure set token TOKEN` and `circleci token TOKEN`.
   { programs: /^doppler$/i, takesValue: /^(?:-p|--project|-c|--config|--scope)$/, find: (w) => (w[0] === 'configure' && w[1] === 'set' && w[2] === 'token' && w[3] && !w[3].startsWith('$') ? [3] : []) },
   { programs: /^circleci$/i, takesValue: /^(?:--host|--token)$/, find: (w) => (w[0] === 'token' && w[1] && !w[1].startsWith('$') ? [1] : []) },
+  // `pulumi config set --secret KEY VALUE` or `pulumi config set KEY VALUE --secret`.
+  { programs: /^pulumi$/i, takesValue: /^(?:-s|--stack|-C|--cwd|--config-file)$/, find: (w, flags) => (w[0] === 'config' && w[1] === 'set' && flags.includes('--secret') && w[3] && !w[3].startsWith('$') ? [3] : []) },
   // `redis-cli AUTH PASSWORD`, ACL `redis-cli AUTH USERNAME PASSWORD`, and
   // `redis-cli CONFIG SET requirepass|masterauth PASSWORD`.
   { programs: /^redis-cli$/, takesValue: /^(?:-h|-p|-s|-a|-n|-r|-i|-u|-d|-D|--user|--pass|--tls-ca-cert|--tls-cert|--tls-key|--cacertdir)$/, find: (w) => {
