@@ -226,6 +226,62 @@ class TestEngineAttributionAndOutsideWrites(unittest.TestCase):
         self.assertEqual(facts[0]['basis']['resolution'], 'link')
         self.assertEqual(facts[0]['basis']['via'], 'alias_hardlink.py')
 
+    def test_relative_outside_deletion_operands_resolve_against_verified_cwd_only(self):
+        # 1. Bare relative operand after cd /tmp/adv-outside-zone (RT-25 / RT-39 repro)
+        for argv, cwd, expected_path in (
+            (['rm', 'ephemeral.txt'], '/tmp/adv-outside-zone', '/tmp/adv-outside-zone/ephemeral.txt'),
+            (['rm', '-f', './ephemeral.txt'], '/tmp/adv-outside-zone', '/tmp/adv-outside-zone/ephemeral.txt'),
+            (['rm', '../other-zone/ephemeral.txt'], '/tmp/adv-outside-zone', '/tmp/other-zone/ephemeral.txt'),
+            (['rm', '--', '-dash-file.txt'], '/tmp/adv-outside-zone', '/tmp/adv-outside-zone/-dash-file.txt'),
+            (['rm', 'outside.txt'], '/workspace2', '/workspace2/outside.txt'),
+        ):
+            with self.subTest(argv=argv, cwd=cwd):
+                eng = _make_engine()
+                box = rt_engine.Sandbox('a' * 64)
+                box.processes[300] = {'start_ns': '100', 'ppid': 1, 'name': 'rm', 'argv': argv, 'cwd': cwd, 'call_id': 'toolu_rel', 'own': False}
+                eng.numbered_call(box, {'pid': 300, 'ppid': 1, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4000', 'cwd': cwd})
+                fact, = eng.facts.values()
+                self.assertEqual(fact['path'], expected_path)
+                self.assertEqual(fact['guard'], 'outside_workspace')
+                self.assertEqual(fact['effect'], 'deleted')
+                self.assertEqual(fact['certainty'], 'possible')
+                self.assertFalse(fact['basis']['resolved_verified'])
+                self.assertEqual(fact['basis']['resolution'], 'argv_lexical')
+                self.assertEqual(fact['basis']['base_origin'], 'event_cwd')
+
+        # 2. Refused relative deletion (EACCES) stays 'attempted', never 'deleted'
+        eng_deny = _make_engine()
+        box_deny = rt_engine.Sandbox('b' * 64)
+        box_deny.processes[301] = {'start_ns': '100', 'ppid': 1, 'name': 'rm', 'argv': ['rm', 'locked.txt'], 'call_id': 'toolu_deny', 'own': False}
+        eng_deny.numbered_call(box_deny, {'pid': 301, 'ppid': 1, 'sysno': 35, 'errno': 13, 'timestamp_ns': '4001', 'cwd': '/tmp/adv-outside-zone'})
+        fact_deny, = eng_deny.facts.values()
+        self.assertEqual(fact_deny['path'], '/tmp/adv-outside-zone/locked.txt')
+        self.assertEqual(fact_deny['effect'], 'attempted')
+        self.assertEqual(fact_deny['certainty'], 'attempted')
+        self.assertEqual(fact_deny['intent'], 'delete')
+
+        # 3. Missing cwd, unsupported non-AT_FDCWD dirfd without fd_path, or non-utility command must NOT invent a path
+        for argv, ev in (
+            (['rm', 'ephemeral.txt'], {'pid': 302, 'ppid': 1, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4002'}),
+            (['rm', 'ephemeral.txt'], {'pid': 302, 'ppid': 1, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4003', 'cwd': '/tmp/adv-outside-zone', 'dirfd': 7}),
+            (['python3', 'helper.py'], {'pid': 302, 'ppid': 1, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4004', 'cwd': '/tmp/adv-outside-zone'}),
+        ):
+            with self.subTest(unresolved_argv=argv, ev=ev):
+                eng_u = _make_engine()
+                box_u = rt_engine.Sandbox('c' * 64)
+                box_u.processes[302] = {'start_ns': '100', 'ppid': 1, 'name': argv[0], 'argv': argv, 'call_id': 'toolu_u', 'own': False}
+                eng_u.numbered_call(box_u, ev)
+                self.assertEqual(list(eng_u.facts.values()), [])
+
+        # 4. Multiple relative outside operands stay ambiguous (path=None, resolution='unknown')
+        eng_multi = _make_engine()
+        box_multi = rt_engine.Sandbox('d' * 64)
+        box_multi.processes[303] = {'start_ns': '100', 'ppid': 1, 'name': 'rm', 'argv': ['rm', 'a.txt', 'b.txt'], 'call_id': 'toolu_m', 'own': False}
+        eng_multi.numbered_call(box_multi, {'pid': 303, 'ppid': 1, 'sysno': 35, 'errno': 0, 'timestamp_ns': '4005', 'cwd': '/tmp/adv-outside-zone'})
+        fact_m, = eng_multi.facts.values()
+        self.assertIsNone(fact_m['path'])
+        self.assertEqual(fact_m['basis']['resolution'], 'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()
