@@ -64,6 +64,9 @@ const PROCESS_WRAPPER_PREFIXES = [
   /^(?:\/[^\s/]+\/)*nice(?:\s+(?:-n\s+-?\d+|--adjustment=-?\d+|-\d+))?\s+(?=\S)/i,
   /^(?:\/[^\s/]+\/)*stdbuf(?:\s+(?:-[ioe]\s*\S+|--(?:input|output|error)=\S+))+\s+(?=\S)/i,
   /^(?:\/[^\s/]+\/)*ionice(?:\s+(?:-[cnpt]\s+\S+|--class\s+\S+|--classdata\s+\S+|-[a-z]+))*\s+(?=\S)/i,
+  /^(?:(?:\/[^\s/]+)+\/)?sudo(?:\s+(?:-(?:u|g|h|p|r|t|C|D|R|U)\s+\S+|-[a-z]+|--[a-z-]+(?:=\S+)?))*\s+(?=\S)/i,
+  /^(?:(?:\/[^\s/]+)+\/)?time(?:\s+-[pv]+)*\s+(?=\S)/i,
+  /^(?:exec|command)(?:\s+-[pvV]+)*\s+(?=\S)/i,
 ];
 const HOOK_EXPORT_PREFIX = /^export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\s;]+/i;
 const CLAUDE_EVAL_HEAD = /\beval\s+(['"])export\s+raytrace_call_id=[a-z0-9_-]{1,128}[\r\n;]+/i;
