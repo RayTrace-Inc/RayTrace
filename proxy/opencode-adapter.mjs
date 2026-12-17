@@ -13,8 +13,18 @@ const isAnthropicExchange = (row) => Boolean(row && (row.provider === 'anthropic
   || row.request?.payload?.system !== undefined
   || (Array.isArray(row.response?.payload?.content) && row.response.payload.type === 'message')
   || (Array.isArray(row.response?.payload?.events) && row.response.payload.events.some((e) => e?.type === 'message_start'))));
-const isChatExchange = (row) => Boolean(row && (Array.isArray(row.response?.payload?.choices)
-  || (Array.isArray(row.response?.payload?.events) && row.response.payload.events.some((event) => Array.isArray(event?.choices)))));
+const hasChatRoute = (row) => typeof row?.route === 'string' && /\/chat\/completions(?:\b|$)/.test(row.route);
+const isChatErrorOrArray = (payload) => Boolean(payload && (
+  payload.error
+  || (Array.isArray(payload.events) && payload.events.some((event) => event?.type === 'error' || event?.error))
+  || (Array.isArray(payload) && payload.some((event) => Array.isArray(event?.choices) || event?.type === 'error' || event?.error))
+));
+const isChatExchange = (row) => Boolean(row && !isAnthropicExchange(row) && row.provider !== 'gemini'
+  && !(typeof row.route === 'string' && /generateContent/.test(row.route))
+  && (Array.isArray(row.response?.payload?.choices)
+    || (Array.isArray(row.response?.payload?.events) && row.response.payload.events.some((event) => Array.isArray(event?.choices)))
+    || (Array.isArray(row.response?.payload) && row.response.payload.some((event) => Array.isArray(event?.choices)))
+    || ((hasChatRoute(row) || Array.isArray(row.request?.payload?.messages)) && isChatErrorOrArray(row.response?.payload))));
 
 const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((part) => part?.type === 'text' || typeof part?.text === 'string').map((part) => part.text ?? '').join('') : '');
@@ -91,7 +101,7 @@ function normalizeMessages(row) {
     } else if (frame?.type === 'message_delta') {
       usage = { ...usage, ...frame.usage };
       if (frame.delta?.stop_reason) stopReason = frame.delta.stop_reason;
-    } else if (frame?.type === 'error') {
+    } else if (frame?.type === 'error' || frame?.error) {
       hasStreamError = true;
     } else if (frame?.type === 'content_block_start') {
       takeBlock(frame.content_block, frame.index);
@@ -132,12 +142,15 @@ function normalizeMessages(row) {
 export function normalizeOpenCodeExchange(row) {
   if (!row || row.adapter === 'opencode') return row;
   if (isChatExchange(row)) {
-    const normalized = normalizeChatCompletion(row.response.payload);
+    const rawPayload = Array.isArray(row.response?.payload)
+      ? { stream: true, events: row.response.payload }
+      : row.response?.payload;
+    const normalized = normalizeChatCompletion(rawPayload);
     const request = row.request?.payload ?? {};
     if (!Array.isArray(request.messages) && !Array.isArray(request.input)) return row;
     const output = (normalized?.output ?? []).map((item) => (item.type === 'function_call' ? { ...item, status: 'completed' } : item));
     return { ...row, request: { ...row.request, payload: { ...request, input: request.input ?? request.messages } },
-      response: { ...row.response, payload: { ...normalized, status: normalized?.status ?? chatStatus(row.response?.payload, output), output } } };
+      response: { ...row.response, payload: { ...(normalized ?? (rawPayload && typeof rawPayload === 'object' ? rawPayload : {})), status: normalized?.status ?? chatStatus(rawPayload, output), output } } };
   }
   if (isAnthropicExchange(row) && (Array.isArray(row.request?.payload?.messages) || Array.isArray(row.response?.payload?.content) || Array.isArray(row.response?.payload?.events))) return normalizeMessages(row);
   return row;
