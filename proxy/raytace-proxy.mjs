@@ -443,10 +443,15 @@ async function appendSandboxTranscript(sandbox, note) {
   const directory = join(sandboxTranscripts, sandbox);
   const path = join(directory, `${note.session_id}.jsonl`);
   return serially(path, async () => {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
     const size = await stat(path).then((info) => info.size, () => 0);
     if (note.offset !== size) return { status: 409, body: { size } };
-    await appendFile(path, note.text, { mode: 0o600 }); // creates it when a snapshot arrives before any line
+    const hasSnapshot = sandboxSnapshot(note.snapshot) !== null;
+    const hasEvents = Array.isArray(note.events) && note.events.length > 0;
+    if (size === 0 && note.text.length === 0 && !hasSnapshot && !hasEvents) {
+      return { status: 200, body: { size: 0 }, path: null };
+    }
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await appendFile(path, note.text, { mode: 0o600 }); // creates it when a snapshot or events arrive before any line
     return { status: 200, body: { size: size + Buffer.byteLength(note.text) }, path };
   });
 }

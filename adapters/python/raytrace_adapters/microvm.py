@@ -103,6 +103,10 @@ class RayTraceSandbox:
         self._claude_runs: int = 0
         self._claude_launches: list[dict[str, Any]] = []
         self._expected_claude_session_ids: set[str] = set()
+        self._setup_session_ids: set[str] = set()
+        self._setup_snapshot_taken: bool = False
+        self._exec_before_claude: bool = False
+        self._first_claude_launch_ms: int | None = None
         self._session_started_ms: int = int(time.time() * 1000)
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
@@ -337,6 +341,8 @@ PY
         timeout: int = 120,
     ) -> ExecResult:
         """Run a shell command inside the recorded gVisor container with RAYTRACE_CALL_ID."""
+        if self._dashboard_enabled and self._claude_runs == 0:
+            self._exec_before_claude = True
         return self._exec(command, call_id=call_id, cwd=cwd, env=env, user=user, timeout=timeout,
                           session_only=False)
 
@@ -716,6 +722,67 @@ PY
                 )
         self._prepared_agent_homes.add(clean)
 
+    def _snapshot_pre_launch_setup_transcripts(self) -> None:
+        """Record any transcript UUIDs created before the first managed run_claude() launch.
+
+        Reads only filenames (UUID stems) — never transcript contents, prompts, or credentials —
+        so setup-only sidecar files can be proven by provenance without waiving unknown empty files.
+        Serialized under _setup_lock so concurrent first run_claude() calls cannot race the scan.
+        """
+        with self._setup_lock:
+            if self._setup_snapshot_taken:
+                return
+            self._setup_snapshot_taken = True
+            self._first_claude_launch_ms = int(time.time() * 1000)
+            if not self._exec_before_claude:
+                return
+            homes = sorted(self._prepared_agent_homes | {posixpath.normpath(self.host_home)})
+            workspace_slug = posixpath.normpath(self.workspace).replace("/", "-")
+            scan_script = f"""
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+uuid_re = re.compile(r'^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$')
+seen = set()
+proxy_dir = Path('/var/lib/raytace/data/claude-code') / {self.raytrace_sid!r}
+if proxy_dir.is_dir():
+    for entry in proxy_dir.iterdir():
+        if entry.is_file() and entry.suffix == '.jsonl' and uuid_re.match(entry.stem):
+            seen.add(entry.stem)
+
+slug = {workspace_slug!r}
+for home_str in {json.dumps(homes)}:
+    root = Path(home_str)
+    for base in [root] + ([p for p in root.iterdir() if p.is_dir() and not p.name.startswith('.')] if root.is_dir() else []):
+        proj_dir = base / '.claude' / 'projects' / slug
+        if proj_dir.is_dir():
+            for entry in proj_dir.iterdir():
+                if entry.is_file() and entry.suffix == '.jsonl' and uuid_re.match(entry.stem):
+                    seen.add(entry.stem)
+
+for sid in sorted(seen):
+    print(sid)
+PY
+"""
+            try:
+                res = self.transport.run_host(scan_script, as_root=True, timeout=15)
+            except Exception:
+                return
+            if res.exit_code != 0 or not isinstance(res.stdout, str):
+                return
+            found: set[str] = set()
+            for line in res.stdout.splitlines():
+                sid = line.strip()
+                if len(sid) == 36 and sid.count("-") == 4:
+                    try:
+                        uuid.UUID(sid)
+                    except ValueError:
+                        continue
+                    found.add(sid)
+            if found:
+                self._setup_session_ids.update(found - self._expected_claude_session_ids)
+
     def pull_evidence_db(
         self,
         dest_dir: Path | str,
@@ -726,6 +793,7 @@ PY
         require_closed_turns: bool | None = None,
         expected_session_ids: Iterable[str] | None = None,
         expected_session_count: int | None = None,
+        setup_session_ids: Iterable[str] | None = None,
         finalize_wait_ms: int = 5000,
     ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
@@ -768,7 +836,13 @@ PY
                 if expected_session_ids is not None
                 else sorted(self._expected_claude_session_ids)
             )
+            setup_sids = (
+                sorted({str(s).strip() for s in setup_session_ids if str(s).strip()})
+                if setup_session_ids is not None
+                else sorted(self._setup_session_ids - self._expected_claude_session_ids)
+            )
             tracked_launches = [dict(rec) for rec in self._claude_launches]
+            session_started_ms = int(self._first_claude_launch_ms or self._session_started_ms)
         expected_count = (
             int(expected_session_count)
             if expected_session_count is not None
@@ -780,6 +854,7 @@ PY
             else []
         )
         expected_sids_js = json.dumps(expected_sids) if expected_sids else "null"
+        setup_sids_js = json.dumps(setup_sids) if setup_sids else "null"
         expected_count_js = str(expected_count) if expected_count is not None and expected_count > 0 else "null"
 
         # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
@@ -804,7 +879,8 @@ const status = await exportSandboxEvidence({{
   workspaceSlug: {workspace_slug!r},
   expectedSessionIds: {expected_sids_js},
   expectedSessionCount: {expected_count_js},
-  sessionStartedAfterMs: {int(self._session_started_ms)},
+  setupSessionIds: {setup_sids_js},
+  sessionStartedAfterMs: {session_started_ms},
   requireTranscripts: {'true' if req_tx else 'false'},
   requireClosedTurns: {'true' if req_closed else 'false'},
   finalizeWaitMs: {max(0, int(finalize_wait_ms))},
@@ -949,6 +1025,7 @@ PY
             target_home = (env or {}).get("HOME") or self.host_home
             if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
                 self.prepare_agent_home(target_home, verify_in_guest=True)
+            self._snapshot_pre_launch_setup_transcripts()
             with self._setup_lock:
                 self._claude_runs += 1
                 launch_rec = {

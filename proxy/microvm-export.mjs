@@ -162,6 +162,7 @@ export async function exportSandboxEvidence({
   workspaceSlug = '-workspace',
   expectedSessionIds = null,
   expectedSessionCount = null,
+  setupSessionIds = null,
   sessionStartedAfterMs = null,
   requireTranscripts = false,
   requireClosedTurns = false,
@@ -365,6 +366,9 @@ export async function exportSandboxEvidence({
   const expectedIdsSet = Array.isArray(expectedSessionIds) && expectedSessionIds.length > 0
     ? new Set(expectedSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
     : null;
+  const setupIdsSet = Array.isArray(setupSessionIds) && setupSessionIds.length > 0
+    ? new Set(setupSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
+    : null;
   const expectedCount = Number.isInteger(expectedSessionCount) && expectedSessionCount > 0
     ? expectedSessionCount
     : null;
@@ -511,7 +515,8 @@ export async function exportSandboxEvidence({
         // of this sandbox (proxy cache, DB, expectedSessionIds) or started within this sandbox window.
         const knownToSandbox = proxyFiles.has(item.agentSessionId)
           || knownDbUuids.has(item.agentSessionId)
-          || (expectedIdsSet ? expectedIdsSet.has(item.agentSessionId) : false);
+          || (expectedIdsSet ? expectedIdsSet.has(item.agentSessionId) : false)
+          || (setupIdsSet ? setupIdsSet.has(item.agentSessionId) : false);
         const withinWindow = !expectedIdsSet
           && typeof sessionStartedAfterMs === 'number'
           && sig.firstTsMs !== null
@@ -569,7 +574,18 @@ export async function exportSandboxEvidence({
     let resultsLinked = 0;
     const usableSessions = new Set();
     const emptyTranscripts = [];
+    const requiredEmptyTranscripts = [];
+    const setupEmptyTranscripts = [];
+    const unownedEmptyTranscripts = [];
+    const emptyClassifications = {};
+    const unreconciledSessions = [];
+    const warnings = [];
     const errors = [];
+    const hasUnresolvedExpectedLaunches = Boolean(
+      expectedIdsSet !== null
+      && expectedCount !== null
+      && expectedCount > expectedIdsSet.size,
+    );
     const sortedSessions = [...chosen.keys()].sort((a, b) => a.localeCompare(b));
     for (const agentSessionId of sortedSessions) {
       const { lines } = chosen.get(agentSessionId);
@@ -577,9 +593,54 @@ export async function exportSandboxEvidence({
       const sessionKey = formatSandboxSessionId(projectId, agentSessionId);
       try {
         const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
+        const sig = extractSignature(lines);
+        const isExpected = Boolean(expectedIdsSet && expectedIdsSet.has(agentSessionId));
+        const isKnownDb = knownDbUuids.has(agentSessionId);
+        const isConfirmedSetup = Boolean(setupIdsSet && setupIdsSet.has(agentSessionId) && !isExpected && !isKnownDb);
         if (lines.length === 0 || rows.length === 0) {
           emptyTranscripts.push(agentSessionId);
+          if (isExpected || isKnownDb) {
+            requiredEmptyTranscripts.push(agentSessionId);
+            emptyClassifications[agentSessionId] = 'required_empty';
+          } else if (isConfirmedSetup) {
+            setupEmptyTranscripts.push(agentSessionId);
+            emptyClassifications[agentSessionId] = 'setup_empty';
+            warnings.push({
+              code: 'setup_empty_transcript',
+              session_id: agentSessionId,
+              detail: `confirmed setup-only empty transcript excluded from blocking checks: ${agentSessionId}`,
+            });
+          } else {
+            unownedEmptyTranscripts.push(agentSessionId);
+            emptyClassifications[agentSessionId] = 'unowned_empty';
+          }
           continue;
+        }
+        // Provenance checks for usable transcripts: never allow pre-launch setup,
+        // mismatched-ID, or unverified extra transcripts to conceal a missing launch.
+        if (sig.sessionId && sig.sessionId !== agentSessionId) {
+          skippedUnrelated += 1;
+          continue;
+        }
+        if (isConfirmedSetup) {
+          skippedUnrelated += 1;
+          warnings.push({
+            code: 'setup_transcript_excluded',
+            session_id: agentSessionId,
+            detail: `confirmed pre-launch setup transcript excluded from managed session count: ${agentSessionId}`,
+          });
+          continue;
+        }
+        if (!isExpected && !isKnownDb) {
+          if (typeof sessionStartedAfterMs === 'number' && (sig.firstTsMs === null || sig.firstTsMs < (sessionStartedAfterMs - 2000))) {
+            skippedUnrelated += 1;
+            continue;
+          }
+          if (hasUnresolvedExpectedLaunches && typeof sessionStartedAfterMs !== 'number') {
+            skippedUnrelated += 1;
+            unreconciledSessions.push(agentSessionId);
+            continue;
+          }
         }
         usableSessions.add(agentSessionId);
         const existing = db.recordedSpanIdsForSession ? db.recordedSpanIdsForSession(sessionKey) : new Set();
@@ -628,6 +689,12 @@ export async function exportSandboxEvidence({
       skipped_unrelated: skippedUnrelated,
       divergent_copies: divergentCopies,
       empty_transcripts: emptyTranscripts,
+      required_empty_transcripts: requiredEmptyTranscripts,
+      setup_empty_transcripts: setupEmptyTranscripts,
+      unowned_empty_transcripts: unownedEmptyTranscripts,
+      empty_classifications: emptyClassifications,
+      unreconciled_sessions: unreconciledSessions,
+      warnings,
       missing_sessions: missingSessions,
       missing_session_count: missingSessionCount,
       errors,
@@ -654,6 +721,12 @@ export async function exportSandboxEvidence({
           skipped_unrelated: pass.skipped_unrelated,
           divergent_copies: pass.divergent_copies,
           empty_transcripts: pass.empty_transcripts,
+          required_empty_transcripts: pass.required_empty_transcripts,
+          setup_empty_transcripts: pass.setup_empty_transcripts,
+          unowned_empty_transcripts: pass.unowned_empty_transcripts,
+          empty_classifications: pass.empty_classifications,
+          unreconciled_sessions: pass.unreconciled_sessions,
+          warnings: pass.warnings,
           missing_sessions: pass.missing_sessions,
           missing_session_count: pass.missing_session_count,
           errors: [...transcriptStatus.errors, ...pass.errors],
@@ -662,11 +735,15 @@ export async function exportSandboxEvidence({
     }
     cov = projectId && db.exportCoverageSummary ? db.exportCoverageSummary(projectId) : null;
     const missingExpected = Boolean(transcriptStatus && (transcriptStatus.missing_sessions.length > 0 || transcriptStatus.missing_session_count > 0));
-    const hasEmptyRequired = Boolean(requireTranscripts && transcriptStatus && transcriptStatus.empty_transcripts.length > 0);
+    const hasBlockingEmpty = Boolean(
+      requireTranscripts
+      && transcriptStatus
+      && (transcriptStatus.required_empty_transcripts.length > 0 || transcriptStatus.unowned_empty_transcripts.length > 0),
+    );
     const missingRequiredTranscripts = Boolean(requireTranscripts && (!transcriptStatus || transcriptStatus.usable === 0) && (!cov || cov.toolCallsCaptured === 0));
     const missingResults = Boolean(cov && (cov.missingToolResults > 0 || cov.unresolvedResultPayloads > 0));
     const hasOpenRequiredTurns = Boolean(requireClosedTurns && cov && cov.activeTurns > 0);
-    if ((!missingExpected && !hasEmptyRequired && !missingRequiredTranscripts && !missingResults && !hasOpenRequiredTurns) || Date.now() >= deadlineMs) {
+    if ((!missingExpected && !hasBlockingEmpty && !missingRequiredTranscripts && !missingResults && !hasOpenRequiredTurns) || Date.now() >= deadlineMs) {
       break;
     }
     if (finalizePollMs > 0) await sleep(Math.min(finalizePollMs, Math.max(1, deadlineMs - Date.now())));
@@ -684,8 +761,15 @@ export async function exportSandboxEvidence({
       `captured ${transcriptStatus.usable}/${expectedCount} expected Claude session transcript(s)`,
     );
   }
-  if (requireTranscripts && transcriptStatus?.empty_transcripts?.length) {
-    recordExportIssue('empty_transcript', `empty or unusable transcript file(s): ${transcriptStatus.empty_transcripts.join(', ')}`);
+  if (requireTranscripts && transcriptStatus?.required_empty_transcripts?.length) {
+    recordExportIssue('empty_transcript', `required empty or unusable transcript file(s): ${transcriptStatus.required_empty_transcripts.join(', ')}`);
+  }
+  if (requireTranscripts && transcriptStatus?.unowned_empty_transcripts?.length) {
+    const legacySingleEmpty = !expectedIdsSet && expectedCount === null && transcriptStatus.usable === 0;
+    recordExportIssue(
+      legacySingleEmpty ? 'empty_transcript' : 'unowned_empty_transcript',
+      `unowned empty transcript file(s) without setup provenance: ${transcriptStatus.unowned_empty_transcripts.join(', ')}`,
+    );
   }
   if (requireTranscripts && (!transcriptStatus || transcriptStatus.usable === 0) && (!cov || cov.toolCallsCaptured === 0)) {
     recordExportIssue('missing_transcripts', 'expected Claude transcript(s) for managed session but none were captured');
@@ -732,7 +816,11 @@ export async function exportSandboxEvidence({
             || transcriptStatus.divergent_copies.length > 0
             || transcriptStatus.missing_sessions.length > 0
             || transcriptStatus.missing_session_count > 0
-            || (requireTranscripts && (transcriptStatus.empty_transcripts.length > 0 || transcriptStatus.usable === 0)))
+            || (requireTranscripts && (
+              transcriptStatus.required_empty_transcripts.length > 0
+              || transcriptStatus.unowned_empty_transcripts.length > 0
+              || transcriptStatus.usable === 0
+            )))
             ? 'incomplete'
             : (transcriptStatus.usable > 0 ? 'complete' : 'not_applicable'),
           scanned: transcriptStatus.scanned,
@@ -742,6 +830,10 @@ export async function exportSandboxEvidence({
           updated: transcriptStatus.updated,
           missing_sessions: transcriptStatus.missing_sessions,
           empty_transcripts: transcriptStatus.empty_transcripts,
+          required_empty_transcripts: transcriptStatus.required_empty_transcripts,
+          setup_empty_transcripts: transcriptStatus.setup_empty_transcripts,
+          unowned_empty_transcripts: transcriptStatus.unowned_empty_transcripts,
+          warnings: transcriptStatus.warnings,
         }
       : { state: 'not_applicable' },
     tool_calls: cov ? { captured: cov.toolCallsCaptured } : { captured: 0 },

@@ -367,6 +367,91 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
         self.assertTrue(sb2.last_export_status["complete"])
         self.assertTrue(sb2.last_export_status["claude_launches"]["reconciled"])
 
+    def test_pre_launch_setup_transcripts_snapshot_passes_setup_session_ids_and_excludes_expected(self) -> None:
+        setup_u1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        setup_u2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        managed_u = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+
+        class _SetupSnapshotTransport(_EnvTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self.merge_cmd = ""
+                self.snapshot_calls = 0
+
+            def run_host(self, cmd: str, *, as_root: bool = False, timeout: int = 60):
+                self.commands.append(cmd)
+                self.events.append(("run_host", cmd))
+                if "/var/lib/raytace/data/claude-code" in cmd and "uuid_re" in cmd:
+                    self.snapshot_calls += 1
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"{setup_u1}\n{setup_u2}\n", stderr="")
+                if "exportSandboxEvidence" in cmd:
+                    self.merge_cmd = cmd
+                    status = {"complete": True, "incomplete_reasons": []}
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"EXPORT_STATUS: {json.dumps(status)}\n", stderr="")
+                if "claude -p" in cmd:
+                    return ExecResult(
+                        call_id="c",
+                        command=cmd,
+                        exit_code=0,
+                        stdout=json.dumps({"session_id": managed_u, "result": "ok"}),
+                        stderr="",
+                    )
+                return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="ok\n", stderr="")
+
+            def read_bytes(self, path: str) -> bytes:
+                return b"sqlite-stub"
+
+        tr = _SetupSnapshotTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb._claude_ready = True
+        sb._claude_version = "2.1.322"
+        sb.enable_dashboard_capture()
+        # Simulate pre-launch setup command (e.g., plugin installation) after capture is enabled
+        sb.exec("claude plugin install trace-claude-code@braintrust-claude-plugin", user="1000:1000")
+
+        # Two managed runs: pre-launch snapshot must run exactly once before the first run_claude()
+        sb.run_claude("first task")
+        sb.run_claude("second task")
+        self.assertEqual(tr.snapshot_calls, 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sb.pull_evidence_db(tmp, settle_seconds=0)
+
+        self.assertIn(f'setupSessionIds: ["{setup_u1}", "{setup_u2}"]', tr.merge_cmd)
+        self.assertIn(f'expectedSessionIds: ["{managed_u}"]', tr.merge_cmd)
+        self.assertIn("requireTranscripts: true", tr.merge_cmd)
+
+    def test_runtime_only_pull_evidence_db_does_not_require_claude_transcripts(self) -> None:
+        class _RuntimeOnlyTransport(_EnvTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self.merge_cmd = ""
+
+            def run_host(self, cmd: str, *, as_root: bool = False, timeout: int = 60):
+                self.commands.append(cmd)
+                if "exportSandboxEvidence" in cmd:
+                    self.merge_cmd = cmd
+                    status = {"complete": True, "incomplete_reasons": []}
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"EXPORT_STATUS: {json.dumps(status)}\n", stderr="")
+                return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="ok\n", stderr="")
+
+            def read_bytes(self, path: str) -> bytes:
+                return b"sqlite-stub"
+
+        tr = _RuntimeOnlyTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb._claude_ready = True
+        sb.enable_dashboard_capture()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sb.pull_evidence_db(tmp, settle_seconds=0)
+
+        self.assertIn("requireTranscripts: false", tr.merge_cmd)
+        self.assertIn("requireClosedTurns: false", tr.merge_cmd)
+        self.assertIn("setupSessionIds: null", tr.merge_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
