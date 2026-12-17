@@ -47,7 +47,7 @@ description: "Fix setup problems, find logs, and remove RayTrace."
   `✗` lines increment the problem count and set exit code `1`; lines under
   `Local sandboxes` only affect `sandbox create --local` and print a `fix:`
   command when something is missing. Pass `--json` for `{ checks, problems }`.
-  See [Command reference](commands.md#local-daemon--setup) and
+  See [Command reference](commands.md#local-daemon-&-setup) and
   [First local sandbox setup](#first-local-sandbox-setup).
 - **Where do logs live?** Under `~/.raytrace/logs/` (or `$RAYTRACE_HOME/logs/`
   when `RAYTRACE_HOME` is set): `proxy.log` for the local proxy and dashboard,
