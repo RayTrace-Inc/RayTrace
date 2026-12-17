@@ -91,10 +91,23 @@ const textParts = (content) => (typeof content === 'string' ? content
 
 // A slash command's own output and markers are harness text, not a prompt.
 const HARNESS_TEXT = /^\s*<(local-command-|command-name|command-message|command-args|system-reminder)/;
+const HARNESS_BLOCK = /^\s*<(local-command-[\w-]+|command-name|command-message|command-args|system-reminder)\b[^>]*>[\s\S]*?<\/\1>\s*/;
+
+function peelHarnessPrefix(text) {
+  let rest = text;
+  let prefix = '';
+  while (true) {
+    const match = rest.match(HARNESS_BLOCK);
+    if (!match) break;
+    prefix += (prefix ? '\n' : '') + match[0].trim();
+    rest = rest.slice(match[0].length);
+  }
+  return { prefix, rest: rest.trim() };
+}
 
 function toolOutput(content) {
   if (typeof content === 'string') return content;
-  if (Array.isArray(content)) return content.map((part) => (part?.type === 'text' ? part.text : part?.type === 'image' ? '[image]' : '')).join('\n');
+  if (Array.isArray(content)) return content.map((part) => (part?.type === 'text' ? part.text : part?.type === 'image' ? '[image]' : '')).filter(Boolean).join('\n');
   return JSON.stringify(content ?? '');
 }
 
@@ -104,8 +117,19 @@ function userItems(line) {
   const items = [];
   const text = textParts(Array.isArray(content) ? content.filter((part) => part?.type !== 'tool_result') : content).trim();
   if (text) {
-    const injected = line.isMeta || line.isCompactSummary || HARNESS_TEXT.test(text);
-    items.push({ type: 'message', role: injected ? 'developer' : 'user', content: [{ type: 'input_text', text }] });
+    if (line.isMeta || line.isCompactSummary) {
+      items.push({ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] });
+    } else if (HARNESS_TEXT.test(text)) {
+      const { prefix, rest } = peelHarnessPrefix(text);
+      if (prefix && rest) {
+        items.push({ type: 'message', role: 'developer', content: [{ type: 'input_text', text: prefix }] });
+        items.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text: rest }] });
+      } else {
+        items.push({ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] });
+      }
+    } else {
+      items.push({ type: 'message', role: 'user', content: [{ type: 'input_text', text }] });
+    }
   }
   if (Array.isArray(content)) {
     for (const part of content) {
