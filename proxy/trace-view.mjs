@@ -52,7 +52,7 @@ export function executionFields(real) {
 }
 /** File tools that write from the agent's own process, so they have no exec and
  * never get a runtime target. Their call carries the path instead. */
-const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|str_replace_editor|str_replace_based_edit_tool|text_editor|apply_patch|patch|create_file|edit_file|write_file|replace)$/i;
+const NATIVE_WRITE_TOOLS = /^(?:Edit|Write|MultiEdit|NotebookEdit|notebook_edit|str_replace_editor|str_replace_based_edit_tool|text_editor|apply_patch|patch|create_file|edit_file|write_file|write_to_file|replace|replace_file_content|multi_replace_file_content)$/i;
 
 /**
  * Categories in which a named file tool changed a file. `write` and `edit` do;
@@ -83,7 +83,9 @@ export function nativeWritePath(call) {
   let args = call.args;
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return null; } }
   if (!args || typeof args !== 'object') return null;
-  const path = args.file_path ?? args.path ?? args.notebook_path ?? args.filePath ?? null;
+  const path = args.file_path ?? args.path ?? args.notebook_path ?? args.filePath
+    ?? args.target_file ?? args.TargetFile ?? args.targetPath ?? args.AbsolutePath
+    ?? args.absolute_path ?? args.file ?? args.filename ?? null;
   return typeof path === 'string' && path.trim() ? path.trim() : null;
 }
 
