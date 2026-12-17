@@ -30,7 +30,7 @@ const ERROR_LINE = /\b(error|exception|traceback|failed|failure|fatal)\b/i;
 // A shell's own failure line. PowerShell writes `Exit code 1` (the word is in
 // the middle, which the pattern below missed), so the recognised forms are the
 // ones the tools actually print: `exit 1`, `Exit code 1`, `returned 1`.
-const EXIT_LINE = /\bexit\s+(?:code\s+)?[1-9]\d*\b|\bexit(?:_code)?["':=\s]+[1-9]\d*\b/i;
+const EXIT_LINE = /\bexit(?:_code|ed)?(?:\s+(?:with\s+)?(?:code|status))?["':=\s]+[1-9]\d*\b/i;
 
 /** Strip obvious noise (timestamps, process metadata, ANSI codes, blank runs) from raw text. */
 export function stripBoilerplate(text) {
