@@ -804,10 +804,25 @@ export function classifyTestCommandScope(command) {
     if (runner === 'bun') {
       const testIdx = args.indexOf('test');
       const rest = testIdx >= 0 ? args.slice(testIdx + 1) : args;
-      for (const w of rest) {
-        const [flag] = splitFlag(w);
+      const BUN_TEST_VALUED = new Set([
+        '--timeout', '--rerun-each', '--coverage-reporter', '--coverage-dir',
+        '--preload', '-r', '--reporter', '--max-concurrency', '-j', '--concurrency',
+        '--dots', '--seed', '--reporter-outfile',
+      ]);
+      for (let k = 0; k < rest.length; k += 1) {
+        const w = rest[k];
+        if (w === '--') {
+          if (rest.slice(k + 1).some((a) => !a.startsWith('-'))) return 'subset';
+          break;
+        }
+        const [flag, eqVal] = splitFlag(w);
         if (flag === '-t' || flag === '--test-name-pattern') return 'subset';
-        if (!w.startsWith('-')) return 'subset';
+        if (w.startsWith('-')) {
+          if (eqVal === null && BUN_TEST_VALUED.has(flag) && k + 1 < rest.length) k += 1;
+          else if (eqVal === null && flag === '--bail' && /^\d+$/.test(rest[k + 1] ?? '')) k += 1;
+          continue;
+        }
+        if (!FULL_ROOT_DIRS.has(w)) return 'subset';
       }
       return 'full';
     }
