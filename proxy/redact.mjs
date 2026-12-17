@@ -393,6 +393,21 @@ const quoteOpensValue = (text, j, n) => {
 };
 
 /** Find the end of an assignment or spaced-flag value, preserving backslashes inside quotes. */
+function scanQuotedBackslashRun(text, at, n, slashes, openQuote) {
+  let s = 1;
+  while (at + s < n && text.charCodeAt(at + s) === 92) s += 1;
+  if (at + s < n && text.charCodeAt(at + s) === openQuote) {
+    if (s === slashes || (s > slashes && (s - slashes) % (2 * (slashes + 1)) === 0)) {
+      return { action: 'close', step: s };
+    }
+    if (s > slashes && (s - slashes) % (slashes + 1) === 0) {
+      return { action: 'skip', step: s + 1 };
+    }
+    return { action: 'break', step: s };
+  }
+  return { action: 'skip', step: s };
+}
+
 function findValueEnd(text, valStart, openQuote, slashes, n) {
   let valEnd = valStart;
   if (openQuote) {
@@ -403,17 +418,15 @@ function findValueEnd(text, valStart, openQuote, slashes, n) {
       if (slashes === 0) {
         if (vc === openQuote) { closed = true; break; }
         if (vc === 92) {
-          if (valEnd + 1 < n && text.charCodeAt(valEnd + 1) !== openQuote) { valEnd += 2; continue; }
+          if (valEnd + 1 < n) { valEnd += 2; continue; }
           break;
         }
       } else if (vc === 92) {
-        let s = 1;
-        while (s < slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === 92) s += 1;
-        if (s === slashes && valEnd + s < n && text.charCodeAt(valEnd + s) === openQuote) {
-          closed = true;
-          break;
-        }
-        break;
+        const res = scanQuotedBackslashRun(text, valEnd, n, slashes, openQuote);
+        if (res.action === 'close') { closed = true; break; }
+        if (res.action === 'break') break;
+        valEnd += res.step;
+        continue;
       }
       valEnd += 1;
     }
@@ -1200,24 +1213,38 @@ function redactFlagSecrets(text, bump, replacement = marker('secret')) {
       // spaces: stopping at the first space left the rest of
       // `--passphrase="correct horse battery"` in the text.
       let quote = 0;
+      let vSlashes = 0;
       const vq = text.charCodeAt(valueStart);
       const vstep = opensQuoteAt(text, valueStart, n, CODE_QUOTE);
       if (CODE_QUOTE(vq)) { quote = vq; valueStart += 1; }
       // `main` reads the quote through `opensQuoteAt`, which handles a run of
       // backslashes at any depth (#745). Keep that: an even run is a literal
       // backslash, so the quote after it is live and the value starts there.
-      else if (vstep) { quote = text.charCodeAt(valueStart + vstep - 1); valueStart += vstep; }
+      else if (vstep) { quote = text.charCodeAt(valueStart + vstep - 1); vSlashes = vstep - 1; valueStart += vstep; }
       let valueEnd = valueStart;
       while (valueEnd < n) {
         const vc = text.charCodeAt(valueEnd);
-        const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, quote);
-        // A glued quoted value (`-p'a b c'`) is read through the quoted branch
-        // even though its row does not say `quoted`: the quote is proof the
-        // value may hold spaces, and stopping at the first one leaves the rest
-        // of the secret behind.
-        if (rule.quoted ? quote : (quote && rule.glued)) {
-          if (vc === quote || atClose || vc === 10 || vc === 13) break;
-        } else if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
+        if (quote) {
+          if (vSlashes === 0) {
+            if (vc === quote || vc === 10 || vc === 13) break;
+            if (vc === 92) {
+              if (valueEnd + 1 < n) { valueEnd += 2; continue; }
+              break;
+            }
+          } else {
+            if (vc === 10 || vc === 13) break;
+            if (vc === 92) {
+              const res = scanQuotedBackslashRun(text, valueEnd, n, vSlashes, quote);
+              if (res.action === 'close' || res.action === 'break') break;
+              valueEnd += res.step;
+              continue;
+            }
+          }
+          if (!(rule.quoted || rule.glued) && (CODE_SPACE(vc) || CODE_QUOTE(vc))) break;
+        } else {
+          const atClose = closesQuoteAt(text, valueEnd, n, CODE_QUOTE, quote);
+          if (CODE_SPACE(vc) || CODE_QUOTE(vc) || atClose) break;
+        }
         valueEnd += 1;
       }
       if (!quote) valueEnd = trimTrailingShellSeparators(text, valueStart, valueEnd);
