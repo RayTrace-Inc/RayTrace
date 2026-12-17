@@ -1271,7 +1271,7 @@ export function extractCommandTargets(command) {
     const savedBeforePipeline = inPipeline ? snapshotCwd() : null;
 
     const rawTokens = shellTokens(clause);
-    const { base, args } = clauseBaseCommand(rawTokens);
+    const { cmd, base, args } = clauseBaseCommand(rawTokens);
     const clauseCwd = cwdUnknown ? null : currentCwd;
     const finishEarlyClause = () => {
       if (savedBeforePipeline) restoreCwd(savedBeforePipeline);
@@ -1363,7 +1363,7 @@ export function extractCommandTargets(command) {
       pendingRedirectOp = null;
 
       if (isPositionalCopy && !tokenRedirect) {
-        if (!seenCommand && token === base) { seenCommand = true; prevFlag = null; continue; }
+        if (!seenCommand && (token === cmd || token === base)) { seenCommand = true; prevFlag = null; continue; }
         if (base !== 'rsync' && token.startsWith('--target-directory=')) {
           targetDir = token.slice('--target-directory='.length).trim();
           prevFlag = null;
@@ -1400,7 +1400,9 @@ export function extractCommandTargets(command) {
       }
       const effectiveToken = gluedCurl ?? token;
 
-      if (!seenCommand && !tokenRedirect && effectiveToken === base) {
+      const isKnownPathCmd = !effectiveToken.includes('<') && !effectiveToken.includes('>')
+        && (Boolean(COMMAND_VALUED_FLAGS[base]) || base === 'sed' || base === 'tar' || base === 'curl' || base === 'wget' || base === 'dd' || base === 'unzip');
+      if (!seenCommand && !tokenRedirect && (effectiveToken === base || (isKnownPathCmd && effectiveToken === cmd))) {
         seenCommand = true;
         prevFlag = null;
         continue;
