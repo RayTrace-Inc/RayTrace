@@ -766,12 +766,16 @@ const isClosingQuoteAt = (text, at, quote) => closesQuoteAt(text, at, text.lengt
       const validScheme = schemeStart < i && /[A-Za-z]/.test(text[schemeStart]);
       if (!validScheme) { i += 2; continue; }
       let at = i + 3;
+      let lastAt = -1;
       while (at < n) {
         const a = text.charCodeAt(at);
-        if (CODE_SPACE(a) || CODE_QUOTE(a) || a === CODE_AT || a === CODE_SLASH
+        if (CODE_SPACE(a) || CODE_QUOTE(a) || a === CODE_SLASH
           || a === CODE_BACKSLASH || a === CODE_LT || a === CODE_GT) break;
+        if (lastAt >= 0 && '?#,;&|'.includes(text[at])) break;
+        if (a === CODE_AT) lastAt = at;
         at += 1;
       }
+      if (lastAt >= 0) at = lastAt;
       if (at >= n || text.charCodeAt(at) !== CODE_AT || at + 1 >= n || !/[A-Za-z0-9._[\]-]/.test(text[at + 1])) {
         i += 2;
         continue;
