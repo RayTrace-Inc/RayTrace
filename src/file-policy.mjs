@@ -1427,6 +1427,7 @@ export function extractCommandTargets(command) {
       }
 
       let curlOp = null;
+      let curlAllowBare = false;
       if (base === 'curl' || base === 'wget') {
         const shortWrite = (base === 'curl' && /^-[A-Za-z]*[oc]$/.test(prevFlag ?? ''))
           || (base === 'wget' && /^-[A-Za-z]*[oOP]$/.test(prevFlag ?? ''));
@@ -1436,14 +1437,25 @@ export function extractCommandTargets(command) {
           || /^(?:--output|--output-document|--directory-prefix)(?:=|$)/.test(prevFlag ?? '')
           || /^(?:--output|--output-document|--directory-prefix)=/.test(effectiveToken);
         const longRead = (base === 'curl' && (/^--(?:config|cookie)(?:=|$)/.test(prevFlag ?? '') || /^--(?:config|cookie)=/.test(effectiveToken)))
-          || (base === 'wget' && (/^--input-file(?:=|$)/.test(prevFlag ?? '') || /^--input-file=/.test(effectiveToken)))
+          || (base === 'wget' && (/^--(?:input|post|body)-file(?:=|$)/.test(prevFlag ?? '') || /^--(?:input|post|body)-file=/.test(effectiveToken)))
           || /^(?:--upload-file|--data(?:-binary|-raw|-urlencode)?)(?:=|$)/.test(prevFlag ?? '')
           || effectiveToken.includes('@');
-        if (shortWrite || longWrite) curlOp = 'write';
-        else if (shortRead || longRead) curlOp = 'read';
+        if (shortWrite || longWrite) {
+          curlOp = 'write';
+          curlAllowBare = true;
+        } else if (shortRead || longRead) {
+          curlOp = 'read';
+          const inlineDataOrCookie = (base === 'curl' && (/^-[A-Za-z]*[db]$/.test(prevFlag ?? '') || /^--(?:data(?:-binary|-raw|-urlencode)?|cookie)(?:=|$)/.test(prevFlag ?? '') || /^--(?:data(?:-binary|-raw|-urlencode)?|cookie)=/.test(effectiveToken))) && !effectiveToken.includes('@');
+          curlAllowBare = !inlineDataOrCookie;
+        }
       } else if (base === 'dd') {
-        if (effectiveToken.startsWith('of=')) curlOp = 'write';
-        else if (effectiveToken.startsWith('if=')) curlOp = 'read';
+        if (effectiveToken.startsWith('of=')) {
+          curlOp = 'write';
+          curlAllowBare = true;
+        } else if (effectiveToken.startsWith('if=')) {
+          curlOp = 'read';
+          curlAllowBare = true;
+        }
       } else if (base === 'tar') {
         if (/^(?:-C|--directory)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.startsWith('--directory=')) {
           curlOp = tarExtract ? 'write' : 'read';
@@ -1461,7 +1473,7 @@ export function extractCommandTargets(command) {
       for (const piece of pieces) {
         const pieceOp = piece.redirectOp ?? tokenRedirect;
         const allowBare = !INLINE_CODE_RUNNERS.has(base)
-          && (Boolean(pieceOp) || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed' || isPositionalCopy)));
+          && (Boolean(pieceOp) || curlAllowBare || (!tokenObj.quoted && !curlOp && (BARE_FILE_COMMANDS.has(base) || base === 'sed' || isPositionalCopy)));
         for (const part of tokenPathParts(piece.text)) {
           const cleaned = part.replace(/[),]+$/, '').replace(/:\d+(?::\d+)?$/, '');
           if (!pieceOp && !curlOp && isPositionalCopy) {
