@@ -1,0 +1,173 @@
+"""Regression tests for cold-start serialization, HOME validation, PATH dedupe, and Claude effort."""
+from __future__ import annotations
+
+import shlex
+import sys
+import threading
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from raytrace_adapters import RayTraceSandbox
+from raytrace_adapters.evidence import ExecResult
+
+
+class _EnvTransport:
+    provider = "fake"
+    sandbox_id = "sb-env"
+
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+        self.events: list[tuple[str, str]] = []
+        self.written: dict[str, bytes] = {}
+
+    def run_host(self, cmd: str, *, as_root: bool = False, timeout: int = 60):
+        self.commands.append(cmd)
+        self.events.append(("run_host", cmd))
+        return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="2.1.322 (Claude Code)\n", stderr="")
+
+    def write_bytes(self, path: str, data: bytes) -> None:
+        self.written[path] = data
+        self.events.append(("write_bytes", path))
+
+    def read_bytes(self, path: str) -> bytes:
+        return self.written.get(path, b"")
+
+
+class TestMicroVMStartupAndEnv(unittest.TestCase):
+    def test_concurrent_cold_start_runs_each_bootstrap_stage_exactly_once(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        counts = {"bootstrap": 0, "collector": 0, "container": 0}
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_bootstrap() -> None:
+            counts["bootstrap"] += 1
+            entered.set()
+            release.wait(timeout=5.0)
+
+        def fake_collector() -> None:
+            counts["collector"] += 1
+
+        def fake_container() -> None:
+            counts["container"] += 1
+
+        sb._bootstrap_runtime = fake_bootstrap  # type: ignore[method-assign]
+        sb._start_collector = fake_collector  # type: ignore[method-assign]
+        sb._start_container = fake_container  # type: ignore[method-assign]
+
+        t1 = threading.Thread(target=sb.start)
+        t2 = threading.Thread(target=sb.start)
+        t1.start()
+        self.assertTrue(entered.wait(timeout=2.0))
+        t2.start()
+        release.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+        self.assertEqual(counts, {"bootstrap": 1, "collector": 1, "container": 1})
+        self.assertTrue(sb._bootstrapped)
+
+    def test_failed_start_does_not_mark_bootstrapped_and_allows_retry(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        attempts = {"n": 0}
+
+        def flaky_bootstrap() -> None:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise RuntimeError("transient bootstrap failure")
+
+        sb._bootstrap_runtime = flaky_bootstrap  # type: ignore[method-assign]
+        sb._start_collector = lambda: None  # type: ignore[method-assign]
+        sb._start_container = lambda: None  # type: ignore[method-assign]
+
+        with self.assertRaisesRegex(RuntimeError, "transient bootstrap failure"):
+            sb.start()
+        self.assertFalse(sb._bootstrapped)
+
+        sb.start()
+        self.assertTrue(sb._bootstrapped)
+        self.assertEqual(attempts["n"], 2)
+
+    def test_prepare_agent_home_validates_root_and_creates_dir_before_writing_token(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb.enable_dashboard_capture()
+
+        for bad_home in ("/", "/tmp/agent-a", "/etc/agent", "/home/agent/../root", "relative/home"):
+            with self.subTest(bad_home=bad_home):
+                with self.assertRaises(ValueError):
+                    sb.prepare_agent_home(bad_home)
+
+        tr.events.clear()
+        sb.prepare_agent_home("/home/agent/a", verify_in_guest=True)
+        write_idx = next(i for i, (kind, val) in enumerate(tr.events) if kind == "write_bytes" and val == "/home/agent/a/.raytace/sandbox-token")
+        prep_idx = next(i for i, (kind, val) in enumerate(tr.events) if kind == "run_host" and "install -d -m 700" in val)
+        guest_idx = next(i for i, (kind, val) in enumerate(tr.events) if kind == "run_host" and "/usr/local/bin/runsc" in val and "test -r" in val)
+        self.assertLess(prep_idx, write_idx, "protected .raytace directory must be created before write_bytes")
+        self.assertGreater(guest_idx, write_idx, "guest UID 1000 readability check must run after staging")
+
+    def test_exec_deduplicates_path_and_home_and_protects_raytrace_env(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+
+        custom_path = "/opt/m7-langfuse/bin:/opt/node22/bin:/usr/local/bin:/usr/bin:/bin"
+        sb.exec(
+            "python3 --version",
+            env={
+                "PATH": custom_path,
+                "HOME": "/home/agent/a",
+                "RAYTRACE_SESSION": "spoofed",
+                "RAYTRACE_BROKER": "http://evil.local",
+                "RAYTRACE_WORKSPACE": "/etc",
+            },
+        )
+        runsc_cmd = next(c for c in tr.commands if "/usr/local/bin/runsc" in c)
+        args = shlex.split(runsc_cmd)
+        env_pairs = [args[i + 1] for i, a in enumerate(args) if a == "--env"]
+        path_vals = [p.split("=", 1)[1] for p in env_pairs if p.startswith("PATH=")]
+        home_vals = [p.split("=", 1)[1] for p in env_pairs if p.startswith("HOME=")]
+        sess_vals = [p.split("=", 1)[1] for p in env_pairs if p.startswith("RAYTRACE_SESSION=")]
+        broker_vals = [p.split("=", 1)[1] for p in env_pairs if p.startswith("RAYTRACE_BROKER=")]
+        ws_vals = [p.split("=", 1)[1] for p in env_pairs if p.startswith("RAYTRACE_WORKSPACE=")]
+
+        self.assertEqual(path_vals, [custom_path])
+        self.assertEqual(home_vals, ["/home/agent/a"])
+        self.assertEqual(sess_vals, [sb.session_id])
+        self.assertEqual(broker_vals, ["http://127.0.0.1:8799"])
+        self.assertEqual(ws_vals, ["/workspace"])
+
+        with self.assertRaises(ValueError):
+            sb.exec("true", env={"PATH": "   "})
+        with self.assertRaises(ValueError):
+            sb.exec("true", env={"HOME": ""})
+
+    def test_run_claude_effort_flag_and_conflict_validation(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb._claude_ready = True
+        sb._claude_version = "2.1.322"
+
+        sb.run_claude("check", model="claude-opus-5-5", effort="medium")
+        cmd_with = next(c for c in tr.commands if "--model claude-opus-5-5" in c)
+        self.assertIn("--effort medium", cmd_with)
+
+        tr.commands.clear()
+        sb.run_claude("check", model="claude-opus-5-5")
+        cmd_without = next(c for c in tr.commands if "--model claude-opus-5-5" in c)
+        self.assertNotIn("--effort", cmd_without)
+
+        with self.assertRaisesRegex(ValueError, "Unsupported Claude effort"):
+            sb.run_claude("check", effort="turbo")
+        with self.assertRaisesRegex(ValueError, "Conflicting Claude effort"):
+            sb.run_claude("check", effort="medium", env={"CLAUDE_CODE_EFFORT_LEVEL": "high"})
+
+
+if __name__ == "__main__":
+    unittest.main()

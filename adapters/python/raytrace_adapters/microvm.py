@@ -99,19 +99,21 @@ class RayTraceSandbox:
         self._claude_ready = False
         self._claude_version: str | None = None
         self._setup_lock = threading.RLock()
+        self._prepared_agent_homes: set[str] = {posixpath.normpath(self.host_home)}
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
         self._sandbox_token: str | None = None
 
     def start(self) -> "RayTraceSandbox":
         """Install (if needed), start collector.py, and boot the persistent runsc container."""
-        if self._bootstrapped:
+        with self._setup_lock:
+            if self._bootstrapped:
+                return self
+            self._bootstrap_runtime()
+            self._start_collector()
+            self._start_container()
+            self._bootstrapped = True
             return self
-        self._bootstrap_runtime()
-        self._start_collector()
-        self._start_container()
-        self._bootstrapped = True
-        return self
 
     def _bootstrap_runtime(self) -> None:
         script = f"""
@@ -319,21 +321,27 @@ PY
         workdir = cwd or self.workspace
 
         caller_env = env or {}
-        env_flags = [
-            f"--env RAYTRACE_SESSION={shlex.quote(self.session_id)}",
-            "--env RAYTRACE_BROKER=http://127.0.0.1:8799",
-            f"--env RAYTRACE_WORKSPACE={shlex.quote(self.workspace)}",
-            "--env PATH=/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        ]
-        if "HOME" not in caller_env:
-            env_flags.insert(1, "--env HOME=/home/agent")
+        env_map: dict[str, str] = {
+            "RAYTRACE_SESSION": self.session_id,
+            "HOME": self.host_home,
+            "RAYTRACE_BROKER": "http://127.0.0.1:8799",
+            "RAYTRACE_WORKSPACE": self.workspace,
+            "PATH": "/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        }
         # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
         if not session_only:
-            env_flags.append(f"--env RAYTRACE_CALL_ID={shlex.quote(cid)}")
+            env_map["RAYTRACE_CALL_ID"] = cid
+        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE"}
+        if session_only:
+            protected_keys.add("RAYTRACE_CALL_ID")
         for k, v in caller_env.items():
-            if session_only and k.partition("=")[0] in ("RAYTRACE_CALL_ID", "RAYTRACE_SESSION"):
+            key = k.partition("=")[0]
+            if key in protected_keys:
                 continue
-            env_flags.append(f"--env {shlex.quote(f'{k}={v}')}")
+            if key in ("HOME", "PATH") and not str(v).strip():
+                raise ValueError(f"{key} environment override must be non-empty")
+            env_map[key] = str(v)
+        env_flags = [f"--env {shlex.quote(f'{k}={v}')}" for k, v in env_map.items()]
 
         user_flag = f"--user {shlex.quote(user)} " if user else ""
         runsc_cmd = (
@@ -599,30 +607,84 @@ PY
                 raise RuntimeError(f"enable_dashboard_capture failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
             self._dashboard_enabled = True
 
-    def prepare_agent_home(self, home: str) -> None:
-        """Provision a per-session HOME with its protected .raytace/sandbox-token for managed hooks."""
-        clean = posixpath.normpath(home)
-        if not clean.startswith("/") or clean == "/":
+    @staticmethod
+    def _write_private_file(path: Path, data: bytes) -> None:
+        """Create/overwrite a local artifact strictly as mode 0600 without following symlinks."""
+        if path.is_symlink():
+            raise ValueError(f"Refusing to write export artifact through symlink: {path}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(path), flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+
+    def prepare_agent_home(self, home: str, *, verify_in_guest: bool = False) -> None:
+        """Provision a per-session HOME under host_home with its protected .raytace/sandbox-token."""
+        raw = str(home or "").strip()
+        if not raw or not raw.startswith("/"):
             raise ValueError(f"Agent HOME must be a non-root absolute path: {home!r}")
+        if ".." in posixpath.normpath(raw).split("/") or ".." in raw.split("/"):
+            raise ValueError(f"Agent HOME must not contain parent traversal: {home!r}")
+        clean = posixpath.normpath(raw)
+        trusted_root = posixpath.normpath(self.host_home)
+        if clean != trusted_root and not clean.startswith(trusted_root + "/"):
+            raise ValueError(
+                f"Agent HOME {clean!r} must reside under trusted home root {trusted_root!r} "
+                "(paths outside the home root may be masked by guest tmpfs mounts)"
+            )
         if not self._dashboard_enabled or not self._sandbox_token:
             raise RuntimeError("Dashboard capture must be enabled before preparing a managed agent HOME")
         raytace_dir = f"{clean}/.raytace"
         token_path = f"{raytace_dir}/sandbox-token"
-        self.transport.write_bytes(token_path, (self._sandbox_token + "\n").encode("utf-8"))
-        cmd = (
+        prep_cmd = (
             f"set -eu; "
+            f"test ! -L {shlex.quote(clean)}; "
             f"install -d -m 755 -o 1000 -g 1000 {shlex.quote(clean)}; "
+            f"test ! -L {shlex.quote(raytace_dir)}; "
             f"install -d -m 700 -o 1000 -g 1000 {shlex.quote(raytace_dir)}; "
+            f"test ! -L {shlex.quote(token_path)}"
+        )
+        prep_res = self.transport.run_host(prep_cmd, as_root=True, timeout=30)
+        if prep_res.exit_code != 0:
+            raise RuntimeError(
+                f"Failed preparing protected .raytace directory for sandbox-token under agent HOME {clean} (rc={prep_res.exit_code}): {prep_res.stderr}"
+            )
+        self.transport.write_bytes(token_path, (self._sandbox_token + "\n").encode("utf-8"))
+        verify_cmd = (
+            f"set -eu; "
+            f"test ! -L {shlex.quote(raytace_dir)}; "
+            f"test ! -L {shlex.quote(token_path)}; "
             f"chown 1000:1000 {shlex.quote(raytace_dir)} {shlex.quote(token_path)}; "
             f"chmod 700 {shlex.quote(raytace_dir)}; "
             f"chmod 600 {shlex.quote(token_path)}; "
             f"test -s {shlex.quote(token_path)}"
         )
-        res = self.transport.run_host(cmd, as_root=True, timeout=30)
+        res = self.transport.run_host(verify_cmd, as_root=True, timeout=30)
         if res.exit_code != 0:
             raise RuntimeError(
                 f"Failed to verify sandbox-token for agent HOME {clean} (rc={res.exit_code}): {res.stderr}"
             )
+        if verify_in_guest:
+            guest_check = self._exec(
+                f"test -r {shlex.quote(token_path)} && test -s {shlex.quote(token_path)}",
+                session_only=True,
+                call_id="verify_agent_home",
+                env={"HOME": clean},
+                user="1000:1000",
+                timeout=30,
+            )
+            if guest_check.exit_code != 0:
+                raise RuntimeError(
+                    f"Guest UID 1000 cannot read sandbox-token under HOME {clean} (rc={guest_check.exit_code}): {guest_check.stderr}"
+                )
+        self._prepared_agent_homes.add(clean)
 
     def pull_evidence_db(
         self,
@@ -642,8 +704,26 @@ PY
         self.last_export_status = None
         if not self._dashboard_enabled:
             raise RuntimeError("Call enable_dashboard_capture() before running Claude to produce evidence.db")
+
+        out = Path(dest_dir).resolve()
+        if not include_secrets:
+            stale = [name for name in ("api-token", "sandboxes.json") if (out / name).exists() or (out / name).is_symlink()]
+            if stale:
+                raise ValueError(
+                    f"Destination directory {out} contains stale credential artifacts {stale}; "
+                    "use a clean directory for default secret-free export or pass include_secrets=True"
+                )
+        if not out.exists():
+            out.mkdir(parents=True, mode=0o700, exist_ok=True)
+            os.chmod(out, 0o700)
+
         if settle_seconds > 0:
             time.sleep(settle_seconds)
+
+        export_tag = uuid.uuid4().hex[:12]
+        tmp_ev = f"/tmp/raytrace-export-evidence.db.{export_tag}"
+        tmp_rt = f"/tmp/raytrace-export-runtime.db.{export_tag}"
+        agent_homes_json = json.dumps(sorted(self._prepared_agent_homes | {posixpath.normpath(self.host_home)}))
 
         # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
         merge_script = f"""
@@ -663,6 +743,7 @@ const status = await exportSandboxEvidence({{
   viewerBase: 'http://127.0.0.1:8798',
   bridgeBase: 'http://127.0.0.1:8799',
   transcriptsDir: '/var/lib/raytace/data/claude-code',
+  agentHomes: {agent_homes_json},
   fetchImpl: (url, init = {{}}) => {{
     const headers = String(url).startsWith('http://127.0.0.1:8798')
       ? {{ ...(init.headers || {{}}), authorization: `Bearer ${{vToken}}` }}
@@ -679,52 +760,51 @@ db.close();
 EOF
 
 python3 - <<'PY'
-import sqlite3
+import os, sqlite3
+os.umask(0o077)
 for src_p, dst_p in (
-    ('/var/lib/raytace/data/evidence.db', '/tmp/raytrace-export-evidence.db'),
-    ('{DB_PATH}', '/tmp/raytrace-export-runtime.db'),
+    ('/var/lib/raytace/data/evidence.db', {tmp_ev!r}),
+    ('{DB_PATH}', {tmp_rt!r}),
 ):
     src = sqlite3.connect(src_p)
     dst = sqlite3.connect(dst_p)
     src.backup(dst)
     dst.close()
     src.close()
+    os.chmod(dst_p, 0o600)
 PY
 """
-        res = self.transport.run_host(merge_script, as_root=True, timeout=60)
-        if res.exit_code != 0:
-            raise RuntimeError(f"pull_evidence_db merge failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
-        reports = [line.partition(":")[2] for line in res.stdout.splitlines() if line.startswith("EXPORT_STATUS:")]
-        if len(reports) != 1:
-            raise RuntimeError("Expected one EXPORT_STATUS record from the evidence merge")
-        try:
-            status = json.loads(reports[0])
-        except json.JSONDecodeError as exc:
-            raise RuntimeError("Malformed EXPORT_STATUS from the evidence merge") from exc
-        if not isinstance(status, dict) or not isinstance(status.get("complete"), bool):
-            raise RuntimeError("Invalid EXPORT_STATUS completion flag")
-        self.last_export_status = status
-        print(res.stdout.strip(), flush=True)
-
-        out = Path(dest_dir).resolve()
-        out.mkdir(parents=True, exist_ok=True)
         files = {
             "evidence_db": out / "evidence.db",
             "runtime_db": out / "runtime.db",
         }
         try:
-            files["evidence_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-evidence.db"))
-            files["runtime_db"].write_bytes(self.transport.read_bytes("/tmp/raytrace-export-runtime.db"))
+            res = self.transport.run_host(merge_script, as_root=True, timeout=60)
+            if res.exit_code != 0:
+                raise RuntimeError(f"pull_evidence_db merge failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
+            reports = [line.partition(":")[2] for line in res.stdout.splitlines() if line.startswith("EXPORT_STATUS:")]
+            if len(reports) != 1:
+                raise RuntimeError("Expected one EXPORT_STATUS record from the evidence merge")
+            try:
+                status = json.loads(reports[0])
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("Malformed EXPORT_STATUS from the evidence merge") from exc
+            if not isinstance(status, dict) or not isinstance(status.get("complete"), bool):
+                raise RuntimeError("Invalid EXPORT_STATUS completion flag")
+            self.last_export_status = status
+            print(res.stdout.strip(), flush=True)
+
+            self._write_private_file(files["evidence_db"], self.transport.read_bytes(tmp_ev))
+            self._write_private_file(files["runtime_db"], self.transport.read_bytes(tmp_rt))
             if include_secrets:
                 files["sandboxes_json"] = out / "sandboxes.json"
                 files["api_token"] = out / "api-token"
-                files["sandboxes_json"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/sandboxes.json"))
-                files["api_token"].write_bytes(self.transport.read_bytes("/var/lib/raytace/data/api-token"))
-                os.chmod(files["api_token"], 0o600)
+                self._write_private_file(files["sandboxes_json"], self.transport.read_bytes("/var/lib/raytace/data/sandboxes.json"))
+                self._write_private_file(files["api_token"], self.transport.read_bytes("/var/lib/raytace/data/api-token"))
         finally:
             try:
                 self.transport.run_host(
-                    "rm -f /tmp/raytrace-export-evidence.db /tmp/raytrace-export-runtime.db",
+                    f"rm -f {shlex.quote(tmp_ev)} {shlex.quote(tmp_rt)}",
                     as_root=True,
                     timeout=15,
                 )
@@ -741,6 +821,7 @@ PY
         call_id: str | None = None,
         env: dict[str, str] | None = None,
         model: str | None = None,
+        effort: str | None = None,
         max_turns: int = 10,
         timeout: int = 240,
         record_dashboard: bool = False,
@@ -756,6 +837,16 @@ PY
         Capture never expands caller permissions: bypass requires explicit per-invocation
         opt-in and never persists across subsequent calls.
         """
+        if effort is not None:
+            clean_effort = str(effort).strip().lower()
+            if clean_effort not in ("low", "medium", "high", "max"):
+                raise ValueError(f"Unsupported Claude effort level: {effort!r}")
+            env_effort = (env or {}).get("CLAUDE_CODE_EFFORT_LEVEL")
+            if env_effort is not None and str(env_effort).strip().lower() != clean_effort:
+                raise ValueError(
+                    f"Conflicting Claude effort settings: effort={effort!r} vs CLAUDE_CODE_EFFORT_LEVEL={env_effort!r}"
+                )
+            effort = clean_effort
         self.ensure_claude()
         if record_dashboard:
             self.enable_dashboard_capture()
@@ -785,6 +876,8 @@ PY
             args.extend(["--disallowedTools", ",".join(disallowed_tools)])
         if model:
             args.extend(["--model", model])
+        if effort:
+            args.extend(["--effort", effort])
         cmd = " ".join(shlex.quote(a) for a in args)
         return self._exec(
             cmd,

@@ -169,6 +169,48 @@ class TestMicroVMSecretHandling(unittest.TestCase):
                 "temporary export files must be cleaned even when IncompleteEvidenceError is raised",
             )
 
+    def test_pull_evidence_db_rejects_stale_secret_dir_and_enforces_0600_under_umask_022(self) -> None:
+        import os
+
+        old_umask = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tr1 = _ExportTransport()
+                sb = RayTraceSandbox(tr1)
+                sb._bootstrapped = True
+                sb._dashboard_enabled = True
+                files = sb.pull_evidence_db(tmp, settle_seconds=0, include_secrets=True)
+                for key in ("evidence_db", "runtime_db", "sandboxes_json", "api_token"):
+                    mode = files[key].stat().st_mode & 0o777
+                    self.assertEqual(mode, 0o600, f"{key} must be created 0600 under umask 022, got {oct(mode)}")
+
+                # Second default export to same directory must fail before any remote work
+                tr2 = _ExportTransport()
+                sb2 = RayTraceSandbox(tr2)
+                sb2._bootstrapped = True
+                sb2._dashboard_enabled = True
+                with self.assertRaisesRegex(ValueError, "stale credential"):
+                    sb2.pull_evidence_db(tmp, settle_seconds=0, include_secrets=False)
+                self.assertEqual(tr2.commands, [], "stale secret check must reject before running remote merge")
+        finally:
+            os.umask(old_umask)
+
+    def test_pull_evidence_db_cleans_scoped_temp_files_on_malformed_status_and_passes_agent_homes(self) -> None:
+        tr = _ExportTransport("EXPORT_STATUS: {not-json")
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb._dashboard_enabled = True
+        sb._prepared_agent_homes.update({"/home/agent/a", "/home/agent/b"})
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, "Malformed EXPORT_STATUS"):
+                sb.pull_evidence_db(tmp, settle_seconds=0)
+            rm_cmds = [c for c in tr.commands if c.startswith("rm -f ") and "/tmp/raytrace-export-evidence.db." in c]
+            self.assertEqual(len(rm_cmds), 1, f"cleanup must run on malformed status, got {tr.commands}")
+            merge_cmd = next(c for c in tr.commands if "exportSandboxEvidence" in c)
+            self.assertIn("agentHomes:", merge_cmd)
+            self.assertIn("/home/agent/a", merge_cmd)
+            self.assertIn("/home/agent/b", merge_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
