@@ -1388,7 +1388,8 @@ export function extractCommandTargets(command) {
           || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token))
           || (base === 'tar' && /^(-C)(.+)$/.exec(token))
           || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token))
-          || (base === 'unzip' && /^(-d)(.+)$/.exec(token));
+          || (base === 'unzip' && /^(-d)(.+)$/.exec(token))
+          || (base === 'sort' && /^(-[A-NP-Za-np-z]*o)(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
           gluedCurl = glued[2];
@@ -1401,7 +1402,7 @@ export function extractCommandTargets(command) {
       const effectiveToken = gluedCurl ?? token;
 
       const isKnownPathCmd = !effectiveToken.includes('<') && !effectiveToken.includes('>')
-        && (Boolean(COMMAND_VALUED_FLAGS[base]) || base === 'sed' || base === 'tar' || base === 'curl' || base === 'wget' || base === 'dd' || base === 'unzip');
+        && (Boolean(COMMAND_VALUED_FLAGS[base]) || base === 'sed' || base === 'tar' || base === 'curl' || base === 'wget' || base === 'dd' || base === 'unzip' || base === 'sort');
       if (!seenCommand && !tokenRedirect && (effectiveToken === base || (isKnownPathCmd && effectiveToken === cmd))) {
         seenCommand = true;
         prevFlag = null;
@@ -1467,6 +1468,11 @@ export function extractCommandTargets(command) {
       } else if (base === 'unzip') {
         if (/^(?:-d|--extract)(?:=|$)/.test(prevFlag ?? '') || effectiveToken.startsWith('--directory=')) curlOp = 'write';
         else curlOp = 'read';
+      } else if (base === 'sort') {
+        if (/^-[A-Za-z]*o$/.test(prevFlag ?? '') || prevFlag === '--output' || effectiveToken.startsWith('--output=')) {
+          curlOp = 'write';
+          curlAllowBare = true;
+        }
       }
       prevFlag = null;
 
