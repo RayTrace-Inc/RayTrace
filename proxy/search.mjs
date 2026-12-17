@@ -110,6 +110,10 @@ export function pathsFromText(text, out = new Set()) {
     const p = match[1];
     const nextChar = input[match.index + match[0].length] ?? '';
     if (nextChar === '/' || p.startsWith('/dev/')) continue;
+    const anchored = p.startsWith('/') || p.startsWith('~/') || p.startsWith('./')
+      || p.startsWith('../') || /^\.[\w@+~-]+\//.test(p);
+    const lastSeg = p.slice(p.lastIndexOf('/') + 1);
+    if (!anchored && !/[^.]\.[a-z0-9@+~-]+$/i.test(lastSeg)) continue;
     const before = input.slice(Math.max(0, match.index - 256), match.index);
     if (/(?:https?:\/\/\S*|https?:\/)$/i.test(before)) continue;
     if (p.includes('/')) out.add(p);

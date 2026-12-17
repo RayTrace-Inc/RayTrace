@@ -24,6 +24,7 @@ test('pathsFromText extracts anchored extensionless paths and dotfiles without m
   );
   assert.deepEqual([...pathsFromText('GET https://api.github.com/repos/org/repo; echo v1.2')], []);
   assert.deepEqual([...pathsFromText('cmd 2>/dev/null; ls /tmp; cp a.txt /var/log/; find / -not -path "*/node_modules/*"')], []);
+  assert.deepEqual([...pathsFromText('git checkout feature/x; sed s/a/b/g f; echo "and/or" yes/no 1/2 3/4/5; git log origin/main..HEAD; kubectl get pods/foo')], []);
   assert.deepEqual([...pathsFromText('scp ssh host:/srv/data/f.txt ./out.log')], ['/srv/data/f.txt', './out.log']);
 
   const b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.repeat(3200);
