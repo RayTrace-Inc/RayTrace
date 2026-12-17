@@ -98,14 +98,14 @@ function splitClaimFlags(trace) {
 
 function executionOutcome(v) {
   const executed = v.status === 'not_executed' ? false
-    : (['completed', 'executed', 'failed', 'join_pending'].includes(v.status) || v.kernel_confirmed || typeof v.exit_code === 'number') ? true : null;
+    : (['completed', 'executed', 'failed', 'killed', 'join_pending'].includes(v.status) || v.kernel_confirmed || typeof v.exit_code === 'number') ? true : null;
   // Only a failed test/build/install runner descendant fails the call; harmless
   // non-zero children (`which`, `grep`, compiler probes) leave a passing run clean.
   const failedChild = (Array.isArray(v.descendants) ? v.descendants : [])
     .find((child) => isFailedTestDescendant(child) || isFailedBuildDescendant(child));
   let succeeded = null;
   if (executed === true) {
-    if (v.status === 'failed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0) || failedChild) succeeded = false;
+    if (v.status === 'failed' || v.status === 'killed' || Boolean(v.error) || (typeof v.exit_code === 'number' && v.exit_code !== 0) || failedChild) succeeded = false;
     else if (v.exit_code === 0 || (v.kind !== 'command' && v.status === 'completed')) succeeded = true;
   }
   return { executed, succeeded };
