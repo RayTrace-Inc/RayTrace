@@ -1383,6 +1383,21 @@ export function extractCommandTargets(command) {
       }
 
       let gluedCurl = null;
+      if (base === 'sed' && !tokenObj.quoted && token.startsWith('-') && token.includes('=')) {
+        if (token.startsWith('--expression=')) {
+          sedScriptPending = false;
+          prevFlag = null;
+          continue;
+        }
+        if (token.startsWith('--in-place=')) {
+          prevFlag = null;
+          continue;
+        }
+        if (token.startsWith('--file=')) {
+          sedScriptPending = false;
+          prevFlag = '--file';
+        }
+      }
       if (!tokenObj.quoted && token.startsWith('-') && !token.includes('=')) {
         const glued = (base === 'curl' && /^(-[sSLfIkvi46]*[oTdFcKb])(.+)$/.exec(token))
           || (base === 'wget' && /^(-[qnvNck]*[oOPi])(.+)$/.exec(token))
