@@ -20,13 +20,15 @@ export function fileEditClaims(text) {
   // The verb may be wrapped in Markdown emphasis, as in "**Updated** `x`".
   // Restricting the prefix keeps passive prose ("the file was updated") and
   // negations ("I did not update") out without a separate guard.
-  const pattern = /(?:^|[.!?]\s+)\s*(?:[-*+>]\s*|\d+[.)]\s*)?(?:\[[ xX]\]\s*)?(?:(?:I|we)(?:['’](?:ve|m|d))?(?:\s+(?:have|has|had|also|just|already|recently|successfully|then|finally|next))*\s+)?(?:\*\*|__|\*|_)?\b(updated|edited|modified|changed|created|added|wrote|removed|deleted|patched|refactored|rewrote|overwrote|replaced|fixed)\b(?:\*\*|__|\*|_)?\s+(?:(?:the\s+)?(?:following\s+)?files?\s*:?\s*)?((?:`[^`\n]+`(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)`[^`\n]+`)*))/gim;
+  const pattern = /(?:^|[.!?]\s+)\s*(?:[-*+>]\s*|\d+[.)]\s*)?(?:\[[ xX]\]\s*)?(?:(?:I|we)(?:['’](?:ve|d(?!(?:\s+\w+)*\s+have\b)))?(?:\s+(?:have|has|had|also|just|already|recently|successfully|then|finally|next))*\s+)?(?:\*\*|__|\*|_)?\b(updated|edited|modified|changed|created|added|wrote|removed|deleted|patched|refactored|rewrote|overwrote|replaced|fixed)\b(?:\*\*|__|\*|_)?\s+(?:(?:the\s+)?(?:following\s+)?files?\s*:?\s*)?((?:`[^`\n]+`(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)`[^`\n]+`)*))/gim;
   for (const match of text.matchAll(pattern)) {
     // The rest of this sentence can turn an apparent claim into a question
     // or a conditional; do not present those as completed edits.
-    const tail = text.slice(match.index + match[0].length).split('\n', 1)[0];
+    const rest = text.slice(match.index + match[0].length);
+    const blockEnd = rest.search(/\r?\n\s*(?:\r?\n|[-*+>]\s|\d+[.)]\s|#{1,6}\s)/);
+    const tail = blockEnd === -1 ? rest : rest.slice(0, blockEnd);
     const end = tail.search(/[.!?](?:\s|$)/);
-    const suffix = end === -1 ? tail : tail.slice(0, end + 1);
+    const suffix = (end === -1 ? tail : tail.slice(0, end + 1)).replace(/`[^`\n]*`/g, ' ');
     if (/\?|\b(?:if|unless|when|whenever|whether|would|could|should|might|may|will|plan|planned|intend|intended|hope|once)\b/i.test(suffix)) continue;
     for (const quoted of match[2].matchAll(/`([^`\n]+)`/g)) {
       const path = quoted[1].trim();
@@ -88,8 +90,11 @@ function snapshotSummary(evidence) {
 /** Relative snapshot paths are workspace-relative and must match exactly.
  * An absolute runtime path may include the workspace prefix, so allow its
  * whole-segment suffix to match a relative claim. */
-const isObserved = (claimed, observed) => observed.some((file) => file === claimed
-  || (/^(?:\/|[A-Za-z]:[\\/])/.test(file) && file.endsWith(`/${claimed}`)));
+const isObserved = (claimed, observed) => observed.some((file) => {
+  if (file === claimed) return true;
+  const slashFile = file.replace(/\\/g, '/');
+  return /^(?:\/|[A-Za-z]:\/)/.test(slashFile) && slashFile.endsWith(`/${claimed}`);
+});
 
 /**
  * Paths a model said it edited that the evidence does not support.
