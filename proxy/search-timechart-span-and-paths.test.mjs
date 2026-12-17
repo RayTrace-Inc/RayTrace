@@ -25,4 +25,11 @@ test('pathsFromText extracts anchored extensionless paths and dotfiles without m
   assert.deepEqual([...pathsFromText('GET https://api.github.com/repos/org/repo; echo v1.2')], []);
   assert.deepEqual([...pathsFromText('cmd 2>/dev/null; ls /tmp; cp a.txt /var/log/; find / -not -path "*/node_modules/*"')], []);
   assert.deepEqual([...pathsFromText('scp ssh host:/srv/data/f.txt ./out.log')], ['/srv/data/f.txt', './out.log']);
+
+  const b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.repeat(3200);
+  const t0 = performance.now();
+  pathsFromText(`echo ${b64} | base64 -d`);
+  pathsFromText('a/'.repeat(20_000));
+  pathsFromText('/'.repeat(20_000));
+  assert.ok(performance.now() - t0 < 50);
 });

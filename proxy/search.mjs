@@ -102,13 +102,16 @@ export function extractFilePaths(value, out = new Set(), depth = 0) {
 /** Path-like tokens in free text (a Bash command naming src/parser.js),
  * so file: works for shell tools too, not only file-tool arguments. */
 export function pathsFromText(text, out = new Set()) {
-  const input = String(text ?? '');
-  const pathPattern = /(?<!https?:\/\/\S*)(?<!https?:\/)(?<![/\w.-])((?:(?:\.?\.?\/|~\/)?(?:[\w.@+~-]+\/)+|\.{1,2}\/)[\w@+~-]+(?:\.[\w@+~-]+)+|(?:~\/|\.{1,2}\/)(?:[\w.@+~-]+\/)*\.?[\w@+~-]+(?:\.[\w@+~-]+)*|\/(?:[\w.@+~-]+\/)+\.?[\w@+~-]+(?:\.[\w@+~-]+)*|(?:\.[\w@+~-]+\/)+[\w@+~-]+(?:\.[\w@+~-]+)*)\b/gi;
+  let input = String(text ?? '');
+  if (input.length > 20_000) input = input.slice(0, 20_000);
+  const pathPattern = /(?<![/\w.-])((?:~|\.{1,2}|\/[\w.@+~-]+|[\w.@+~-]+)(?:\/[\w.@+~-]+)+)\b/gi;
   for (const match of input.matchAll(pathPattern)) {
     if (out.size > 40) break;
     const p = match[1];
     const nextChar = input[match.index + match[0].length] ?? '';
     if (nextChar === '/' || p.startsWith('/dev/')) continue;
+    const before = input.slice(Math.max(0, match.index - 256), match.index);
+    if (/(?:https?:\/\/\S*|https?:\/)$/i.test(before)) continue;
     if (p.includes('/')) out.add(p);
   }
   return out;
