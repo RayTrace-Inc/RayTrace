@@ -67,8 +67,34 @@ function commandOf(args, argsRaw) {
   const value = args ? (args.cmd ?? args.command ?? args.script) : null;
   if (Array.isArray(value)) {
     const parts = value.map(String);
-    const wrapped = /(^|\/)(ba|z)?sh$/.test(parts[0] || '') && /^-\w*c$/.test(parts[1] || '');
-    return (wrapped ? parts.slice(2) : parts).join(' ').trim();
+    let idx = 0;
+    while (idx < parts.length) {
+      const head = parts[idx].split('/').pop();
+      if (/^\w+=/.test(parts[idx])) { idx += 1; continue; }
+      if (head === 'env') {
+        idx += 1;
+        while (idx < parts.length && (parts[idx].startsWith('-') || /^\w+=/.test(parts[idx]))) {
+          const f = parts[idx++];
+          if (!f.includes('=') && (f === '-u' || f === '-C' || f === '--unset' || f === '--chdir') && idx < parts.length) idx += 1;
+        }
+        continue;
+      }
+      break;
+    }
+    if (/(^|\/)(?:ba|z|da|k|a)?sh$/i.test(parts[idx] || '')) {
+      for (let i = idx + 1; i < parts.length; i += 1) {
+        const arg = parts[i];
+        if (arg === '--') break;
+        if (!arg.startsWith('-') && !arg.startsWith('+')) break;
+        if (/^-[a-z]*c[a-z]*$/i.test(arg)) {
+          const next = parts[i + 1] === '--' ? i + 2 : i + 1;
+          if (next < parts.length) return parts.slice(next).join(' ').trim();
+          break;
+        }
+        if (/^[-+][a-z]*o$/i.test(arg) && i + 1 < parts.length) i += 1;
+      }
+    }
+    return parts.join(' ').trim();
   }
   if (typeof value === 'string') return value.trim();
   return !args && typeof argsRaw === 'string' ? argsRaw.trim() : '';
@@ -418,7 +444,10 @@ function programCategory(words) {
       const arg = args[i];
       if (arg === '--') break;
       if (!arg.startsWith('-') && !arg.startsWith('+')) break;
-      if (/^-\w*c$/.test(arg)) return args[i + 1] ? shellResult(args[i + 1]) : 'run';
+      if (/^-[a-z]*c[a-z]*$/i.test(arg)) {
+        const next = args[i + 1] === '--' ? i + 2 : i + 1;
+        return args[next] ? shellResult(args[next]) : 'run';
+      }
       if (/^[-+][a-z]*o$/i.test(arg) && i + 1 < args.length) i += 1;
     }
     return 'run';
