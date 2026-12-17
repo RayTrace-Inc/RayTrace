@@ -155,6 +155,11 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
   const updateTurn = q(`UPDATE agent_turns SET status = ?, ended_at_ms = MAX(COALESCE(ended_at_ms, started_at_ms), ?),
     final_response_sha = COALESCE(?, final_response_sha) WHERE id = ?`);
   const selectExchangeId = q('SELECT id FROM agent_exchanges WHERE id = ?');
+  const selectExchangeMeta = q('SELECT id, turn_id, session_id, started_at_ms, completed_at_ms, response_sha FROM agent_exchanges WHERE id = ?');
+  const updateGrowingExchange = q(`UPDATE agent_exchanges
+    SET completed_at_ms = MAX(completed_at_ms, ?), response_sha = ?, metrics_json = ?
+    WHERE id = ?`);
+  const selectExchangeCallIds = q('SELECT external_call_id FROM agent_tool_calls WHERE exchange_id = ?');
   const selectExchangeTurn = q('SELECT turn_id FROM agent_exchanges WHERE id = ? AND session_id = ?');
   const hasNewerExchange = q('SELECT 1 FROM agent_exchanges WHERE turn_id = ? AND started_at_ms > ? LIMIT 1');
   const insertExchange = q(`INSERT INTO agent_exchanges (id, turn_id, session_id, provider, model, started_at_ms, completed_at_ms,
@@ -462,8 +467,63 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     const proposals = cancelled ? []
       : output.map((item, index) => [item, index]).filter(([item]) => CALL_TYPES.test(item?.type || '') && callIdOf(item));
 
-    const answered = transaction(() => {
-      if (selectExchangeId.get(row.span_id)) return [];
+    const { answered, mutated } = transaction(() => {
+      const existing = selectExchangeMeta.get(row.span_id);
+      if (existing) {
+        const sessionId = ensureSession(row, startedMs);
+        if (existing.session_id !== sessionId) return { answered: [], mutated: false };
+        const existingCalls = new Set(selectExchangeCallIds.all(row.span_id).map((c) => c.external_call_id));
+        const proposalIds = new Set(proposals.map(([item]) => callIdOf(item)));
+        // Never overwrite a divergent prefix: every previously recorded call must still exist.
+        for (const callId of existingCalls) {
+          if (!proposalIds.has(callId)) return { answered: [], mutated: false };
+        }
+        const existingResponse = getPayload(existing.response_sha);
+        const existingOutput = Array.isArray(existingResponse?.output)
+          ? existingResponse.output
+          : Array.isArray(existingResponse?.content) ? existingResponse.content : [];
+        const newProposals = proposals.filter(([item]) => !existingCalls.has(callIdOf(item)));
+        const responseSha = putPayload(response);
+        const grew = output.length > existingOutput.length
+          || newProposals.length > 0
+          || (responseSha !== existing.response_sha && output.length >= existingOutput.length);
+
+        const answeredCalls = [];
+        for (const item of items) {
+          const chatResult = item?.role === 'tool' && typeof item.tool_call_id === 'string' && item.tool_call_id;
+          const resultId = chatResult || item?.call_id || item?.tool_use_id;
+          const kind = chatResult ? 'tool_result' : item?.type;
+          const nestedResults = (item?.role === 'user' && Array.isArray(item.content))
+            ? item.content.filter((part) => TOOL_RESULT_KINDS.includes(part?.type) && (part?.tool_use_id || part?.call_id))
+            : [];
+          if (nestedResults.length) {
+            for (const part of nestedResults) {
+              const nestedId = part.tool_use_id || part.call_id;
+              const call = selectAnsweredCall.get(nestedId, sessionId, startedMs, part.status !== 'in_progress' || part.is_error === true ? 1 : 0);
+              if (call) { setReportedResult.run(putPayload(part), call.id); answeredCalls.push(call.id); }
+            }
+          } else if (resultId && TOOL_RESULT_KINDS.includes(kind)) {
+            const call = selectAnsweredCall.get(resultId, sessionId, startedMs, item.status !== 'in_progress' || item.is_error === true ? 1 : 0);
+            if (call) { setReportedResult.run(putPayload(item), call.id); answeredCalls.push(call.id); }
+          }
+        }
+
+        if (!grew && !answeredCalls.length) return { answered: [], mutated: false };
+        if (grew) {
+          updateGrowingExchange.run(completedMs, responseSha, asJson(row.metrics), row.span_id);
+          for (const [item, outputIndex] of newProposals) {
+            insertToolCall.run(randomUUID(), row.span_id, callIdOf(item), outputIndex, item.name ?? item.function?.name ?? 'tool',
+              putPayload(item.arguments ?? item.input ?? item.function?.arguments ?? null), completedMs);
+          }
+          if (existing.turn_id && !hasNewerExchange.get(existing.turn_id, existing.started_at_ms)) {
+            const failed = Number(row.response?.status) >= 400 || response?.status === 'failed';
+            const status = cancelled ? 'cancelled' : failed ? 'failed' : proposals.length ? 'active' : 'completed';
+            updateTurn.run(status, completedMs, status === 'completed' ? responseSha : null, existing.turn_id);
+          }
+        }
+        return { answered: answeredCalls, mutated: true };
+      }
+
       const sessionId = ensureSession(row, startedMs);
       const turnId = resolveTurn(sessionId, row, request, startedMs);
       const responseSha = putPayload(response);
@@ -513,10 +573,10 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         const status = cancelled ? 'cancelled' : failed ? 'failed' : proposals.length ? 'active' : 'completed';
         if (!cancelled || !hasNewerExchange.get(turnId, startedMs)) updateTurn.run(status, completedMs, status === 'completed' ? responseSha : null, turnId);
       }
-      return answeredCalls;
+      return { answered: answeredCalls, mutated: true };
     });
     for (const callId of answered) checkReported({ toolCallId: callId });
-    indexGuarded(() => { indexExchange(row.span_id); for (const callId of answered) indexCall(callId); });
+    if (mutated) indexGuarded(() => { indexExchange(row.span_id); for (const callId of answered) indexCall(callId); });
   }
 
   // Rebuild the capture-time row shape the dashboard and lab consume.
@@ -1127,30 +1187,83 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     },
     recordToolResult(externalCallId, resultItem, { exchangeId, sessionId } = {}) {
       if (!externalCallId || !resultItem || (!exchangeId && !sessionId)) return null;
-      let sql = `SELECT c.id FROM agent_tool_calls c
-        JOIN agent_exchanges e ON e.id = c.exchange_id
-        JOIN agent_sessions s ON s.id = e.session_id
-        WHERE c.external_call_id = ? AND (c.reported_result_sha IS NULL OR (? AND EXISTS
+      const canReplaceInProgress = resultItem.status !== 'in_progress' || resultItem.is_error === true ? 1 : 0;
+      const baseWhere = `WHERE c.external_call_id = ? AND (c.reported_result_sha IS NULL OR (? AND EXISTS
           (SELECT 1 FROM agent_payloads p WHERE p.sha = c.reported_result_sha
             AND json_extract(p.content, '$.status') = 'in_progress'
             AND COALESCE(json_extract(p.content, '$.is_error'), 0) != 1)))`;
-      const params = [externalCallId, resultItem.status !== 'in_progress' || resultItem.is_error === true ? 1 : 0];
+      let call = null;
       if (exchangeId) {
-        sql += ' AND c.exchange_id = ?';
-        params.push(exchangeId);
+        call = q(`SELECT c.id FROM agent_tool_calls c
+          JOIN agent_exchanges e ON e.id = c.exchange_id
+          JOIN agent_sessions s ON s.id = e.session_id
+          ${baseWhere} AND c.exchange_id = ?
+          ORDER BY e.started_at_ms DESC LIMIT 1`).get(externalCallId, canReplaceInProgress, exchangeId);
       } else {
-        const scope = sessionScopeWhere(sessionId);
-        sql += ` AND ${scope.sql}`;
-        params.push(...scope.params);
+        // Prefer exact external_session_id match before falling back to sandbox-wide compound lookup.
+        call = q(`SELECT c.id FROM agent_tool_calls c
+          JOIN agent_exchanges e ON e.id = c.exchange_id
+          JOIN agent_sessions s ON s.id = e.session_id
+          ${baseWhere} AND s.external_session_id = ?
+          ORDER BY e.started_at_ms DESC LIMIT 1`).get(externalCallId, canReplaceInProgress, sessionId);
+        if (!call) {
+          const scope = sessionScopeWhere(sessionId);
+          const candidates = q(`SELECT c.id, e.session_id FROM agent_tool_calls c
+            JOIN agent_exchanges e ON e.id = c.exchange_id
+            JOIN agent_sessions s ON s.id = e.session_id
+            ${baseWhere} AND ${scope.sql}
+            ORDER BY e.started_at_ms DESC`).all(externalCallId, canReplaceInProgress, ...scope.params);
+          const distinctSessions = new Set(candidates.map((row) => row.session_id));
+          // Refuse ambiguous sandbox-wide attachment when multiple sessions share the same external_call_id.
+          if (distinctSessions.size === 1) call = candidates[0];
+        }
       }
-      sql += ' ORDER BY e.started_at_ms DESC LIMIT 1';
-      const call = q(sql).get(...params);
       if (!call) return null;
       const payloadSha = putPayload(redactor.redactValue(resultItem).value);
       setReportedResult.run(payloadSha, call.id);
       checkReported({ toolCallId: call.id });
       indexGuarded(() => indexCall(call.id));
       return call.id;
+    },
+    exportCoverageSummary(projectId) {
+      if (!projectId) return null;
+      const scope = sessionScopeWhere(projectId);
+      const callRows = q(`SELECT c.external_call_id, c.reported_result_sha, p.sha AS payload_sha
+        FROM agent_tool_calls c
+        JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
+        LEFT JOIN agent_payloads p ON p.sha = c.reported_result_sha
+        WHERE ${scope.sql}
+        ORDER BY c.proposed_at_ms, c.id`).all(...scope.params);
+      let linked = 0;
+      let missing = 0;
+      let unresolvedPayloads = 0;
+      const unlinkedCallIds = [];
+      for (const row of callRows) {
+        if (row.reported_result_sha == null) {
+          missing += 1;
+          if (unlinkedCallIds.length < 20) unlinkedCallIds.push(row.external_call_id);
+        } else if (row.payload_sha == null) {
+          unresolvedPayloads += 1;
+          if (unlinkedCallIds.length < 20) unlinkedCallIds.push(row.external_call_id);
+        } else {
+          linked += 1;
+        }
+      }
+      const turnRow = q(`SELECT COUNT(*) AS total,
+          SUM(CASE WHEN t.status = 'active' THEN 1 ELSE 0 END) AS active
+        FROM agent_turns t
+        JOIN agent_sessions s ON s.id = t.session_id
+        WHERE ${scope.sql}`).get(...scope.params);
+      return {
+        toolCallsCaptured: callRows.length,
+        toolResultsLinked: linked,
+        missingToolResults: missing,
+        unresolvedResultPayloads: unresolvedPayloads,
+        unlinkedCallIds,
+        totalTurns: turnRow?.total ?? 0,
+        activeTurns: turnRow?.active ?? 0,
+      };
     },
     getCallAssessment(key) { return fromJson(q('SELECT body_json FROM call_assessments WHERE key = ?').get(key)?.body_json ?? null); },
     putCallAssessment(key, callId, model, value) {

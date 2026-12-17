@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
@@ -158,6 +158,8 @@ export async function exportSandboxEvidence({
   containerId,
   projectId,
   sessionName = 'sandbox',
+  agentHomes = [],
+  bridgeTimeoutMs = 10_000,
   maxFactPages = 500,
   maxPolls = 500,
   maxStagnantPolls = 3,
@@ -320,65 +322,199 @@ export async function exportSandboxEvidence({
   let bridgeStatus = null;
   if (bridgeBase) {
     try {
-      const res = await fetchImpl(`${bridgeBase.replace(/\/+$/, '')}/raytace/identity`);
+      const init = typeof AbortSignal?.timeout === 'function' && bridgeTimeoutMs > 0
+        ? { signal: AbortSignal.timeout(bridgeTimeoutMs) }
+        : {};
+      const res = await fetchImpl(`${bridgeBase.replace(/\/+$/, '')}/raytace/identity`, init);
       if (!res || !res.ok) {
         const detail = `HTTP ${res?.status ?? 'unknown'}`;
         bridgeStatus = { healthy: false, reason: 'bridge_unavailable', detail };
         recordExportIssue('bridge_unavailable', detail);
       } else {
-        bridgeStatus = { healthy: true, reason: null, detail: null };
+        let identity = null;
+        if (typeof res.json === 'function') {
+          try { identity = await res.json(); } catch { identity = null; }
+        }
+        if (identity && typeof identity === 'object' && 'service' in identity && identity.service !== 'raytrace-bridge') {
+          const detail = `unexpected service=${String(identity.service)}`;
+          bridgeStatus = { healthy: false, reason: 'bridge_wrong_service', detail };
+          recordExportIssue('bridge_wrong_service', detail);
+        } else {
+          bridgeStatus = { healthy: true, reason: null, detail: null };
+        }
       }
     } catch (error) {
+      const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timeout|aborted/i.test(String(error?.message ?? ''));
+      const reason = timedOut ? 'bridge_timeout' : 'bridge_unavailable';
       const detail = error?.message ?? 'bridge check threw';
-      bridgeStatus = { healthy: false, reason: 'bridge_unavailable', detail };
-      recordExportIssue('bridge_unavailable', detail);
+      bridgeStatus = { healthy: false, reason, detail };
+      recordExportIssue(reason, detail);
     }
   }
 
-  let transcriptStatus = null;
-  if (transcriptsDir && projectId) {
-    const dir = join(transcriptsDir, projectId);
-    let scanned = 0;
-    let finalized = 0;
-    const errors = [];
-    if (existsSync(dir)) {
-      const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  // Collect best available transcript file per Claude agentSessionId across both
+  // the proxy's transcript cache (transcriptsDir/<projectId>) and guest agentHomes.
+  // When both exist, prefer the fuller file on disk so dropped Stop/PostToolUse hooks
+  // cannot leave truncated tails missing final tool_result or end_turn lines.
+  const discoveredTranscripts = new Map();
+  const considerTranscript = (agentSessionId, filePath, source) => {
+    try {
+      const size = statSync(filePath).size;
+      const prev = discoveredTranscripts.get(agentSessionId);
+      if (!prev || size > prev.size) {
+        discoveredTranscripts.set(agentSessionId, { filePath, size, source });
+      }
+    } catch { /* unreadable or vanished */ }
+  };
+  const scanClaudeProjectsDir = (homeDir) => {
+    const projectsRoot = join(homeDir, '.claude', 'projects');
+    if (!existsSync(projectsRoot)) return;
+    let projectDirs = [];
+    try { projectDirs = readdirSync(projectsRoot, { withFileTypes: true }); } catch { return; }
+    for (const pdir of projectDirs) {
+      if (!pdir.isDirectory()) continue;
+      const fullProjectDir = join(projectsRoot, pdir.name);
+      let entries = [];
+      try { entries = readdirSync(fullProjectDir, { withFileTypes: true }); } catch { continue; }
       for (const entry of entries) {
         if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-        scanned += 1;
-        const agentSessionId = entry.name.slice(0, -'.jsonl'.length);
-        const sessionKey = formatSandboxSessionId(projectId, agentSessionId);
-        const filePath = join(dir, entry.name);
-        try {
-          const lines = parseTranscript(readFileSync(filePath, 'utf8'));
-          const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
-          const existing = db.recordedSpanIdsForSession ? db.recordedSpanIdsForSession(sessionKey) : new Set();
-          let added = 0;
-          for (const row of rows) {
-            if (!existing.has(row.span_id)) added += 1;
-            db.recordExchange({
-              ...row,
-              request: { ...row.request, payload: redact(row.request.payload) },
-              response: { ...row.response, payload: redact(row.response.payload) },
-            });
-          }
-          for (const [callId, item] of toolResultsFromTranscript(lines)) {
-            db.recordToolResult?.(callId, item, { sessionId: sessionKey });
-          }
-          await attributeLateProcesses(db, sessionKey);
-          if (added > 0) finalized += 1;
-        } catch (error) {
-          const detail = `${entry.name}: ${error?.message ?? error}`;
-          errors.push(detail);
-          recordExportIssue('transcript_finalize_failed', detail);
+        considerTranscript(entry.name.slice(0, -'.jsonl'.length), join(fullProjectDir, entry.name), 'agent_home');
+      }
+    }
+  };
+
+  let transcriptStatus = null;
+  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0)));
+  if (hasTranscriptSources) {
+    if (transcriptsDir) {
+      const dir = join(transcriptsDir, projectId);
+      if (existsSync(dir)) {
+        const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of entries) {
+          if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+          considerTranscript(entry.name.slice(0, -'.jsonl'.length), join(dir, entry.name), 'proxy_cache');
         }
       }
     }
-    transcriptStatus = { scanned, finalized, errors };
+    if (Array.isArray(agentHomes)) {
+      for (const homeRoot of agentHomes) {
+        if (!homeRoot || !existsSync(homeRoot)) continue;
+        scanClaudeProjectsDir(homeRoot);
+        let subdirs = [];
+        try { subdirs = readdirSync(homeRoot, { withFileTypes: true }); } catch { subdirs = []; }
+        for (const sub of subdirs) {
+          if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
+          scanClaudeProjectsDir(join(homeRoot, sub.name));
+        }
+      }
+    }
+
+    let scanned = 0;
+    let finalized = 0;
+    let updated = 0;
+    let resultsLinked = 0;
+    const errors = [];
+    const sortedSessions = [...discoveredTranscripts.keys()].sort((a, b) => a.localeCompare(b));
+    for (const agentSessionId of sortedSessions) {
+      const { filePath } = discoveredTranscripts.get(agentSessionId);
+      scanned += 1;
+      const sessionKey = formatSandboxSessionId(projectId, agentSessionId);
+      try {
+        const lines = parseTranscript(readFileSync(filePath, 'utf8'));
+        const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
+        const existing = db.recordedSpanIdsForSession ? db.recordedSpanIdsForSession(sessionKey) : new Set();
+        const beforeCalls = db.exportCoverageSummary ? db.exportCoverageSummary(sessionKey).toolCallsCaptured : 0;
+        let added = 0;
+        for (const row of rows) {
+          if (!existing.has(row.span_id)) added += 1;
+          db.recordExchange({
+            ...row,
+            request: { ...row.request, payload: redact(row.request.payload) },
+            response: { ...row.response, payload: redact(row.response.payload) },
+          });
+        }
+        let linkedHere = 0;
+        for (const [callId, item] of toolResultsFromTranscript(lines)) {
+          if (db.recordToolResult?.(callId, item, { sessionId: sessionKey })) linkedHere += 1;
+        }
+        resultsLinked += linkedHere;
+        const afterCalls = db.exportCoverageSummary ? db.exportCoverageSummary(sessionKey).toolCallsCaptured : beforeCalls;
+        await attributeLateProcesses(db, sessionKey);
+        if (added > 0) finalized += 1;
+        else if (afterCalls > beforeCalls || linkedHere > 0) updated += 1;
+      } catch (error) {
+        const detail = `${agentSessionId}.jsonl: ${error?.message ?? error}`;
+        errors.push(detail);
+        recordExportIssue('transcript_finalize_failed', detail);
+      }
+    }
+    transcriptStatus = { scanned, finalized, updated, results_linked: resultsLinked, errors };
+  }
+
+  const cov = projectId && db.exportCoverageSummary ? db.exportCoverageSummary(projectId) : null;
+  if (cov) {
+    if (cov.missingToolResults > 0) {
+      recordExportIssue(
+        'missing_tool_results',
+        `${cov.missingToolResults}/${cov.toolCallsCaptured} tool calls lack reported_result_sha (${cov.unlinkedCallIds.join(', ')})`,
+      );
+    }
+    if (cov.unresolvedResultPayloads > 0) {
+      recordExportIssue(
+        'unresolved_result_payloads',
+        `${cov.unresolvedResultPayloads} tool call results reference missing agent_payloads rows`,
+      );
+    }
   }
 
   const finalState = progressState.get(containerId) ?? { cursor: 0, latest: 0, unavailable: true };
+  const coverage = {
+    runtime_events: {
+      state: eventsComplete ? 'complete' : 'incomplete',
+      cursor: finalState.cursor,
+      latest: finalState.latest,
+    },
+    facts: {
+      state: lastFactsResult.complete ? 'complete' : 'incomplete',
+      cursor: factCursors.get(containerId) ?? 0,
+      latest: lastFactsResult.latest ?? null,
+    },
+    bridge: bridgeStatus
+      ? { state: bridgeStatus.healthy ? 'healthy' : 'unhealthy', reason: bridgeStatus.reason }
+      : { state: 'not_applicable' },
+    transcripts: transcriptStatus
+      ? {
+          state: transcriptStatus.errors.length > 0
+            ? 'incomplete'
+            : (transcriptStatus.scanned > 0 ? 'complete' : 'not_applicable'),
+          scanned: transcriptStatus.scanned,
+          finalized: transcriptStatus.finalized,
+          updated: transcriptStatus.updated,
+        }
+      : { state: 'not_applicable' },
+    tool_calls: cov ? { captured: cov.toolCallsCaptured } : { captured: 0 },
+    tool_results: cov
+      ? {
+          expected: cov.toolCallsCaptured,
+          linked: cov.toolResultsLinked,
+          missing: cov.missingToolResults,
+          unresolved_payloads: cov.unresolvedResultPayloads,
+          state: cov.toolCallsCaptured === 0
+            ? 'not_applicable'
+            : (cov.missingToolResults === 0 && cov.unresolvedResultPayloads === 0 ? 'complete' : 'incomplete'),
+        }
+      : { expected: 0, linked: 0, missing: 0, unresolved_payloads: 0, state: 'not_applicable' },
+    turns: cov
+      ? {
+          total: cov.totalTurns,
+          active: cov.activeTurns,
+          state: cov.totalTurns === 0 ? 'not_applicable' : (cov.activeTurns === 0 ? 'complete' : 'active'),
+        }
+      : { total: 0, active: 0, state: 'not_applicable' },
+  };
+
   return {
+    coverage_version: 2,
     complete: Boolean(
       eventsComplete
       && lastFactsResult.complete
@@ -402,6 +538,7 @@ export async function exportSandboxEvidence({
     },
     ...(bridgeStatus ? { bridge: bridgeStatus } : {}),
     ...(transcriptStatus ? { transcripts: transcriptStatus } : {}),
+    coverage,
     incomplete_reasons: incompleteReasons,
   };
 }
