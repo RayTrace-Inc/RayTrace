@@ -27,4 +27,13 @@ test('extractCommandTargets handles patch, sponge, awk -i inplace, and perl -pi 
   assert.deepEqual(extractCommandTargets('perl -pi -e "s/a/b/" app.js'), [
     { path: 'app.js', operation: 'write', fromCommand: true },
   ]);
+
+  assert.deepEqual(extractCommandTargets('patch -ifix.patch app.js'), [
+    { path: 'fix.patch', operation: 'read', fromCommand: true },
+    { path: 'app.js', operation: 'write', fromCommand: true },
+  ]);
+
+  assert.deepEqual(extractCommandTargets('patch -ofoo/.env'), [
+    { path: 'foo/.env', operation: 'write', fromCommand: true },
+  ]);
 });

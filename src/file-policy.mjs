@@ -1349,6 +1349,7 @@ export function extractCommandTargets(command) {
     const positional = [];
     const isPositionalCopy = base === 'cp' || base === 'mv' || base === 'install' || base === 'rsync' || base === 'ln';
     const rsyncDryRun = base === 'rsync' && expanded.some((t) => !t.quoted && (t.text === '--dry-run' || /^-[A-Za-z]*n/.test(t.text)));
+    const awkHasFileFlag = (base === 'awk' || base === 'gawk') && expanded.some((t) => t.text === '-f' || t.text.startsWith('--file='));
     const tarCreate = base === 'tar' && (expanded.some((t) => /^--create$/.test(t.text) || /^-[A-Za-z]*c/.test(t.text)) || /^[A-Za-z]*c[A-Za-z]*$/.test(rawArgs[0] ?? ''));
     const tarExtract = base === 'tar' && (expanded.some((t) => /^--(?:extract|get)$/.test(t.text) || /^-[A-Za-z]*x/.test(t.text)) || /^[A-Za-z]*x[A-Za-z]*$/.test(rawArgs[0] ?? ''));
     let pendingRedirectOp = null;
@@ -1413,7 +1414,7 @@ export function extractCommandTargets(command) {
           || (base === 'tar' && /^(-[A-Za-z]*f)(.+)$/.exec(token))
           || (base === 'unzip' && /^(-d)(.+)$/.exec(token))
           || (base === 'sort' && /^(-[A-NP-Za-np-z]*o)(.+)$/.exec(token))
-          || (base === 'patch' && /^(-[A-Za-z]*[io])(.+)$/.exec(token));
+          || (base === 'patch' && /^(-[A-HJ-NP-Za-hj-np-z]*[io])(.+)$/.exec(token));
         if (glued) {
           prevFlag = glued[1];
           gluedCurl = glued[2];
@@ -1423,7 +1424,7 @@ export function extractCommandTargets(command) {
           if ((base === 'awk' || base === 'gawk') && (token === '-f' || token === '-i' || token === '-F')) {
             inlineScriptPending = false;
           } else if ((base === 'awk' || base === 'gawk') && !token.startsWith('--')) {
-            inlineScriptPending = !expanded.some((t) => t.text === '-f' || t.text.startsWith('--file='));
+            inlineScriptPending = !awkHasFileFlag;
           }
           prevFlag = (base === 'sed' && token !== '-e' && token !== '-f') ? null : token;
           continue;
@@ -1437,7 +1438,7 @@ export function extractCommandTargets(command) {
         seenCommand = true;
         prevFlag = null;
         if (base === 'awk' || base === 'gawk') {
-          inlineScriptPending = !expanded.some((t) => t.text === '-f' || t.text.startsWith('--file='));
+          inlineScriptPending = !awkHasFileFlag;
         }
         continue;
       }
