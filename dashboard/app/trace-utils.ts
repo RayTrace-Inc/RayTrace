@@ -124,8 +124,12 @@ function findToolResultEvent(events: TraceEvent[], callId: string, scope?: CallS
         }
       }
       for (let i = callIdx + 1; i < events.length; i += 1) {
-        if (events[i].title.startsWith('Tool result:') && rawCallId(events[i]) === callId) {
-          if (skip === 0) return events[i];
+        const ev = events[i];
+        if (ev.title.startsWith('Tool call:') && ev.exchange_id !== scope.exchange_id && rawCallId(ev) === callId) {
+          return undefined;
+        }
+        if (ev.title.startsWith('Tool result:') && rawCallId(ev) === callId) {
+          if (skip === 0) return ev;
           skip -= 1;
         }
       }

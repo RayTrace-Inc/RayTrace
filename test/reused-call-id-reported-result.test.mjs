@@ -79,3 +79,11 @@ test('scoreCall and storyFor use the selected call instead of the first call wit
   assert.equal(story.proposed, 'cat missing.txt');
   assert.equal(story.observed.some((line) => line.includes('failed (exit 1)')), true);
 });
+
+test('reportedResult does not steal a later exchange result when an earlier call with the same call_id went unanswered', () => {
+  const { trace, firstCall, secondCall } = makeTrace();
+  // Drop ex1's result so only ex2's call has a result
+  const eventsWithoutFirstResult = trace.events.filter((ev, idx) => idx !== 1);
+  assert.equal(reportedResult(eventsWithoutFirstResult, firstCall.call_id, firstCall).state, 'none');
+  assert.equal(reportedResult(eventsWithoutFirstResult, secondCall.call_id, secondCall).state, 'failed');
+});
