@@ -927,8 +927,11 @@ const FLAG_SECRETS = [
   // Samba: `-U user%password`; the user stays, the part after `%` is masked.
   { flag: '-U', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
   { flag: '--user', programs: /^(?:smbclient|rpcclient|smbcacls|smbget)$/, after: '%' },
-  // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`.
-  { flag: '-p', programs: /^(?:cf|oc)$/, needs: /^login$/, exact: true },
+  // Login CLIs: `cf login -p PASSWORD`, `oc login -u NAME -p PASSWORD`, `ibmcloud login -u NAME -p PASSWORD`.
+  { flag: '-p', programs: /^(?:cf|oc|ibmcloud)$/, needs: /^login$/, exact: true },
+  // CI/deploy CLI auth flags: `codecov -t TOKEN`, `netlify login --auth TOKEN`.
+  { flag: '-t', programs: /^codecov$/i, exact: true },
+  { flag: '--auth', programs: /^netlify$/i, exact: true },
   // `ssh-keygen -P OLD_PASSPHRASE` (an empty `-N ""` is too short to mask).
   { flag: '-P', programs: /^ssh-keygen$/, exact: true },
   // OpenLDAP clients bind with `-w PASSWORD`; ldappasswd also takes the old (`-a`) and new (`-s`) one.
@@ -1336,6 +1339,9 @@ const POSITIONAL_SECRETS = [
     if (w[0] === 'config' && w[1] === 'add-authtoken' && w[2] && !w[2].startsWith('$')) return [2];
     return [];
   } },
+  // `doppler configure set token TOKEN` and `circleci token TOKEN`.
+  { programs: /^doppler$/i, takesValue: /^(?:-p|--project|-c|--config|--scope)$/, find: (w) => (w[0] === 'configure' && w[1] === 'set' && w[2] === 'token' && w[3] && !w[3].startsWith('$') ? [3] : []) },
+  { programs: /^circleci$/i, takesValue: /^(?:--host|--token)$/, find: (w) => (w[0] === 'token' && w[1] && !w[1].startsWith('$') ? [1] : []) },
   // `redis-cli AUTH PASSWORD`, ACL `redis-cli AUTH USERNAME PASSWORD`, and
   // `redis-cli CONFIG SET requirepass|masterauth PASSWORD`.
   { programs: /^redis-cli$/, takesValue: /^(?:-h|-p|-s|-a|-n|-r|-i|-u|-d|-D|--user|--pass|--tls-ca-cert|--tls-cert|--tls-key|--cacertdir)$/, find: (w) => {
