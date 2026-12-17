@@ -306,7 +306,10 @@ export function evaluateEgress(policy, { host = null, ip = null, port = null } =
   const mode = policy?.mode ?? 'audit';
   const fallback = policy?.default ?? 'allow';
   for (const rule of policy?.rules ?? []) {
-    if (rule.domain && !matchDomain(rule.domain, host)) continue;
+    if (rule.domain && !matchDomain(rule.domain, host)) {
+      const domainIp = parseIpv4(rule.domain);
+      if (domainIp === null || parseIpv4(ip) !== domainIp) continue;
+    }
     if (rule.cidr && !matchCidr(rule.cidr, ip)) continue;
     if (rule.ports && (port == null || !rule.ports.includes(Number(port)))) continue;
     const deny = rule.action === 'deny';
