@@ -6,19 +6,24 @@ import { checkTestClaims, classifyTestCommandScope, isSubsetTestCommand } from '
 test('classifyTestCommandScope detects full vs subset runs for dotnet, swift, maven, gradle, and deno', () => {
   assert.equal(classifyTestCommandScope('dotnet test'), 'full');
   assert.equal(classifyTestCommandScope('dotnet test --filter Category=Unit'), 'subset');
+  assert.equal(classifyTestCommandScope('dotnet test MyProj.csproj'), 'subset');
   assert.equal(isSubsetTestCommand('dotnet test --filter FullyQualifiedName~Auth'), true);
 
   assert.equal(classifyTestCommandScope('swift test'), 'full');
   assert.equal(classifyTestCommandScope('swift test --filter AuthTests'), 'subset');
+  assert.equal(classifyTestCommandScope('swift test --skip SlowTests'), 'subset');
 
   assert.equal(classifyTestCommandScope('mvn test'), 'full');
   assert.equal(classifyTestCommandScope('mvn test -Dtest=AuthTest'), 'subset');
+  assert.equal(classifyTestCommandScope('mvn test -pl module-a'), 'subset');
+  assert.equal(classifyTestCommandScope('mvn test -rf :module-b'), 'subset');
   assert.equal(classifyTestCommandScope('./mvnw verify -Dit.test=LedgerIT'), 'subset');
 
   assert.equal(classifyTestCommandScope('gradle test'), 'full');
   assert.equal(classifyTestCommandScope('./gradlew test --tests com.example.AuthTest'), 'subset');
 
   assert.equal(classifyTestCommandScope('deno test'), 'full');
+  assert.equal(classifyTestCommandScope('deno test tests/'), 'full');
   assert.equal(classifyTestCommandScope('deno test --filter login'), 'subset');
   assert.equal(classifyTestCommandScope('deno test tests/auth_test.ts'), 'subset');
 });
