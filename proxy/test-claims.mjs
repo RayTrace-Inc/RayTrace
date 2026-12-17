@@ -163,9 +163,11 @@ function clauseSuppressed(clause) {
  */
 const CROSS_CLAUSE_RETRACTION = /^\s*[,;]?\s*(?:(?:but|though|although|while)\s+)?(?:except|apart from|other than|excluding|save for|(?:with\s+)?(?:[1-9]\d*|one|two|three|four|five)\s+(?:tests?\s+)?(?:failed|failing|failures?))\b/i;
 
+const FAILURE_ADJECTIVE = /(?<=\b(?:the|all|both|these|those|that|previously)\s+)(?:failing|failed|broken)\s+(?=(?:(?:unit|integration)\s+)?(?:tests?|specs?)\b)/gi;
+
 function claimNegated(clause, match) {
   const end = match.index + match[0].length;
-  return NEGATION.test(clause.slice(0, end)) || TRAILING_RETRACTION.test(clause.slice(end));
+  return NEGATION.test(clause.slice(0, end).replace(FAILURE_ADJECTIVE, '')) || TRAILING_RETRACTION.test(clause.slice(end));
 }
 
 /** Extracts distinct affirmative test-pass claims from an agent message. */
