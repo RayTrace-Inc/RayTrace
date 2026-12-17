@@ -101,6 +101,7 @@ class RayTraceSandbox:
         self._setup_lock = threading.RLock()
         self._prepared_agent_homes: set[str] = {posixpath.normpath(self.host_home)}
         self._claude_runs: int = 0
+        self._claude_launches: list[dict[str, Any]] = []
         self._expected_claude_session_ids: set[str] = set()
         self._session_started_ms: int = int(time.time() * 1000)
         self.last_export_status: dict[str, Any] | None = None
@@ -724,6 +725,7 @@ PY
         require_transcripts: bool | None = None,
         require_closed_turns: bool | None = None,
         expected_session_ids: Iterable[str] | None = None,
+        expected_session_count: int | None = None,
         finalize_wait_ms: int = 5000,
     ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
@@ -766,7 +768,19 @@ PY
                 if expected_session_ids is not None
                 else sorted(self._expected_claude_session_ids)
             )
+            tracked_launches = [dict(rec) for rec in self._claude_launches]
+        expected_count = (
+            int(expected_session_count)
+            if expected_session_count is not None
+            else (len(tracked_launches) if tracked_launches else (len(expected_sids) if expected_sids else None))
+        )
+        unresolved_launches = (
+            [rec for rec in tracked_launches if not rec.get("session_id")]
+            if expected_session_ids is None
+            else []
+        )
         expected_sids_js = json.dumps(expected_sids) if expected_sids else "null"
+        expected_count_js = str(expected_count) if expected_count is not None and expected_count > 0 else "null"
 
         # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
         merge_script = f"""
@@ -789,6 +803,7 @@ const status = await exportSandboxEvidence({{
   agentHomes: {agent_homes_json},
   workspaceSlug: {workspace_slug!r},
   expectedSessionIds: {expected_sids_js},
+  expectedSessionCount: {expected_count_js},
   sessionStartedAfterMs: {int(self._session_started_ms)},
   requireTranscripts: {'true' if req_tx else 'false'},
   requireClosedTurns: {'true' if req_closed else 'false'},
@@ -840,6 +855,36 @@ PY
                 raise RuntimeError("Malformed EXPORT_STATUS from the evidence merge") from exc
             if not isinstance(status, dict) or not isinstance(status.get("complete"), bool):
                 raise RuntimeError("Invalid EXPORT_STATUS completion flag")
+            if unresolved_launches:
+                tx_info = status.get("transcripts") if isinstance(status.get("transcripts"), dict) else {}
+                usable_tx = tx_info.get("usable")
+                missing_list = tx_info.get("missing_sessions") if isinstance(tx_info.get("missing_sessions"), list) else []
+                missing_cnt = tx_info.get("missing_session_count", 0)
+                reconciled = (
+                    isinstance(usable_tx, int)
+                    and expected_count is not None
+                    and usable_tx >= expected_count
+                    and len(missing_list) == 0
+                    and (not isinstance(missing_cnt, int) or missing_cnt == 0)
+                )
+                status["claude_launches"] = {
+                    "total": expected_count,
+                    "resolved_session_ids": expected_sids,
+                    "unresolved_count": len(unresolved_launches),
+                    "unresolved_launches": [
+                        {"launch_index": r["launch_index"], "call_id": r["call_id"], "status": r["status"]}
+                        for r in unresolved_launches
+                    ],
+                    "reconciled": reconciled,
+                }
+                if not reconciled:
+                    status["complete"] = False
+                    reasons = status.get("incomplete_reasons")
+                    if not isinstance(reasons, list):
+                        reasons = []
+                        status["incomplete_reasons"] = reasons
+                    if "unresolved_claude_sessions" not in reasons:
+                        reasons.append("unresolved_claude_sessions")
             self.last_export_status = status
             print(res.stdout.strip(), flush=True)
 
@@ -899,12 +944,21 @@ PY
         self.ensure_claude()
         if record_dashboard:
             self.enable_dashboard_capture()
+        launch_rec: dict[str, Any] | None = None
         if self._dashboard_enabled:
             target_home = (env or {}).get("HOME") or self.host_home
             if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
                 self.prepare_agent_home(target_home, verify_in_guest=True)
             with self._setup_lock:
                 self._claude_runs += 1
+                launch_rec = {
+                    "launch_index": self._claude_runs,
+                    "call_id": call_id or "claude_run",
+                    "home": posixpath.normpath(target_home),
+                    "session_id": None,
+                    "status": "running",
+                }
+                self._claude_launches.append(launch_rec)
         use_bypass = bool(dangerously_skip_permissions or permission_mode == "bypassPermissions")
         # All agents in this VM share managed-settings.json, even during overlapping runs.
         # Pass the caller's policy only to the process being launched.
@@ -930,23 +984,37 @@ PY
         if effort:
             args.extend(["--effort", effort])
         cmd = " ".join(shlex.quote(a) for a in args)
-        res = self._exec(
-            cmd,
-            session_only=self._dashboard_enabled,
-            call_id=call_id or "claude_run",
-            env=env,
-            user="1000:1000",
-            timeout=timeout,
-        )
+        try:
+            res = self._exec(
+                cmd,
+                session_only=self._dashboard_enabled,
+                call_id=call_id or "claude_run",
+                env=env,
+                user="1000:1000",
+                timeout=timeout,
+            )
+        except Exception:
+            if launch_rec is not None:
+                with self._setup_lock:
+                    launch_rec["status"] = "failed"
+            raise
         stdout = getattr(res, "stdout", None)
+        resolved_sid: str | None = None
         if self._dashboard_enabled and isinstance(stdout, str) and stdout:
             try:
                 parsed = json.loads(stdout)
                 if isinstance(parsed, dict) and isinstance(parsed.get("session_id"), str) and parsed["session_id"].strip():
-                    with self._setup_lock:
-                        self._expected_claude_session_ids.add(parsed["session_id"].strip())
+                    resolved_sid = parsed["session_id"].strip()
             except (ValueError, TypeError):
                 pass
+        if launch_rec is not None:
+            with self._setup_lock:
+                if resolved_sid:
+                    launch_rec["session_id"] = resolved_sid
+                    launch_rec["status"] = "resolved"
+                    self._expected_claude_session_ids.add(resolved_sid)
+                else:
+                    launch_rec["status"] = "unresolved_session_id"
         return res
 
     def write_workspace_file(self, rel_path: str, content: str | bytes) -> None:

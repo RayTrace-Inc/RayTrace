@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from raytrace_adapters import RayTraceSandbox
+from raytrace_adapters import IncompleteEvidenceError, RayTraceSandbox
 from raytrace_adapters.evidence import ExecResult
 
 
@@ -294,8 +294,78 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
             'expectedSessionIds: ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"]',
             tr.merge_cmd,
         )
+        self.assertIn("expectedSessionCount: 2", tr.merge_cmd)
         self.assertIn("requireTranscripts: true", tr.merge_cmd)
         self.assertIn("requireClosedTurns: true", tr.merge_cmd)
+
+    def test_unresolved_claude_launch_prevents_complete_export_unless_reconciled(self) -> None:
+        class _UnresolvedTransport(_EnvTransport):
+            def __init__(self, usable_count: int) -> None:
+                super().__init__()
+                self._usable_count = usable_count
+                self._outputs = iter([
+                    json.dumps({"session_id": "11111111-1111-4111-8111-111111111111", "result": "ok"}),
+                    "",  # Second launch returned empty stdout (interrupted / failed before JSON footer)
+                ])
+                self.merge_cmd = ""
+
+            def run_host(self, cmd: str, *, as_root: bool = False, timeout: int = 60):
+                self.commands.append(cmd)
+                self.events.append(("run_host", cmd))
+                if "exportSandboxEvidence" in cmd:
+                    self.merge_cmd = cmd
+                    status = {
+                        "complete": True,
+                        "incomplete_reasons": [],
+                        "transcripts": {
+                            "usable": self._usable_count,
+                            "missing_sessions": [],
+                            "missing_session_count": 0,
+                        },
+                    }
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"EXPORT_STATUS: {json.dumps(status)}\n", stderr="")
+                if "claude -p" in cmd:
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=next(self._outputs), stderr="")
+                return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="ok\n", stderr="")
+
+            def read_bytes(self, path: str) -> bytes:
+                return b"sqlite-stub"
+
+        # Case 1: Only 1 usable transcript captured for 2 launches (second had empty stdout) -> MUST fail
+        tr_missing = _UnresolvedTransport(usable_count=1)
+        sb1 = RayTraceSandbox(tr_missing)
+        sb1._bootstrapped = True
+        sb1._claude_ready = True
+        sb1._claude_version = "2.1.322"
+        sb1.enable_dashboard_capture()
+        sb1.run_claude("first", call_id="c1")
+        sb1.run_claude("second", call_id="c2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(IncompleteEvidenceError) as ctx:
+                sb1.pull_evidence_db(tmp, settle_seconds=0)
+        self.assertIn("expectedSessionCount: 2", tr_missing.merge_cmd)
+        self.assertFalse(ctx.exception.status["complete"])
+        self.assertIn("unresolved_claude_sessions", ctx.exception.status["incomplete_reasons"])
+        self.assertEqual(ctx.exception.status["claude_launches"]["total"], 2)
+        self.assertEqual(ctx.exception.status["claude_launches"]["unresolved_count"], 1)
+        self.assertFalse(ctx.exception.status["claude_launches"]["reconciled"])
+
+        # Case 2: Second launch had empty stdout, but exporter independently reconciled both transcripts -> succeeds
+        tr_reconciled = _UnresolvedTransport(usable_count=2)
+        sb2 = RayTraceSandbox(tr_reconciled)
+        sb2._bootstrapped = True
+        sb2._claude_ready = True
+        sb2._claude_version = "2.1.322"
+        sb2.enable_dashboard_capture()
+        sb2.run_claude("first", call_id="c1")
+        sb2.run_claude("second", call_id="c2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sb2.pull_evidence_db(tmp, settle_seconds=0)
+        self.assertIsNotNone(sb2.last_export_status)
+        self.assertTrue(sb2.last_export_status["complete"])
+        self.assertTrue(sb2.last_export_status["claude_launches"]["reconciled"])
 
 
 if __name__ == "__main__":
