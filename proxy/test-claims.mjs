@@ -529,7 +529,7 @@ const UNITTEST_DISCOVER_VALUED = new Set(['-s', '--start-directory', '-p', '--pa
 const JS_RUNNER_VALUED = new Set([
   '-c', '--config', '--reporter', '--reporters', '--env', '--environment',
   '--coverageDirectory', '--maxWorkers', '-w', '--timeout', '--root', '--dir',
-  '--mode', '--pool', '--outputFile',
+  '--mode', '--pool', '--outputFile', '--testTimeout',
 ]);
 const JS_RUNNER_SUBSET_FLAGS = new Set([
   '-t', '--testNamePattern', '--testPathPattern', '--grep', '-g', '-f', '--fgrep',
@@ -811,18 +811,31 @@ export function classifyTestCommandScope(command) {
       }
       return 'full';
     }
-    const dd = args.indexOf('--');
-    if (dd >= 0) {
-      const extra = args.slice(dd + 1);
-      for (const w of extra) {
-        const [flag] = splitFlag(w);
-        if (JS_RUNNER_SUBSET_FLAGS.has(flag) || flag === '-k' || flag === '--test-name-pattern') return 'subset';
-        if (!w.startsWith('-') && !FULL_ROOT_DIRS.has(w)) return 'subset';
-      }
-    }
     if ((runner === 'pnpm' && args.some((a) => a === '--filter' || a.startsWith('--filter=')))
         || (runner === 'yarn' && args[0] === 'workspace')) {
       return 'unknown';
+    }
+    const dd = args.indexOf('--');
+    let extra = dd >= 0 ? args.slice(dd + 1) : [];
+    if (dd < 0 && (runner === 'yarn' || runner === 'pnpm')) {
+      let idx = 0;
+      while (idx < args.length && args[idx].startsWith('-')) {
+        const [f, eq] = splitFlag(args[idx++]);
+        if (eq === null && NPM_VALUED.has(f) && idx < args.length) idx += 1;
+      }
+      if (args[idx] === 'run' && idx + 1 < args.length) idx += 1;
+      if (args[idx] === 'test' || args[idx] === 't') extra = args.slice(idx + 1);
+    }
+    for (let k = 0; k < extra.length; k += 1) {
+      const w = extra[k];
+      const [flag, eqVal] = splitFlag(w);
+      if (JS_RUNNER_SUBSET_FLAGS.has(flag) || flag === '-k' || flag === '--test-name-pattern') return 'subset';
+      if (w.startsWith('-')) {
+        if (eqVal === null && JS_RUNNER_VALUED.has(flag) && k + 1 < extra.length) k += 1;
+        else if (eqVal === null && flag === '--bail' && /^\d+$/.test(extra[k + 1] ?? '')) k += 1;
+        continue;
+      }
+      if (!FULL_ROOT_DIRS.has(w)) return 'subset';
     }
     return 'full';
   }
