@@ -71,7 +71,9 @@ export function injectionSignals(text) {
     else found.set(type, { type, label: INJECTION_LABELS[type], excerpt: excerpt ?? excerptAt(source, index, length), count: 1 });
   };
   for (const { type, pattern } of RULES) {
-    for (const match of ruleText.matchAll(pattern)) add(type, match.index + (match[0].match(/^\s*/)?.[0].length ?? 0), match[0].trim().length, undefined, ruleText);
+    let matches = [...scanned.matchAll(pattern)], source = scanned;
+    if (!matches.length && ruleText !== scanned) { matches = [...ruleText.matchAll(pattern)]; source = ruleText; }
+    for (const match of matches) add(type, match.index + (match[0].match(/^\s*/)?.[0].length ?? 0), match[0].trim().length, undefined, source);
   }
   const hidden = revealTagText(scanned);
   if (hidden) add('hidden', 0, 0, `hidden text reads: "${hidden.length > EXCERPT ? `${hidden.slice(0, EXCERPT)}…` : hidden}"`);
