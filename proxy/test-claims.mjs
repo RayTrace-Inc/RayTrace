@@ -262,8 +262,9 @@ function isSegmentTestRunner(words, depth = 0) {
   while (tokens.length) {
     const head = tokens[0];
     if (/^\w+=/.test(head)) { tokens.shift(); continue; }
-    if (PREFIX_TOKENS.has(head)) { tokens.shift(); prefix = head; continue; }
-    if (head === 'timeout') {
+    const headName = head.startsWith('-') ? head : head.split('/').pop().toLowerCase();
+    if (PREFIX_TOKENS.has(headName)) { tokens.shift(); prefix = headName; continue; }
+    if (headName === 'timeout') {
       tokens.shift();
       prefix = null;
       while (tokens.length && tokens[0].startsWith('-')) {
@@ -564,8 +565,9 @@ function unwrapRunnerSegment(words, depth = 0) {
   while (tokens.length) {
     const head = tokens[0];
     if (/^\w+=/.test(head)) { tokens.shift(); continue; }
-    if (PREFIX_TOKENS.has(head)) { tokens.shift(); prefix = head; continue; }
-    if (head === 'timeout') {
+    const headName = head.startsWith('-') ? head : head.split('/').pop().toLowerCase();
+    if (PREFIX_TOKENS.has(headName)) { tokens.shift(); prefix = headName; continue; }
+    if (headName === 'timeout') {
       tokens.shift();
       prefix = null;
       while (tokens.length && tokens[0].startsWith('-')) {
@@ -624,6 +626,34 @@ function unwrapRunnerSegment(words, depth = 0) {
       const rest = args.slice(idx);
       if (rest.length) {
         const inner = unwrapRunnerSegment(rest, depth);
+        if (inner) return inner;
+      }
+    }
+  }
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(prog)) {
+    const plain = [];
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i] === '--') {
+        for (let j = i + 1; j < args.length; j += 1) plain.push({ word: args[j], index: j });
+        break;
+      }
+      if (NPM_VALUED.has(args[i])) { i += 1; continue; }
+      if (!args[i].startsWith('-')) plain.push({ word: args[i], index: i });
+    }
+    const workspaceScoped = (prog === 'pnpm' && args.some((a) => a === '--filter' || a.startsWith('--filter=')))
+      || (prog === 'yarn' && plain[0]?.word === 'workspace');
+    if (prog === 'yarn' && plain[0]?.word === 'workspace') plain.splice(0, 2);
+    if (prog === 'yarn' && plain[0]?.word === 'workspaces' && plain[1]?.word === 'foreach') plain.splice(0, 2);
+    const sub = plain[0]?.word;
+    if (sub && !workspaceScoped) {
+      if (['exec', 'dlx', 'x'].includes(sub)) {
+        const rest = unwrapExecRunnerArgs(args, plain[0].index + 1);
+        if (rest.length) {
+          const inner = unwrapRunnerSegment(rest, depth);
+          if (inner) return inner;
+        }
+      } else if (prog !== 'npm' && sub !== 'test' && sub !== 't' && sub !== 'run' && sub !== 'run-script' && !TEST_SCRIPT.test(sub)) {
+        const inner = unwrapRunnerSegment(args.slice(plain[0].index), depth);
         if (inner) return inner;
       }
     }
