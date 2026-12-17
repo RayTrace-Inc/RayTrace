@@ -594,8 +594,20 @@ export function classifyCommandActions(command, depth = 0) {
       if (args.some((a) => /^(?:compile|package|build|assemble|install|verify)$/i.test(a))) actions.push({ kind: 'build' });
       continue;
     }
-    if (prog === 'make') {
-      const target = args.find((a) => !a.startsWith('-'));
+    if (prog === 'make' || prog === 'gmake') {
+      let target = null;
+      for (let i = 0; i < args.length; i += 1) {
+        const a = args[i];
+        if (a === '--') { target = args[i + 1] ?? null; break; }
+        if (a.startsWith('-')) {
+          if (/^-(?:C|f|I|o|W|-directory|-file|-makefile|-include-dir|-old-file|-assume-old|-new-file|-what-if)$/.test(a) && i + 1 < args.length) i += 1;
+          else if ((a === '-j' || a === '--jobs' || a === '-l' || a === '--load-average') && /^\d+(?:\.\d+)?$/.test(args[i + 1] ?? '')) i += 1;
+          continue;
+        }
+        if (/^[A-Za-z_][\w-]*=/.test(a)) continue;
+        target = a;
+        break;
+      }
       if (!target || !/^(?:test|clean|lint|format|fmt|help)$/i.test(target)) actions.push({ kind: 'build' });
       continue;
     }
