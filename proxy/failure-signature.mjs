@@ -58,6 +58,13 @@ function pickLine(text) {
   const lines = all.filter((line) => !RUNNER_HEADER.test(line) && !GEMINI_RUNNER_LINE.test(line));
   const pool = lines.length ? lines : all;
   if (!pool.length) return '';
+  // Rust panics put the location on the `thread '...' panicked at file:line:col:`
+  // line and the actual panic message on the next line. Combine them so distinct
+  // panics in the same file don't collapse into one signature.
+  const rustIdx = pool.findIndex((line) => /^thread '[^']+' panicked at .+:\s*$/i.test(line));
+  if (rustIdx !== -1 && pool[rustIdx + 1]) {
+    return `${pool[rustIdx]} ${pool[rustIdx + 1]}`;
+  }
   return pool.find((line) => ERRORISH.test(line)) ?? pool[0];
 }
 
@@ -67,8 +74,9 @@ export function normalizeErrorLine(text) {
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<uuid>')
     .replace(/\b0x[0-9a-f]+\b/gi, '<hex>')
     .replace(/\b[0-9a-f]{16,}\b/gi, '<hex>')
-    // Absolute paths (POSIX, Windows drive, and UNC): keep only the basename.
-    .replace(/(?:\/[\w.@+~-]+){2,}\/([\w.@+~-]+)/g, '<dir>/$1')
+    // Absolute paths (POSIX, Windows drive, and UNC): keep only the basename,
+    // without corrupting URL paths (`https://host/a/b/c`).
+    .replace(/(?<![:/\w])(?:\/[\w.@+~-]+){2,}\/([\w.@+~-]+)/g, '<dir>/$1')
     .replace(/[a-z]:(?:\\[\w.@+~-]+)+\\([\w.@+~-]+)/gi, '<dir>/$1')
     .replace(/\\\\[\w.-]+\\[\w.$+-]+(?:\\[\w.@+~-]+)*\\([\w.@+~-]+)/g, '<dir>/$1')
     .replace(/(?:\/tmp|\/var\/tmp)\/(?:tmp[._-]?[a-z0-9]{4,}|raytrace-[a-z0-9_-]+)\b/gi, '<dir>/<tmp>')
