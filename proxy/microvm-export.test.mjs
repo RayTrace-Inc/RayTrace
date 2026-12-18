@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { exportSandboxEvidence } from './microvm-export.mjs';
-import { recordHookEvents } from './hook-events.mjs';
+import { recordHookEvents, recordLaunchSession } from './hook-events.mjs';
 
 const CONTAINER = 'a'.repeat(64);
 const PROJECT = 'rtp-' + '1'.repeat(32);
@@ -1054,6 +1055,606 @@ test('exportSandboxEvidence rejects empty transcripts, missing expected sessions
     dbEmptyFile.close();
     dbMissingSess.close();
     dbConflict.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('RT-01 verification plan (all 8 cases): provenance-aware empty transcript classification preserves all integrity checks', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-rt01-plan-'));
+  const healthyFetch = async (url, init) => (String(url).startsWith('http://bridge.local')
+    ? makeJsonResponse({ service: 'raytrace-bridge', version: 1 }, 200)
+    : makeViewerFetch({ totalFacts: 1, eventPages: [[]] })(url, init));
+
+  const mkClosedSession = (uuid, reqPrefix, callId, baseIso = '2026-12-17T15:00:00.000Z', resultText = 'ok') => {
+    const t0 = Date.parse(baseIso);
+    const iso = (offsetSec) => new Date(t0 + offsetSec * 1000).toISOString();
+    return [
+      { type: 'user', sessionId: uuid, timestamp: iso(0), message: { role: 'user', content: 'Inspect workspace' } },
+      { type: 'assistant', sessionId: uuid, timestamp: iso(1), requestId: `${reqPrefix}_1`,
+        message: { id: `msg_${reqPrefix}_1`, role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+          content: [{ type: 'tool_use', id: callId, name: 'Read', input: { file_path: '/workspace/app.py' } }],
+          usage: { input_tokens: 10, output_tokens: 5 } } },
+      { type: 'user', sessionId: uuid, timestamp: iso(2),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, content: resultText }] } },
+      { type: 'assistant', sessionId: uuid, timestamp: iso(3), requestId: `${reqPrefix}_2`,
+        message: { id: `msg_${reqPrefix}_2`, role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Done.' }],
+          usage: { input_tokens: 12, output_tokens: 4 } } },
+    ];
+  };
+  const writeJsonl = (fp, rows) => writeFileSync(fp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+  const uuidManaged = '10000000-1111-4111-8111-111111111111';
+  const uuidSetup1 = '20000000-2222-4222-8222-222222222222';
+  const uuidSetup2 = '30000000-3333-4333-8333-333333333333';
+  const uuidUnknown = '40000000-4444-4444-8444-444444444444';
+  const uuidSecond = '50000000-5555-4555-8555-555555555555';
+  const uuidUnrelated = '60000000-6666-4666-8666-666666666666';
+
+  const dbs = [];
+  const openDb = (name) => {
+    const store = openEvidenceStore(join(dir, `${name}.db`));
+    dbs.push(store);
+    return store;
+  };
+
+  try {
+    // Case 1: Expected session plus proven setup-only files (both 0-byte and summary-only)
+    // -> Complete with warnings, no collection_error for setup files, and no finalizeWaitMs stall.
+    {
+      const db = openDb('case1');
+      const txDir = join(dir, 'case1-tx');
+      mkdirSync(join(txDir, PROJECT), { recursive: true });
+      writeJsonl(join(txDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c1', 'toolu_c1'));
+      writeFileSync(join(txDir, PROJECT, `${uuidSetup1}.jsonl`), '');
+      writeJsonl(join(txDir, PROJECT, `${uuidSetup2}.jsonl`), [{ type: 'summary', summary: 'plugin setup', leafUuid: uuidSetup2 }]);
+
+      const startedAt = Date.now();
+      const status = await exportSandboxEvidence({
+        db,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 1,
+        setupSessionIds: [uuidSetup1, uuidSetup2],
+        requireTranscripts: true,
+        requireClosedTurns: true,
+        finalizeWaitMs: 3000,
+        finalizePollMs: 50,
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(status.complete, true, 'proven setup-only empty transcripts must not fail completeness');
+      assert.deepEqual(status.incomplete_reasons, []);
+      assert.equal(status.coverage.transcripts.state, 'complete');
+      assert.equal(status.transcripts.scanned, 3);
+      assert.equal(status.transcripts.usable, 1);
+      assert.deepEqual(status.transcripts.empty_transcripts, [uuidSetup1, uuidSetup2]);
+      assert.deepEqual(status.transcripts.setup_empty_transcripts, [uuidSetup1, uuidSetup2]);
+      assert.deepEqual(status.transcripts.required_empty_transcripts, []);
+      assert.deepEqual(status.transcripts.unowned_empty_transcripts, []);
+      assert.equal(status.transcripts.warnings.length, 2);
+      assert.equal(status.transcripts.warnings[0].code, 'setup_empty_transcript');
+      assert.equal(status.coverage.transcripts.warnings.length, 2);
+      assert.ok(elapsedMs < 1500, `setup-only empty files must not stall finalizeWaitMs (elapsed=${elapsedMs}ms)`);
+      const errCount = db.db.prepare("SELECT count(*) AS n FROM runtime_events WHERE event_kind = 'collection_error'").get().n;
+      assert.equal(errCount, 0, 'confirmed setup-only empty files must not persist collection_error rows');
+    }
+
+    // Case 2: Expected file empty or absent -> Incomplete after bounded retry, with unresolved ID.
+    {
+      const dbEmpty = openDb('case2-empty');
+      const txEmptyDir = join(dir, 'case2-empty-tx');
+      mkdirSync(join(txEmptyDir, PROJECT), { recursive: true });
+      writeFileSync(join(txEmptyDir, PROJECT, `${uuidManaged}.jsonl`), '');
+      const t0 = Date.now();
+      const emptyStatus = await exportSandboxEvidence({
+        db: dbEmpty,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txEmptyDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 1,
+        // Even if mislisted in setupSessionIds, expectedSessionIds must always win as required_empty
+        setupSessionIds: [uuidManaged],
+        requireTranscripts: true,
+        requireClosedTurns: true,
+        finalizeWaitMs: 120,
+        finalizePollMs: 30,
+      });
+      assert.ok(Date.now() - t0 >= 90, 'expected empty session must undergo bounded retry');
+      assert.equal(emptyStatus.complete, false);
+      assert.equal(emptyStatus.coverage.transcripts.state, 'incomplete');
+      assert.deepEqual(emptyStatus.transcripts.missing_sessions, [uuidManaged]);
+      assert.deepEqual(emptyStatus.transcripts.required_empty_transcripts, [uuidManaged]);
+      assert.deepEqual(emptyStatus.transcripts.setup_empty_transcripts, []);
+      assert.ok(emptyStatus.incomplete_reasons.includes('missing_expected_sessions'));
+      assert.ok(emptyStatus.incomplete_reasons.includes('empty_transcript'));
+
+      const dbAbsent = openDb('case2-absent');
+      const absentStatus = await exportSandboxEvidence({
+        db: dbAbsent,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: join(dir, 'case2-missing-dir'),
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 1,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+        finalizeWaitMs: 80,
+        finalizePollMs: 25,
+      });
+      assert.equal(absentStatus.complete, false);
+      assert.deepEqual(absentStatus.transcripts.missing_sessions, [uuidManaged]);
+      assert.ok(absentStatus.incomplete_reasons.includes('missing_expected_sessions'));
+    }
+
+    // Case 3: Unknown empty file during managed capture -> Incomplete / review required until ownership established.
+    // Never waived simply because usable === expectedCount!
+    {
+      const db = openDb('case3');
+      const txDir = join(dir, 'case3-tx');
+      mkdirSync(join(txDir, PROJECT), { recursive: true });
+      writeJsonl(join(txDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c3', 'toolu_c3'));
+      writeFileSync(join(txDir, PROJECT, `${uuidUnknown}.jsonl`), '');
+
+      const status = await exportSandboxEvidence({
+        db,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 1,
+        setupSessionIds: [uuidSetup1], // uuidUnknown is NOT proven as setup
+        requireTranscripts: true,
+        requireClosedTurns: true,
+        finalizeWaitMs: 80,
+        finalizePollMs: 25,
+      });
+      assert.equal(status.complete, false, 'unknown empty transcript must never be waived because usable >= expectedCount');
+      assert.equal(status.transcripts.usable, 1);
+      assert.deepEqual(status.transcripts.missing_sessions, []);
+      assert.deepEqual(status.transcripts.unowned_empty_transcripts, [uuidUnknown]);
+      assert.deepEqual(status.transcripts.setup_empty_transcripts, []);
+      assert.equal(status.coverage.transcripts.state, 'incomplete');
+      assert.deepEqual(status.incomplete_reasons, ['unowned_empty_transcript']);
+      const errRows = db.db.prepare("SELECT json_extract(payload_json, '$.reason') AS reason FROM runtime_events WHERE event_kind = 'collection_error'").all();
+      assert.deepEqual(errRows.map((r) => r.reason), ['unowned_empty_transcript']);
+    }
+
+    // Case 4: Two launches, one unresolved and one unrelated usable transcript -> Block until independently reconciled.
+    {
+      const launchWindowMs = Date.parse('2026-12-17T15:00:00.000Z');
+      // 4a: Unrelated usable transcript predates launch window (pre-launch / historical)
+      const dbPre = openDb('case4-pre');
+      const txPreDir = join(dir, 'case4-pre-tx');
+      mkdirSync(join(txPreDir, PROJECT), { recursive: true });
+      writeJsonl(join(txPreDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4a', 'toolu_c4a', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txPreDir, PROJECT, `${uuidUnrelated}.jsonl`), mkClosedSession(uuidUnrelated, 'c4old', 'toolu_c4old', '2026-12-17T14:55:00.000Z'));
+
+      const preStatus = await exportSandboxEvidence({
+        db: dbPre,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txPreDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 2,
+        sessionStartedAfterMs: launchWindowMs,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(preStatus.complete, false, 'pre-launch unrelated usable transcript must not satisfy unresolved second launch');
+      assert.equal(preStatus.transcripts.usable, 1);
+      assert.equal(preStatus.transcripts.missing_session_count, 1);
+      assert.ok(preStatus.incomplete_reasons.includes('missing_expected_sessions'));
+
+      // 4b: Unrelated usable transcript in setupSessionIds even with a recent timestamp -> blocked
+      const dbSetupNonEmpty = openDb('case4-setup');
+      const txSetupDir = join(dir, 'case4-setup-tx');
+      mkdirSync(join(txSetupDir, PROJECT), { recursive: true });
+      writeJsonl(join(txSetupDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4b', 'toolu_c4b', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txSetupDir, PROJECT, `${uuidSetup1}.jsonl`), mkClosedSession(uuidSetup1, 'c4s', 'toolu_c4s', '2026-12-17T15:00:01.000Z'));
+
+      const setupNonEmptyStatus = await exportSandboxEvidence({
+        db: dbSetupNonEmpty,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txSetupDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 2,
+        setupSessionIds: [uuidSetup1],
+        sessionStartedAfterMs: launchWindowMs,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(setupNonEmptyStatus.complete, false, 'setup transcript must not satisfy unresolved second launch');
+      assert.equal(setupNonEmptyStatus.transcripts.usable, 1);
+      assert.equal(setupNonEmptyStatus.transcripts.missing_session_count, 1);
+
+      // 4c: Overlapping-timestamp unrelated transcript WITHOUT launch_id binding -> MUST BLOCK (Finding 1)
+      const dbOverlap = openDb('case4-overlap-no-binding');
+      const txOverlapDir = join(dir, 'case4-overlap-tx');
+      mkdirSync(join(txOverlapDir, PROJECT), { recursive: true });
+      writeJsonl(join(txOverlapDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4c1', 'toolu_c4c1', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txOverlapDir, PROJECT, `${uuidUnrelated}.jsonl`), mkClosedSession(uuidUnrelated, 'c4c2', 'toolu_c4c2', '2026-12-17T15:00:06.000Z'));
+      const launch1 = 'rtlaunch-' + '1'.repeat(32);
+      const launch2 = 'rtlaunch-' + '2'.repeat(32);
+      recordLaunchSession(dbOverlap, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidManaged, launchId: launch1 });
+
+      const overlapStatus = await exportSandboxEvidence({
+        db: dbOverlap,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txOverlapDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 2,
+        expectedLaunchIds: [launch1, launch2],
+        sessionStartedAfterMs: launchWindowMs,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(overlapStatus.complete, false, 'overlapping timestamp alone must NEVER reconcile a missing launch');
+      assert.equal(overlapStatus.transcripts.usable, 1);
+      assert.equal(overlapStatus.transcripts.missing_session_count, 1);
+      assert.deepEqual(overlapStatus.transcripts.unreconciled_sessions, [uuidUnrelated]);
+      assert.ok(overlapStatus.incomplete_reasons.includes('missing_expected_sessions'));
+
+      // 4d: Ambiguous launch binding (same launch_id bound to two distinct UUIDs) -> MUST BLOCK
+      const dbAmbig = openDb('case4-ambig-binding');
+      recordLaunchSession(dbAmbig, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidSecond, launchId: launch2 });
+      recordLaunchSession(dbAmbig, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidUnrelated, launchId: launch2 });
+      const txAmbigDir = join(dir, 'case4-ambig-tx');
+      mkdirSync(join(txAmbigDir, PROJECT), { recursive: true });
+      writeJsonl(join(txAmbigDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4amb1', 'toolu_c4amb1', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txAmbigDir, PROJECT, `${uuidSecond}.jsonl`), mkClosedSession(uuidSecond, 'c4amb2', 'toolu_c4amb2', '2026-12-17T15:00:06.000Z'));
+      const ambigStatus = await exportSandboxEvidence({
+        db: dbAmbig,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txAmbigDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 2,
+        expectedLaunchIds: [launch1, launch2],
+        sessionStartedAfterMs: launchWindowMs,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(ambigStatus.complete, false, 'ambiguous launch binding must not reconcile a missing launch');
+      assert.equal(ambigStatus.transcripts.usable, 1);
+      assert.equal(ambigStatus.transcripts.missing_session_count, 1);
+
+      // 4e: Genuine second launch bound via unique RAYTRACE_LAUNCH_ID -> independently reconciled and complete
+      // (while an unrelated overlapping transcript in the same window is still excluded)
+      const dbReconciled = openDb('case4-reconciled');
+      const txReconciledDir = join(dir, 'case4-reconciled-tx');
+      mkdirSync(join(txReconciledDir, PROJECT), { recursive: true });
+      writeJsonl(join(txReconciledDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4d1', 'toolu_c4d1', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txReconciledDir, PROJECT, `${uuidSecond}.jsonl`), mkClosedSession(uuidSecond, 'c4d2', 'toolu_c4d2', '2026-12-17T15:00:10.000Z'));
+      writeJsonl(join(txReconciledDir, PROJECT, `${uuidUnrelated}.jsonl`), mkClosedSession(uuidUnrelated, 'c4d3', 'toolu_c4d3', '2026-12-17T15:00:11.000Z'));
+      recordLaunchSession(dbReconciled, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidManaged, launchId: launch1 });
+      recordLaunchSession(dbReconciled, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidSecond, launchId: launch2 });
+
+      const reconciledStatus = await exportSandboxEvidence({
+        db: dbReconciled,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txReconciledDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 2,
+        expectedLaunchIds: [launch1, launch2],
+        sessionStartedAfterMs: launchWindowMs,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(reconciledStatus.complete, true);
+      assert.equal(reconciledStatus.transcripts.usable, 2);
+      assert.equal(reconciledStatus.transcripts.missing_session_count, 0);
+      assert.deepEqual(reconciledStatus.transcripts.reconciled_launch_ids, [launch1, launch2]);
+      assert.deepEqual(reconciledStatus.transcripts.unreconciled_sessions, [uuidUnrelated]);
+    }
+
+    // Case 5: Late final turn and tool_result arrive during bounded retry (with proven setup file present)
+    {
+      const db = openDb('case5');
+      const txDir = join(dir, 'case5-tx');
+      mkdirSync(join(txDir, PROJECT), { recursive: true });
+      const fullLines = mkClosedSession(uuidManaged, 'c5', 'toolu_c5');
+      const targetFile = join(txDir, PROJECT, `${uuidManaged}.jsonl`);
+      writeJsonl(targetFile, fullLines.slice(0, 2)); // Missing both tool_result and end_turn initially
+      writeFileSync(join(txDir, PROJECT, `${uuidSetup1}.jsonl`), '');
+
+      const timer = setTimeout(() => writeJsonl(targetFile, fullLines), 70);
+      try {
+        const status = await exportSandboxEvidence({
+          db,
+          viewerBase: 'http://viewer.local',
+          bridgeBase: 'http://bridge.local',
+          fetchImpl: healthyFetch,
+          containerId: CONTAINER,
+          projectId: PROJECT,
+          transcriptsDir: txDir,
+          expectedSessionIds: [uuidManaged],
+          expectedSessionCount: 1,
+          setupSessionIds: [uuidSetup1],
+          requireTranscripts: true,
+          requireClosedTurns: true,
+          finalizeWaitMs: 600,
+          finalizePollMs: 25,
+        });
+        assert.equal(status.complete, true);
+        assert.equal(status.coverage.tool_results.linked, 1);
+        assert.equal(status.coverage.turns.active, 0);
+        assert.deepEqual(status.transcripts.setup_empty_transcripts, [uuidSetup1]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // Case 6: Conflicting transcript copies OR missing result payload -> Incomplete with specific reason
+    {
+      const db = openDb('case6-missing-payload');
+      const txDir = join(dir, 'case6-tx');
+      mkdirSync(join(txDir, PROJECT), { recursive: true });
+      writeJsonl(join(txDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c6', 'toolu_c6'));
+      // First ingest cleanly, then delete the result payload row to simulate corrupted/missing payload reference
+      const initial = await exportSandboxEvidence({
+        db,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 1,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(initial.complete, true);
+      db.db.exec('PRAGMA foreign_keys = OFF');
+      db.db.prepare('DELETE FROM agent_payloads WHERE sha IN (SELECT reported_result_sha FROM agent_tool_calls WHERE reported_result_sha IS NOT NULL)').run();
+      db.db.exec('PRAGMA foreign_keys = ON');
+
+      const broken = await exportSandboxEvidence({
+        db,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        // No transcriptsDir on second pass so missing payload is detected directly against DB
+        requireTranscripts: false,
+        requireClosedTurns: true,
+      });
+      assert.equal(broken.complete, false);
+      assert.ok(broken.incomplete_reasons.includes('unresolved_result_payloads'));
+      assert.equal(broken.coverage.tool_results.unresolved_payloads, 1);
+    }
+
+    // Case 7: Larger (byte-padded) copy with fewer tool calls -> Retain fuller compatible evidence
+    {
+      const db = openDb('case7');
+      const txDir = join(dir, 'case7-tx');
+      const guestHome = join(dir, 'case7-home');
+      mkdirSync(join(txDir, PROJECT), { recursive: true });
+      mkdirSync(join(guestHome, '.claude', 'projects', '-workspace'), { recursive: true });
+      const richLines = [
+        { type: 'user', sessionId: uuidManaged, timestamp: '2026-12-17T15:00:00.000Z', message: { role: 'user', content: 'Two tools' } },
+        { type: 'assistant', sessionId: uuidManaged, timestamp: '2026-12-17T15:00:01.000Z', requestId: 'req_c7',
+          message: { id: 'msg_c7', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'tool_use',
+            content: [
+              { type: 'tool_use', id: 'toolu_c7_1', name: 'Read', input: { file_path: '/workspace/a.py' } },
+              { type: 'tool_use', id: 'toolu_c7_2', name: 'Edit', input: { file_path: '/workspace/a.py' } },
+            ],
+            usage: { input_tokens: 10, output_tokens: 6 } } },
+        { type: 'user', sessionId: uuidManaged, timestamp: '2026-12-17T15:00:02.000Z',
+          message: { role: 'user', content: [
+            { type: 'tool_result', tool_use_id: 'toolu_c7_1', content: 'ok' },
+            { type: 'tool_result', tool_use_id: 'toolu_c7_2', content: 'edited' },
+          ] } },
+        { type: 'assistant', sessionId: uuidManaged, timestamp: '2026-12-17T15:00:03.000Z', requestId: 'req_c7_end',
+          message: { id: 'msg_c7_end', role: 'assistant', model: 'claude-opus-5-5', stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'Done.' }], usage: { input_tokens: 12, output_tokens: 2 } } },
+      ];
+      const sparserLines = [
+        richLines[0],
+        { ...richLines[1], message: { ...richLines[1].message, content: [richLines[1].message.content[0]] } },
+        { ...richLines[2], message: { ...richLines[2].message, content: [richLines[2].message.content[0]] } },
+        richLines[3],
+      ];
+      writeJsonl(join(txDir, PROJECT, `${uuidManaged}.jsonl`), richLines);
+      writeFileSync(
+        join(guestHome, '.claude', 'projects', '-workspace', `${uuidManaged}.jsonl`),
+        sparserLines.map((l) => `${JSON.stringify(l)}${' '.repeat(500)}`).join('\n') + '\n',
+      );
+      writeFileSync(join(txDir, PROJECT, `${uuidSetup1}.jsonl`), '');
+
+      const status = await exportSandboxEvidence({
+        db,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txDir,
+        agentHomes: [guestHome],
+        workspaceSlug: '-workspace',
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 1,
+        setupSessionIds: [uuidSetup1],
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(status.complete, true);
+      assert.equal(status.coverage.tool_calls.captured, 2);
+      assert.equal(status.coverage.tool_results.linked, 2);
+    }
+
+    // Case 8: Runtime-only volume test -> No Claude transcript requirement
+    {
+      const db = openDb('case8');
+      const status = await exportSandboxEvidence({
+        db,
+        viewerBase: 'http://viewer.local',
+        fetchImpl: makeViewerFetch({ totalFacts: 1005, eventPages: [[]] }),
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        requireTranscripts: false,
+        requireClosedTurns: false,
+      });
+      assert.equal(status.complete, true);
+      assert.equal(status.facts.written, 1005);
+      assert.equal(status.coverage.transcripts.state, 'not_applicable');
+      assert.deepEqual(status.incomplete_reasons, []);
+    }
+  } finally {
+    for (const store of dbs) store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('raytace-proxy sandbox bridge skips creating 0-byte .jsonl for empty non-inference hooks while preserving snapshot and transcript ingests', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rt-proxy-empty-hook-'));
+  const dataDir = join(dir, 'data');
+  mkdirSync(dataDir, { recursive: true });
+  const token = 'c'.repeat(48);
+  writeFileSync(join(dataDir, 'sandboxes.json'), JSON.stringify({
+    [PROJECT]: { name: 'test-sb', token, root: '/workspace', created: Date.now() },
+  }));
+
+  // Find a free ephemeral port for the bridge by starting proxy on PORT=0 and a chosen bridge port
+  const { createServer } = await import('node:net');
+  const bridgePort = await new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+
+  const child = spawn(process.execPath, [new URL('./raytace-proxy.mjs', import.meta.url).pathname], {
+    env: {
+      ...process.env,
+      HOME: dir,
+      PORT: '0',
+      RAYTACE_DATA_DIR: dataDir,
+      RAYTACE_DB: join(dataDir, 'evidence.db'),
+      RAYTRACE_BRIDGE_PORT: String(bridgePort),
+      RAYTACE_GVISOR_FORWARDER: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    const base = `http://127.0.0.1:${bridgePort}`;
+    let ready = false;
+    for (let i = 0; i < 60; i += 1) {
+      try {
+        const res = await fetch(`${base}/raytace/identity`);
+        if (res.ok) { ready = true; break; }
+      } catch { /* waiting for bridge startup */ }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(ready, true, 'raytace-proxy sandbox bridge failed to start');
+
+    const setupUuid = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const snapUuid = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const realUuid = 'cccccccc-3333-4333-8333-333333333333';
+
+    // 1. Non-inference hook (e.g. claude plugin install firing SessionEnd with text="" and no snapshot/events)
+    const emptyRes = await fetch(`${base}/raytace/ingest/claude-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+      body: JSON.stringify({ session_id: setupUuid, hook_event_name: 'SessionEnd', offset: 0, text: '', more: false }),
+    });
+    assert.equal(emptyRes.status, 200);
+    assert.deepEqual(await emptyRes.json(), { size: 0 });
+    assert.equal(
+      existsSync(join(dataDir, 'claude-code', PROJECT, `${setupUuid}.jsonl`)),
+      false,
+      'empty non-inference SessionEnd hook must not create a 0-byte proxy-cache .jsonl file',
+    );
+
+    // 2. UserPromptSubmit with valid snapshot before first transcript line MUST still create the file
+    const snapRes = await fetch(`${base}/raytace/ingest/claude-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+      body: JSON.stringify({
+        session_id: snapUuid,
+        hook_event_name: 'UserPromptSubmit',
+        offset: 0,
+        text: '',
+        more: false,
+        snapshot: {
+          commit: 'a'.repeat(40),
+          parent: null,
+          taken_on: 'prompt',
+          call_id: null,
+          taken_at: '2026-12-17T15:00:00.000Z',
+          changed: false,
+          changes: [],
+          too_big: [],
+        },
+      }),
+    });
+    assert.equal(snapRes.status, 200);
+    assert.deepEqual(await snapRes.json(), { size: 0 });
+    assert.equal(
+      existsSync(join(dataDir, 'claude-code', PROJECT, `${snapUuid}.jsonl`)),
+      true,
+      'snapshot-bearing UserPromptSubmit hook must preserve transcript file creation',
+    );
+
+    // 3. Normal transcript fragment with launch_id creates file with exact bytes and records launch binding
+    const launchId = 'rtlaunch-' + 'a'.repeat(32);
+    const line = JSON.stringify({ type: 'user', sessionId: realUuid, timestamp: '2026-12-17T15:00:01.000Z', message: { role: 'user', content: 'hi' } }) + '\n';
+    const realRes = await fetch(`${base}/raytace/ingest/claude-code`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+      body: JSON.stringify({ session_id: realUuid, launch_id: launchId, hook_event_name: 'PostToolUse', offset: 0, text: line, more: false }),
+    });
+    assert.equal(realRes.status, 200);
+    assert.deepEqual(await realRes.json(), { size: Buffer.byteLength(line) });
+    const files = readdirSync(join(dataDir, 'claude-code', PROJECT)).sort();
+    assert.deepEqual(files, [`${snapUuid}.jsonl`, `${realUuid}.jsonl`]);
+    const checkDb = openEvidenceStore(join(dataDir, 'evidence.db'), { readOnly: true });
+    try {
+      const bindings = checkDb.launchSessionBindingsForProject(PROJECT);
+      assert.deepEqual([...(bindings.get(launchId) ?? [])], [realUuid]);
+    } finally {
+      checkDb.close();
+    }
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('exit', resolve));
     rmSync(dir, { recursive: true, force: true });
   }
 });

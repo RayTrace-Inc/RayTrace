@@ -24,7 +24,7 @@ import { explanationRequest, parseExplanations } from './explanations.mjs';
 import { summaryRequest, parseSummary, resultText, localSummaryRequest, formatLocalSummary, rulesSummaryRequest } from './summaries.mjs';
 import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDescriptions, attributeMarked } from './exec-narrative.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
-import { recordHookEvents } from './hook-events.mjs';
+import { recordHookEvents, recordLaunchSession } from './hook-events.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
@@ -443,10 +443,15 @@ async function appendSandboxTranscript(sandbox, note) {
   const directory = join(sandboxTranscripts, sandbox);
   const path = join(directory, `${note.session_id}.jsonl`);
   return serially(path, async () => {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
     const size = await stat(path).then((info) => info.size, () => 0);
     if (note.offset !== size) return { status: 409, body: { size } };
-    await appendFile(path, note.text, { mode: 0o600 }); // creates it when a snapshot arrives before any line
+    const hasSnapshot = typeof note.snapshot?.commit === 'string' && note.snapshot.commit.length > 0;
+    const hasEvents = Array.isArray(note.events) && note.events.length > 0;
+    if (size === 0 && note.text.length === 0 && !hasSnapshot && !hasEvents) {
+      return { status: 200, body: { size: 0 }, path: null };
+    }
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await appendFile(path, note.text, { mode: 0o600 }); // creates it when a snapshot or events arrive before any line
     return { status: 200, body: { size: size + Buffer.byteLength(note.text) }, path };
   });
 }
@@ -504,6 +509,10 @@ async function ingestFromSandbox(sandbox, note) {
     return { status: 202, body: { accepted: true } };
   }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
+  if (written.status === 200 && typeof note?.launch_id === 'string' && note.launch_id) {
+    try { recordLaunchSession(db, { sandboxId: filedUnder, agentSessionId: note.session_id, launchId: note.launch_id }); }
+    catch (error) { console.error(`Launch binding for ${filedUnder} could not be recorded: ${error.message}`); }
+  }
   if (written.path && Array.isArray(note?.events) && note.events.length) {
     try { recordHookEvents(db, { sandboxId: filedUnder, agentSessionId: note.session_id, events: note.events }); }
     catch (error) { console.error(`Hook events for ${filedUnder} could not be recorded: ${error.message}`); }

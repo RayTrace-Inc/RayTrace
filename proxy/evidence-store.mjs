@@ -1241,6 +1241,24 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       }
       return uuids;
     },
+    launchSessionBindingsForProject(projectId) {
+      const bindings = new Map();
+      if (!projectId) return bindings;
+      const lookupId = sandboxIdFromSession(projectId) ?? projectId;
+      const boxes = q('SELECT id FROM runtime_sandboxes WHERE project_id = ? OR id = ?').all(lookupId, lookupId).map((r) => r.id);
+      if (!boxes.length) return bindings;
+      const rows = q(`SELECT payload_json FROM runtime_events
+        WHERE sandbox_id IN (${marks(boxes)}) AND event_kind = 'launch_session_bound'`).all(...boxes);
+      for (const row of rows) {
+        const payload = fromJson(row.payload_json);
+        const launchId = typeof payload?.launch_id === 'string' ? payload.launch_id : null;
+        const agentSessionId = typeof payload?.agent_session_id === 'string' ? payload.agent_session_id : null;
+        if (!launchId || !agentSessionId) continue;
+        if (!bindings.has(launchId)) bindings.set(launchId, new Set());
+        bindings.get(launchId).add(agentSessionId);
+      }
+      return bindings;
+    },
     exportCoverageSummary(projectId) {
       if (!projectId) return null;
       const scope = sessionScopeWhere(projectId);

@@ -103,6 +103,10 @@ class RayTraceSandbox:
         self._claude_runs: int = 0
         self._claude_launches: list[dict[str, Any]] = []
         self._expected_claude_session_ids: set[str] = set()
+        self._setup_session_ids: set[str] = set()
+        self._setup_snapshot_taken: bool = False
+        self._exec_before_claude: bool = False
+        self._first_claude_launch_ms: int | None = None
         self._session_started_ms: int = int(time.time() * 1000)
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
@@ -337,12 +341,15 @@ PY
         timeout: int = 120,
     ) -> ExecResult:
         """Run a shell command inside the recorded gVisor container with RAYTRACE_CALL_ID."""
+        if self._dashboard_enabled and self._claude_runs == 0:
+            self._exec_before_claude = True
         return self._exec(command, call_id=call_id, cwd=cwd, env=env, user=user, timeout=timeout,
                           session_only=False)
 
     def _exec(
         self, command: str, *, call_id: str | None, env: dict[str, str] | None,
         user: str | None, timeout: int, session_only: bool, cwd: str | None = None,
+        launch_id: str | None = None,
     ) -> ExecResult:
         if not self._bootstrapped:
             self.start()
@@ -361,7 +368,9 @@ PY
         # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
         if not session_only:
             env_map["RAYTRACE_CALL_ID"] = cid
-        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE"}
+        if launch_id:
+            env_map["RAYTRACE_LAUNCH_ID"] = launch_id
+        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE", "RAYTRACE_LAUNCH_ID"}
         if session_only:
             protected_keys.add("RAYTRACE_CALL_ID")
         for k, v in caller_env.items():
@@ -716,6 +725,67 @@ PY
                 )
         self._prepared_agent_homes.add(clean)
 
+    def _snapshot_pre_launch_setup_transcripts(self) -> None:
+        """Record any transcript UUIDs created before the first managed run_claude() launch.
+
+        Reads only filenames (UUID stems) — never transcript contents, prompts, or credentials —
+        so setup-only sidecar files can be proven by provenance without waiving unknown empty files.
+        Serialized under _setup_lock so concurrent first run_claude() calls cannot race the scan.
+        """
+        with self._setup_lock:
+            if self._setup_snapshot_taken:
+                return
+            self._setup_snapshot_taken = True
+            self._first_claude_launch_ms = int(time.time() * 1000)
+            if not self._exec_before_claude:
+                return
+            homes = sorted(self._prepared_agent_homes | {posixpath.normpath(self.host_home)})
+            workspace_slug = posixpath.normpath(self.workspace).replace("/", "-")
+            scan_script = f"""
+python3 - <<'PY'
+import re
+from pathlib import Path
+
+uuid_re = re.compile(r'^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$')
+seen = set()
+proxy_dir = Path('/var/lib/raytace/data/claude-code') / {self.raytrace_sid!r}
+if proxy_dir.is_dir():
+    for entry in proxy_dir.iterdir():
+        if entry.is_file() and entry.suffix == '.jsonl' and uuid_re.match(entry.stem):
+            seen.add(entry.stem)
+
+slug = {workspace_slug!r}
+for home_str in {json.dumps(homes)}:
+    root = Path(home_str)
+    for base in [root] + ([p for p in root.iterdir() if p.is_dir() and not p.name.startswith('.')] if root.is_dir() else []):
+        proj_dir = base / '.claude' / 'projects' / slug
+        if proj_dir.is_dir():
+            for entry in proj_dir.iterdir():
+                if entry.is_file() and entry.suffix == '.jsonl' and uuid_re.match(entry.stem):
+                    seen.add(entry.stem)
+
+for sid in sorted(seen):
+    print(sid)
+PY
+"""
+            try:
+                res = self.transport.run_host(scan_script, as_root=True, timeout=15)
+            except Exception:
+                return
+            if res.exit_code != 0 or not isinstance(res.stdout, str):
+                return
+            found: set[str] = set()
+            for line in res.stdout.splitlines():
+                sid = line.strip()
+                if len(sid) == 36 and sid.count("-") == 4:
+                    try:
+                        uuid.UUID(sid)
+                    except ValueError:
+                        continue
+                    found.add(sid)
+            if found:
+                self._setup_session_ids.update(found - self._expected_claude_session_ids)
+
     def pull_evidence_db(
         self,
         dest_dir: Path | str,
@@ -726,6 +796,7 @@ PY
         require_closed_turns: bool | None = None,
         expected_session_ids: Iterable[str] | None = None,
         expected_session_count: int | None = None,
+        setup_session_ids: Iterable[str] | None = None,
         finalize_wait_ms: int = 5000,
     ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
@@ -768,7 +839,13 @@ PY
                 if expected_session_ids is not None
                 else sorted(self._expected_claude_session_ids)
             )
+            setup_sids = (
+                sorted({str(s).strip() for s in setup_session_ids if str(s).strip()})
+                if setup_session_ids is not None
+                else sorted(self._setup_session_ids - self._expected_claude_session_ids)
+            )
             tracked_launches = [dict(rec) for rec in self._claude_launches]
+            session_started_ms = int(self._first_claude_launch_ms or self._session_started_ms)
         expected_count = (
             int(expected_session_count)
             if expected_session_count is not None
@@ -779,7 +856,14 @@ PY
             if expected_session_ids is None
             else []
         )
+        expected_launch_ids = [
+            str(rec["launch_id"])
+            for rec in tracked_launches
+            if rec.get("launch_id")
+        ] if expected_session_ids is None else []
         expected_sids_js = json.dumps(expected_sids) if expected_sids else "null"
+        expected_launch_ids_js = json.dumps(expected_launch_ids) if expected_launch_ids else "null"
+        setup_sids_js = json.dumps(setup_sids) if setup_sids else "null"
         expected_count_js = str(expected_count) if expected_count is not None and expected_count > 0 else "null"
 
         # Merge gVisor runtime events and paginated facts from viewer.py (:8798) into evidence.db
@@ -804,7 +888,9 @@ const status = await exportSandboxEvidence({{
   workspaceSlug: {workspace_slug!r},
   expectedSessionIds: {expected_sids_js},
   expectedSessionCount: {expected_count_js},
-  sessionStartedAfterMs: {int(self._session_started_ms)},
+  expectedLaunchIds: {expected_launch_ids_js},
+  setupSessionIds: {setup_sids_js},
+  sessionStartedAfterMs: {session_started_ms},
   requireTranscripts: {'true' if req_tx else 'false'},
   requireClosedTurns: {'true' if req_closed else 'false'},
   finalizeWaitMs: {max(0, int(finalize_wait_ms))},
@@ -860,19 +946,33 @@ PY
                 usable_tx = tx_info.get("usable")
                 missing_list = tx_info.get("missing_sessions") if isinstance(tx_info.get("missing_sessions"), list) else []
                 missing_cnt = tx_info.get("missing_session_count", 0)
+                reconciled_lids = tx_info.get("reconciled_launch_ids")
+                launch_ids_ok = False
+                if isinstance(reconciled_lids, list):
+                    reconciled_set = {str(lid) for lid in reconciled_lids if isinstance(lid, str) and lid}
+                    launch_ids_ok = all(
+                        bool(r.get("launch_id")) and r["launch_id"] in reconciled_set
+                        for r in unresolved_launches
+                    )
                 reconciled = (
                     isinstance(usable_tx, int)
                     and expected_count is not None
                     and usable_tx >= expected_count
                     and len(missing_list) == 0
                     and (not isinstance(missing_cnt, int) or missing_cnt == 0)
+                    and launch_ids_ok
                 )
                 status["claude_launches"] = {
                     "total": expected_count,
                     "resolved_session_ids": expected_sids,
                     "unresolved_count": len(unresolved_launches),
                     "unresolved_launches": [
-                        {"launch_index": r["launch_index"], "call_id": r["call_id"], "status": r["status"]}
+                        {
+                            "launch_index": r["launch_index"],
+                            "launch_id": r.get("launch_id"),
+                            "call_id": r["call_id"],
+                            "status": r["status"],
+                        }
                         for r in unresolved_launches
                     ],
                     "reconciled": reconciled,
@@ -945,14 +1045,18 @@ PY
         if record_dashboard:
             self.enable_dashboard_capture()
         launch_rec: dict[str, Any] | None = None
+        launch_id: str | None = None
         if self._dashboard_enabled:
             target_home = (env or {}).get("HOME") or self.host_home
             if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
                 self.prepare_agent_home(target_home, verify_in_guest=True)
+            self._snapshot_pre_launch_setup_transcripts()
+            launch_id = f"rtlaunch-{uuid.uuid4().hex}"
             with self._setup_lock:
                 self._claude_runs += 1
                 launch_rec = {
                     "launch_index": self._claude_runs,
+                    "launch_id": launch_id,
                     "call_id": call_id or "claude_run",
                     "home": posixpath.normpath(target_home),
                     "session_id": None,
@@ -992,6 +1096,7 @@ PY
                 env=env,
                 user="1000:1000",
                 timeout=timeout,
+                launch_id=launch_id,
             )
         except Exception:
             if launch_rec is not None:
