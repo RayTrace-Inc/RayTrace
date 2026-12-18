@@ -123,7 +123,7 @@ flowchart LR
 
 ## 开发指南
 
-[命令参考](https://docs.raytracer.si/commands) · [编辑器集成 (MCP)](https://docs.raytracer.si/mcp) · [SDK](https://docs.raytracer.si/sdk) · [仪表盘](https://docs.raytracer.si/dashboard) · [故障排查](https://docs.raytracer.si/troubleshooting)
+[命令参考](https://docs.raytracer.si/commands) · [编辑器集成 (MCP)](https://docs.raytracer.si/integrations) · [SDK](https://docs.raytracer.si/sdk) · [仪表盘](https://docs.raytracer.si/dashboard) · [故障排查](https://docs.raytracer.si/troubleshooting)
 
 ## 参与贡献
 

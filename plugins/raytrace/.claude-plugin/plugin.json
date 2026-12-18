@@ -1,0 +1,13 @@
+{
+  "name": "raytrace",
+  "displayName": "RayTrace",
+  "description": "Run risky or unattended agent work in a RayTrace sandbox, then check what the agent claimed against what the sandbox recorded.",
+  "author": {
+    "name": "RayTrace",
+    "url": "https://www.raytracer.si"
+  },
+  "homepage": "https://docs.raytracer.si",
+  "repository": "https://github.com/RayTrace-Inc/RayTrace",
+  "license": "MIT",
+  "keywords": ["sandbox", "gvisor", "observability", "audit", "mcp"]
+}

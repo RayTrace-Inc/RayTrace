@@ -1,5 +1,6 @@
 ---
 title: "Automatic evaluation rules"
+description: "How automatic evaluation rules label a recorded response as verified or contradicted using earlier evidence."
 ---
 
 The rule functions in `proxy/eval-auto-labels.mjs` evaluate a single recorded

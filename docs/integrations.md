@@ -14,14 +14,28 @@ Local sandboxes need no account. To create one from the CLI, follow the [quickst
 
 ## 1. Add the server
 
-**Claude Code.** One command, then restart Claude Code. `--scope user` makes it
-available in every project:
+**Claude Code (plugin).** The plugin adds the MCP server and the
+`verify-agent-run` and `audit-agent-trace` skills in one step. Run these inside
+Claude Code:
+
+```text
+/plugin marketplace add RayTrace-Inc/RayTrace
+/plugin install raytrace@raytrace
+```
+
+The skills then appear as `/raytrace:verify-agent-run` and
+`/raytrace:audit-agent-trace`. Run `/reload-plugins` or restart Claude Code if
+they don't show up.
+
+**Claude Code (MCP server only).** One command, then restart Claude Code.
+`--scope user` makes it available in every project:
 
 ```sh
 claude mcp add --scope user raytrace -- npx -y @raytrace-cli/cli@latest mcp
 ```
 
-Check it with `claude mcp list`, which should show `raytrace` as connected.
+Check it with `claude mcp list`, which should show `raytrace` as connected. Don't
+use both this command and the plugin: you'd register the server twice.
 
 **Cursor.** Add to `~/.cursor/mcp.json` (every project) or `.cursor/mcp.json` (one project):
 

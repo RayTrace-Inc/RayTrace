@@ -123,7 +123,7 @@ Review [what gets uploaded](https://docs.raytracer.si/cloud#what-is-uploaded), [
 
 ## Developer guides
 
-[CLI reference](https://docs.raytracer.si/commands) · [Editor setup (MCP)](https://docs.raytracer.si/mcp) · [SDKs](https://docs.raytracer.si/sdk) · [Dashboard](https://docs.raytracer.si/dashboard) · [Troubleshooting](https://docs.raytracer.si/troubleshooting)
+[CLI reference](https://docs.raytracer.si/commands) · [Editor setup (MCP) and Claude Code plugin](https://docs.raytracer.si/integrations) · [SDKs](https://docs.raytracer.si/sdk) · [Dashboard](https://docs.raytracer.si/dashboard) · [Troubleshooting](https://docs.raytracer.si/troubleshooting)
 
 ## Contributing
 

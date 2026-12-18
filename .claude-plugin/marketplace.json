@@ -1,0 +1,19 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "raytrace",
+  "description": "RayTrace for Claude Code: run risky agent work in a recorded sandbox and check an agent's claims against what the sandbox saw.",
+  "owner": {
+    "name": "RayTrace",
+    "url": "https://www.raytracer.si"
+  },
+  "plugins": [
+    {
+      "name": "raytrace",
+      "source": "./plugins/raytrace",
+      "description": "RayTrace MCP server plus two skills: verify-agent-run and audit-agent-trace.",
+      "homepage": "https://www.raytracer.si",
+      "license": "MIT",
+      "keywords": ["sandbox", "gvisor", "observability", "audit", "mcp"]
+    }
+  ]
+}
