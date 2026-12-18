@@ -24,7 +24,7 @@ import { explanationRequest, parseExplanations } from './explanations.mjs';
 import { summaryRequest, parseSummary, resultText, localSummaryRequest, formatLocalSummary, rulesSummaryRequest } from './summaries.mjs';
 import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDescriptions, attributeMarked } from './exec-narrative.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
-import { recordHookEvents } from './hook-events.mjs';
+import { recordHookEvents, recordLaunchSession } from './hook-events.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
@@ -509,6 +509,10 @@ async function ingestFromSandbox(sandbox, note) {
     return { status: 202, body: { accepted: true } };
   }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
+  if (written.status === 200 && typeof note?.launch_id === 'string' && note.launch_id) {
+    try { recordLaunchSession(db, { sandboxId: filedUnder, agentSessionId: note.session_id, launchId: note.launch_id }); }
+    catch (error) { console.error(`Launch binding for ${filedUnder} could not be recorded: ${error.message}`); }
+  }
   if (written.path && Array.isArray(note?.events) && note.events.length) {
     try { recordHookEvents(db, { sandboxId: filedUnder, agentSessionId: note.session_id, events: note.events }); }
     catch (error) { console.error(`Hook events for ${filedUnder} could not be recorded: ${error.message}`); }

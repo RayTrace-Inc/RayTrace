@@ -1,3 +1,6 @@
+export const LAUNCH_ID_PATTERN = /^rtlaunch-[a-f0-9]{32}$/;
+const CLAUDE_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
  * Persist explicit hook capture disclosures (such as `hook_state_reset` after
  * `/tmp/raytace-claude` state loss and `409` offset recovery) into evidence.db
@@ -32,4 +35,29 @@ export function recordHookEvents(db, { sandboxId, containerId = null, agentSessi
     if (id) recorded += 1;
   }
   return recorded;
+}
+
+/**
+ * Record an explicit, non-timestamp association between a managed `run_claude()`
+ * launch identifier (`RAYTRACE_LAUNCH_ID`) and the Claude session UUID observed
+ * by the sandbox hook. Keyed by `(launchId, agentSessionId)` so repeated hooks
+ * are idempotent while conflicting bindings remain detectable.
+ */
+export function recordLaunchSession(db, { sandboxId, containerId = null, agentSessionId = null, launchId = null } = {}) {
+  if (!db || !sandboxId || !LAUNCH_ID_PATTERN.test(launchId ?? '') || !CLAUDE_UUID_PATTERN.test(agentSessionId ?? '')) {
+    return null;
+  }
+  return db.recordCaptureEvent({
+    containerId: containerId || sandboxId,
+    projectId: sandboxId,
+    raw: {
+      kind: 'launch_session_bound',
+      source_instance_id: 'claude-hook',
+      source_connection_id: `${launchId}:${agentSessionId}`,
+      event_id: 1,
+      recorded_at_ms: Date.now(),
+      launch_id: launchId,
+      agent_session_id: agentSessionId,
+    },
+  });
 }

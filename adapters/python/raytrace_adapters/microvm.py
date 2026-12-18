@@ -349,6 +349,7 @@ PY
     def _exec(
         self, command: str, *, call_id: str | None, env: dict[str, str] | None,
         user: str | None, timeout: int, session_only: bool, cwd: str | None = None,
+        launch_id: str | None = None,
     ) -> ExecResult:
         if not self._bootstrapped:
             self.start()
@@ -367,7 +368,9 @@ PY
         # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
         if not session_only:
             env_map["RAYTRACE_CALL_ID"] = cid
-        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE"}
+        if launch_id:
+            env_map["RAYTRACE_LAUNCH_ID"] = launch_id
+        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE", "RAYTRACE_LAUNCH_ID"}
         if session_only:
             protected_keys.add("RAYTRACE_CALL_ID")
         for k, v in caller_env.items():
@@ -853,7 +856,13 @@ PY
             if expected_session_ids is None
             else []
         )
+        expected_launch_ids = [
+            str(rec["launch_id"])
+            for rec in tracked_launches
+            if rec.get("launch_id")
+        ] if expected_session_ids is None else []
         expected_sids_js = json.dumps(expected_sids) if expected_sids else "null"
+        expected_launch_ids_js = json.dumps(expected_launch_ids) if expected_launch_ids else "null"
         setup_sids_js = json.dumps(setup_sids) if setup_sids else "null"
         expected_count_js = str(expected_count) if expected_count is not None and expected_count > 0 else "null"
 
@@ -879,6 +888,7 @@ const status = await exportSandboxEvidence({{
   workspaceSlug: {workspace_slug!r},
   expectedSessionIds: {expected_sids_js},
   expectedSessionCount: {expected_count_js},
+  expectedLaunchIds: {expected_launch_ids_js},
   setupSessionIds: {setup_sids_js},
   sessionStartedAfterMs: {session_started_ms},
   requireTranscripts: {'true' if req_tx else 'false'},
@@ -936,19 +946,33 @@ PY
                 usable_tx = tx_info.get("usable")
                 missing_list = tx_info.get("missing_sessions") if isinstance(tx_info.get("missing_sessions"), list) else []
                 missing_cnt = tx_info.get("missing_session_count", 0)
+                reconciled_lids = tx_info.get("reconciled_launch_ids")
+                launch_ids_ok = True
+                if isinstance(reconciled_lids, list):
+                    reconciled_set = set(reconciled_lids)
+                    launch_ids_ok = all(
+                        bool(r.get("launch_id")) and r["launch_id"] in reconciled_set
+                        for r in unresolved_launches
+                    )
                 reconciled = (
                     isinstance(usable_tx, int)
                     and expected_count is not None
                     and usable_tx >= expected_count
                     and len(missing_list) == 0
                     and (not isinstance(missing_cnt, int) or missing_cnt == 0)
+                    and launch_ids_ok
                 )
                 status["claude_launches"] = {
                     "total": expected_count,
                     "resolved_session_ids": expected_sids,
                     "unresolved_count": len(unresolved_launches),
                     "unresolved_launches": [
-                        {"launch_index": r["launch_index"], "call_id": r["call_id"], "status": r["status"]}
+                        {
+                            "launch_index": r["launch_index"],
+                            "launch_id": r.get("launch_id"),
+                            "call_id": r["call_id"],
+                            "status": r["status"],
+                        }
                         for r in unresolved_launches
                     ],
                     "reconciled": reconciled,
@@ -1021,15 +1045,18 @@ PY
         if record_dashboard:
             self.enable_dashboard_capture()
         launch_rec: dict[str, Any] | None = None
+        launch_id: str | None = None
         if self._dashboard_enabled:
             target_home = (env or {}).get("HOME") or self.host_home
             if posixpath.normpath(target_home) != posixpath.normpath(self.host_home):
                 self.prepare_agent_home(target_home, verify_in_guest=True)
             self._snapshot_pre_launch_setup_transcripts()
+            launch_id = f"rtlaunch-{uuid.uuid4().hex}"
             with self._setup_lock:
                 self._claude_runs += 1
                 launch_rec = {
                     "launch_index": self._claude_runs,
+                    "launch_id": launch_id,
                     "call_id": call_id or "claude_run",
                     "home": posixpath.normpath(target_home),
                     "session_id": None,
@@ -1069,6 +1096,7 @@ PY
                 env=env,
                 user="1000:1000",
                 timeout=timeout,
+                launch_id=launch_id,
             )
         except Exception:
             if launch_rec is not None:

@@ -686,8 +686,10 @@ try {
       // A fragment can split a JSON line, but never a UTF-8 codepoint.
       ({ text, more } = readFragment(fd, offset, endOffset));
     } finally { closeSync(fd); }
+    const launchId = /^rtlaunch-[a-f0-9]{32}$/.test(process.env.RAYTRACE_LAUNCH_ID ?? '') ? process.env.RAYTRACE_LAUNCH_ID : null;
     const envelope = () => JSON.stringify({ session_id: session, hook_event_name: input.hook_event_name, offset, text, more, ...(snap ? { snapshot: snap } : {}),
         ...(delivered ? {} : { events }),
+        ...(launchId ? { launch_id: launchId } : {}),
         // A Playground fork's sandbox carries its own id (projects.py): RayTrace
         // files the fork's steps under it, not under the project it forks.
         ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}) });

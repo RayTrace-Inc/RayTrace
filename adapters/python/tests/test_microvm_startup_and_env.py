@@ -452,6 +452,63 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
         self.assertIn("requireClosedTurns: false", tr.merge_cmd)
         self.assertIn("setupSessionIds: null", tr.merge_cmd)
 
+    def test_managed_run_claude_injects_unique_launch_id_and_strips_spoofed_exec_launch_id(self) -> None:
+        class _LaunchIdTransport(_EnvTransport):
+            def __init__(self) -> None:
+                super().__init__()
+                self.merge_cmd = ""
+
+            def run_host(self, cmd: str, *, as_root: bool = False, timeout: int = 60):
+                self.commands.append(cmd)
+                if "exportSandboxEvidence" in cmd:
+                    self.merge_cmd = cmd
+                    status = {
+                        "complete": True,
+                        "incomplete_reasons": [],
+                        "transcripts": {
+                            "usable": 2,
+                            "missing_sessions": [],
+                            "missing_session_count": 0,
+                            "reconciled_launch_ids": [],
+                        },
+                    }
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"EXPORT_STATUS: {json.dumps(status)}\n", stderr="")
+                if "claude -p" in cmd:
+                    return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="", stderr="")
+                return ExecResult(call_id="c", command=cmd, exit_code=0, stdout="ok\n", stderr="")
+
+            def read_bytes(self, path: str) -> bytes:
+                return b"sqlite-stub"
+
+        tr = _LaunchIdTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        sb._claude_ready = True
+        sb.enable_dashboard_capture()
+
+        # Caller-supplied RAYTRACE_LAUNCH_ID on ordinary exec() must be stripped
+        sb.exec("true", env={"RAYTRACE_LAUNCH_ID": "rtlaunch-" + "f" * 32})
+        exec_cmd = next(c for c in tr.commands if "/bin/sh -c true" in c)
+        self.assertNotIn("RAYTRACE_LAUNCH_ID", exec_cmd)
+
+        sb.run_claude("first")
+        sb.run_claude("second")
+        claude_cmds = [c for c in tr.commands if "claude -p" in c]
+        self.assertEqual(len(claude_cmds), 2)
+        launch_ids = [rec["launch_id"] for rec in sb._claude_launches]
+        self.assertEqual(len(set(launch_ids)), 2)
+        for lid, cmd in zip(launch_ids, claude_cmds):
+            self.assertRegex(lid, r"^rtlaunch-[a-f0-9]{32}$")
+            self.assertIn(f"RAYTRACE_LAUNCH_ID={lid}", cmd)
+
+        # Without reconciled_launch_ids covering the unresolved launches, pull_evidence_db MUST reject completion
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(IncompleteEvidenceError) as ctx:
+                sb.pull_evidence_db(tmp, settle_seconds=0)
+        self.assertIn(f"expectedLaunchIds: {json.dumps(launch_ids)}", tr.merge_cmd)
+        self.assertIn("unresolved_claude_sessions", ctx.exception.status["incomplete_reasons"])
+        self.assertFalse(ctx.exception.status["claude_launches"]["reconciled"])
+
 
 if __name__ == "__main__":
     unittest.main()

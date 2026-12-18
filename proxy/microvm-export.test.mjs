@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { openEvidenceStore } from './evidence-store.mjs';
 import { exportSandboxEvidence } from './microvm-export.mjs';
-import { recordHookEvents } from './hook-events.mjs';
+import { recordHookEvents, recordLaunchSession } from './hook-events.mjs';
 
 const CONTAINER = 'a'.repeat(64);
 const PROJECT = 'rtp-' + '1'.repeat(32);
@@ -1290,31 +1290,75 @@ test('RT-01 verification plan (all 8 cases): provenance-aware empty transcript c
       assert.equal(setupNonEmptyStatus.transcripts.usable, 1);
       assert.equal(setupNonEmptyStatus.transcripts.missing_session_count, 1);
 
-      // 4c: Unverified extra usable transcript without sessionStartedAfterMs or DB provenance -> blocked
-      const dbUnverified = openDb('case4-unverified');
-      const unverifiedStatus = await exportSandboxEvidence({
-        db: dbUnverified,
+      // 4c: Overlapping-timestamp unrelated transcript WITHOUT launch_id binding -> MUST BLOCK (Finding 1)
+      const dbOverlap = openDb('case4-overlap-no-binding');
+      const txOverlapDir = join(dir, 'case4-overlap-tx');
+      mkdirSync(join(txOverlapDir, PROJECT), { recursive: true });
+      writeJsonl(join(txOverlapDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4c1', 'toolu_c4c1', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txOverlapDir, PROJECT, `${uuidUnrelated}.jsonl`), mkClosedSession(uuidUnrelated, 'c4c2', 'toolu_c4c2', '2026-12-17T15:00:06.000Z'));
+      const launch1 = 'rtlaunch-' + '1'.repeat(32);
+      const launch2 = 'rtlaunch-' + '2'.repeat(32);
+      recordLaunchSession(dbOverlap, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidManaged, launchId: launch1 });
+
+      const overlapStatus = await exportSandboxEvidence({
+        db: dbOverlap,
         viewerBase: 'http://viewer.local',
         bridgeBase: 'http://bridge.local',
         fetchImpl: healthyFetch,
         containerId: CONTAINER,
         projectId: PROJECT,
-        transcriptsDir: txPreDir,
+        transcriptsDir: txOverlapDir,
         expectedSessionIds: [uuidManaged],
         expectedSessionCount: 2,
+        expectedLaunchIds: [launch1, launch2],
+        sessionStartedAfterMs: launchWindowMs,
         requireTranscripts: true,
         requireClosedTurns: true,
       });
-      assert.equal(unverifiedStatus.complete, false, 'unverified extra transcript without provenance must not reconcile unresolved launch');
-      assert.equal(unverifiedStatus.transcripts.usable, 1);
-      assert.deepEqual(unverifiedStatus.transcripts.unreconciled_sessions, [uuidUnrelated]);
+      assert.equal(overlapStatus.complete, false, 'overlapping timestamp alone must NEVER reconcile a missing launch');
+      assert.equal(overlapStatus.transcripts.usable, 1);
+      assert.equal(overlapStatus.transcripts.missing_session_count, 1);
+      assert.deepEqual(overlapStatus.transcripts.unreconciled_sessions, [uuidUnrelated]);
+      assert.ok(overlapStatus.incomplete_reasons.includes('missing_expected_sessions'));
 
-      // 4d: Genuine second launch transcript inside launch window -> independently reconciled and complete
+      // 4d: Ambiguous launch binding (same launch_id bound to two distinct UUIDs) -> MUST BLOCK
+      const dbAmbig = openDb('case4-ambig-binding');
+      recordLaunchSession(dbAmbig, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidSecond, launchId: launch2 });
+      recordLaunchSession(dbAmbig, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidUnrelated, launchId: launch2 });
+      const txAmbigDir = join(dir, 'case4-ambig-tx');
+      mkdirSync(join(txAmbigDir, PROJECT), { recursive: true });
+      writeJsonl(join(txAmbigDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4amb1', 'toolu_c4amb1', '2026-12-17T15:00:05.000Z'));
+      writeJsonl(join(txAmbigDir, PROJECT, `${uuidSecond}.jsonl`), mkClosedSession(uuidSecond, 'c4amb2', 'toolu_c4amb2', '2026-12-17T15:00:06.000Z'));
+      const ambigStatus = await exportSandboxEvidence({
+        db: dbAmbig,
+        viewerBase: 'http://viewer.local',
+        bridgeBase: 'http://bridge.local',
+        fetchImpl: healthyFetch,
+        containerId: CONTAINER,
+        projectId: PROJECT,
+        transcriptsDir: txAmbigDir,
+        expectedSessionIds: [uuidManaged],
+        expectedSessionCount: 2,
+        expectedLaunchIds: [launch1, launch2],
+        sessionStartedAfterMs: launchWindowMs,
+        requireTranscripts: true,
+        requireClosedTurns: true,
+      });
+      assert.equal(ambigStatus.complete, false, 'ambiguous launch binding must not reconcile a missing launch');
+      assert.equal(ambigStatus.transcripts.usable, 1);
+      assert.equal(ambigStatus.transcripts.missing_session_count, 1);
+
+      // 4e: Genuine second launch bound via unique RAYTRACE_LAUNCH_ID -> independently reconciled and complete
+      // (while an unrelated overlapping transcript in the same window is still excluded)
       const dbReconciled = openDb('case4-reconciled');
       const txReconciledDir = join(dir, 'case4-reconciled-tx');
       mkdirSync(join(txReconciledDir, PROJECT), { recursive: true });
       writeJsonl(join(txReconciledDir, PROJECT, `${uuidManaged}.jsonl`), mkClosedSession(uuidManaged, 'c4d1', 'toolu_c4d1', '2026-12-17T15:00:05.000Z'));
       writeJsonl(join(txReconciledDir, PROJECT, `${uuidSecond}.jsonl`), mkClosedSession(uuidSecond, 'c4d2', 'toolu_c4d2', '2026-12-17T15:00:10.000Z'));
+      writeJsonl(join(txReconciledDir, PROJECT, `${uuidUnrelated}.jsonl`), mkClosedSession(uuidUnrelated, 'c4d3', 'toolu_c4d3', '2026-12-17T15:00:11.000Z'));
+      recordLaunchSession(dbReconciled, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidManaged, launchId: launch1 });
+      recordLaunchSession(dbReconciled, { sandboxId: PROJECT, containerId: CONTAINER, agentSessionId: uuidSecond, launchId: launch2 });
+
       const reconciledStatus = await exportSandboxEvidence({
         db: dbReconciled,
         viewerBase: 'http://viewer.local',
@@ -1325,6 +1369,7 @@ test('RT-01 verification plan (all 8 cases): provenance-aware empty transcript c
         transcriptsDir: txReconciledDir,
         expectedSessionIds: [uuidManaged],
         expectedSessionCount: 2,
+        expectedLaunchIds: [launch1, launch2],
         sessionStartedAfterMs: launchWindowMs,
         requireTranscripts: true,
         requireClosedTurns: true,
@@ -1332,6 +1377,8 @@ test('RT-01 verification plan (all 8 cases): provenance-aware empty transcript c
       assert.equal(reconciledStatus.complete, true);
       assert.equal(reconciledStatus.transcripts.usable, 2);
       assert.equal(reconciledStatus.transcripts.missing_session_count, 0);
+      assert.deepEqual(reconciledStatus.transcripts.reconciled_launch_ids, [launch1, launch2]);
+      assert.deepEqual(reconciledStatus.transcripts.unreconciled_sessions, [uuidUnrelated]);
     }
 
     // Case 5: Late final turn and tool_result arrive during bounded retry (with proven setup file present)
@@ -1586,17 +1633,25 @@ test('raytace-proxy sandbox bridge skips creating 0-byte .jsonl for empty non-in
       'snapshot-bearing UserPromptSubmit hook must preserve transcript file creation',
     );
 
-    // 3. Normal transcript fragment creates file with exact bytes
+    // 3. Normal transcript fragment with launch_id creates file with exact bytes and records launch binding
+    const launchId = 'rtlaunch-' + 'a'.repeat(32);
     const line = JSON.stringify({ type: 'user', sessionId: realUuid, timestamp: '2026-12-17T15:00:01.000Z', message: { role: 'user', content: 'hi' } }) + '\n';
     const realRes = await fetch(`${base}/raytace/ingest/claude-code`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
-      body: JSON.stringify({ session_id: realUuid, hook_event_name: 'PostToolUse', offset: 0, text: line, more: false }),
+      body: JSON.stringify({ session_id: realUuid, launch_id: launchId, hook_event_name: 'PostToolUse', offset: 0, text: line, more: false }),
     });
     assert.equal(realRes.status, 200);
     assert.deepEqual(await realRes.json(), { size: Buffer.byteLength(line) });
     const files = readdirSync(join(dataDir, 'claude-code', PROJECT)).sort();
     assert.deepEqual(files, [`${snapUuid}.jsonl`, `${realUuid}.jsonl`]);
+    const checkDb = openEvidenceStore(join(dataDir, 'evidence.db'), { readOnly: true });
+    try {
+      const bindings = checkDb.launchSessionBindingsForProject(PROJECT);
+      assert.deepEqual([...(bindings.get(launchId) ?? [])], [realUuid]);
+    } finally {
+      checkDb.close();
+    }
   } finally {
     child.kill('SIGTERM');
     await new Promise((resolve) => child.once('exit', resolve));

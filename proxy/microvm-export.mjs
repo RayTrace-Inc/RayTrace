@@ -162,6 +162,8 @@ export async function exportSandboxEvidence({
   workspaceSlug = '-workspace',
   expectedSessionIds = null,
   expectedSessionCount = null,
+  expectedLaunchIds = null,
+  reconciledSessionIds = null,
   setupSessionIds = null,
   sessionStartedAfterMs = null,
   requireTranscripts = false,
@@ -366,6 +368,12 @@ export async function exportSandboxEvidence({
   const expectedIdsSet = Array.isArray(expectedSessionIds) && expectedSessionIds.length > 0
     ? new Set(expectedSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
     : null;
+  const expectedLaunchIdsSet = Array.isArray(expectedLaunchIds) && expectedLaunchIds.length > 0
+    ? new Set(expectedLaunchIds.map((id) => String(id).trim()).filter(Boolean))
+    : null;
+  const explicitReconciledIdsSet = Array.isArray(reconciledSessionIds) && reconciledSessionIds.length > 0
+    ? new Set(reconciledSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
+    : null;
   const setupIdsSet = Array.isArray(setupSessionIds) && setupSessionIds.length > 0
     ? new Set(setupSessionIds.map((id) => parseSandboxSessionId(String(id)).agentSessionId ?? String(id)))
     : null;
@@ -474,6 +482,20 @@ export async function exportSandboxEvidence({
     const proxyFiles = new Map();
     const guestCandidates = new Map();
     const knownDbUuids = db.knownAgentSessionIdsForProject ? db.knownAgentSessionIdsForProject(projectId) : new Set();
+    const launchBindings = db.launchSessionBindingsForProject ? db.launchSessionBindingsForProject(projectId) : new Map();
+    const reconciledLaunchIds = [];
+    const reconciledSessionIdsSet = new Set(explicitReconciledIdsSet ?? []);
+    if (expectedLaunchIdsSet) {
+      for (const launchId of [...expectedLaunchIdsSet].sort((a, b) => a.localeCompare(b))) {
+        const bound = launchBindings.get(launchId);
+        // Require a unique 1-to-1 launch_id -> session_id binding; refuse ambiguous bindings.
+        if (!bound || bound.size !== 1) continue;
+        const [boundSid] = [...bound];
+        if (setupIdsSet && setupIdsSet.has(boundSid) && !(expectedIdsSet && expectedIdsSet.has(boundSid))) continue;
+        reconciledLaunchIds.push(launchId);
+        reconciledSessionIdsSet.add(boundSid);
+      }
+    }
 
     if (transcriptsDir && projectId) {
       const dir = join(transcriptsDir, projectId);
@@ -516,6 +538,7 @@ export async function exportSandboxEvidence({
         const knownToSandbox = proxyFiles.has(item.agentSessionId)
           || knownDbUuids.has(item.agentSessionId)
           || (expectedIdsSet ? expectedIdsSet.has(item.agentSessionId) : false)
+          || reconciledSessionIdsSet.has(item.agentSessionId)
           || (setupIdsSet ? setupIdsSet.has(item.agentSessionId) : false);
         const withinWindow = !expectedIdsSet
           && typeof sessionStartedAfterMs === 'number'
@@ -582,9 +605,8 @@ export async function exportSandboxEvidence({
     const warnings = [];
     const errors = [];
     const hasUnresolvedExpectedLaunches = Boolean(
-      expectedIdsSet !== null
-      && expectedCount !== null
-      && expectedCount > expectedIdsSet.size,
+      expectedCount !== null
+      && (!expectedIdsSet || expectedCount > expectedIdsSet.size),
     );
     const sortedSessions = [...chosen.keys()].sort((a, b) => a.localeCompare(b));
     for (const agentSessionId of sortedSessions) {
@@ -594,7 +616,10 @@ export async function exportSandboxEvidence({
       try {
         const rows = exchangesFromTranscript(lines, { final: true, sessionId: sessionKey });
         const sig = extractSignature(lines);
-        const isExpected = Boolean(expectedIdsSet && expectedIdsSet.has(agentSessionId));
+        const isExpected = Boolean(
+          (expectedIdsSet && expectedIdsSet.has(agentSessionId))
+          || reconciledSessionIdsSet.has(agentSessionId),
+        );
         const isKnownDb = knownDbUuids.has(agentSessionId);
         const isConfirmedSetup = Boolean(setupIdsSet && setupIdsSet.has(agentSessionId) && !isExpected && !isKnownDb);
         if (lines.length === 0 || rows.length === 0) {
@@ -617,7 +642,7 @@ export async function exportSandboxEvidence({
           continue;
         }
         // Provenance checks for usable transcripts: never allow pre-launch setup,
-        // mismatched-ID, or unverified extra transcripts to conceal a missing launch.
+        // mismatched-ID, or overlapping-timestamp unrelated transcripts to conceal a missing launch.
         if (sig.sessionId && sig.sessionId !== agentSessionId) {
           skippedUnrelated += 1;
           continue;
@@ -631,14 +656,14 @@ export async function exportSandboxEvidence({
           });
           continue;
         }
+        if (hasUnresolvedExpectedLaunches && !isExpected) {
+          skippedUnrelated += 1;
+          unreconciledSessions.push(agentSessionId);
+          continue;
+        }
         if (!isExpected && !isKnownDb) {
           if (typeof sessionStartedAfterMs === 'number' && (sig.firstTsMs === null || sig.firstTsMs < (sessionStartedAfterMs - 2000))) {
             skippedUnrelated += 1;
-            continue;
-          }
-          if (hasUnresolvedExpectedLaunches && typeof sessionStartedAfterMs !== 'number') {
-            skippedUnrelated += 1;
-            unreconciledSessions.push(agentSessionId);
             continue;
           }
         }
@@ -670,7 +695,8 @@ export async function exportSandboxEvidence({
       }
     }
     const requiredSessionIds = new Set(expectedIdsSet ?? []);
-    if (requireTranscripts) {
+    for (const id of reconciledSessionIdsSet) requiredSessionIds.add(id);
+    if (requireTranscripts && !hasUnresolvedExpectedLaunches) {
       for (const id of knownDbUuids) requiredSessionIds.add(id);
     }
     const missingSessions = requiredSessionIds.size > 0
@@ -693,6 +719,8 @@ export async function exportSandboxEvidence({
       setup_empty_transcripts: setupEmptyTranscripts,
       unowned_empty_transcripts: unownedEmptyTranscripts,
       empty_classifications: emptyClassifications,
+      reconciled_launch_ids: reconciledLaunchIds,
+      reconciled_session_ids: [...reconciledSessionIdsSet].sort((a, b) => a.localeCompare(b)),
       unreconciled_sessions: unreconciledSessions,
       warnings,
       missing_sessions: missingSessions,
@@ -703,7 +731,7 @@ export async function exportSandboxEvidence({
 
   let transcriptStatus = null;
   let cov = null;
-  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts || expectedIdsSet || expectedCount !== null));
+  const hasTranscriptSources = Boolean(projectId && (transcriptsDir || (Array.isArray(agentHomes) && agentHomes.length > 0) || requireTranscripts || expectedIdsSet || expectedLaunchIdsSet || expectedCount !== null));
   const deadlineMs = Date.now() + Math.max(0, Number(finalizeWaitMs) || 0);
   while (true) {
     if (hasTranscriptSources) {
@@ -725,6 +753,8 @@ export async function exportSandboxEvidence({
           setup_empty_transcripts: pass.setup_empty_transcripts,
           unowned_empty_transcripts: pass.unowned_empty_transcripts,
           empty_classifications: pass.empty_classifications,
+          reconciled_launch_ids: pass.reconciled_launch_ids,
+          reconciled_session_ids: pass.reconciled_session_ids,
           unreconciled_sessions: pass.unreconciled_sessions,
           warnings: pass.warnings,
           missing_sessions: pass.missing_sessions,
