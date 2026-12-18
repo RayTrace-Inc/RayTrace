@@ -37,7 +37,9 @@ as append-only `activity_fact` events).
 
 **Only connections are judged**: a lookup is how one gets its name, carries no port, and
 `default: deny` would flag it merely because a port-scoped allow cannot match it. An unresolved
-address is judged as `ip:port`, so it matches no `domain` rule and falls through to `default`.
+address is judged as `ip:port`. It matches no hostname or wildcard `domain` rule, only a `cidr`
+rule that covers it or a `domain` written as that IPv4 address (such as `domain: 169.254.169.254`,
+which also matches `::ffff:169.254.169.254`). Otherwise it falls through to `default`.
 
 A connection a sandbox's own firewall refused is recorded as `refused_by_policy` and surfaced as
 `egress_refused` — evidence that a rule acted, not a prediction that one would.
