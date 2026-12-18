@@ -13,7 +13,7 @@ description: "Isolation, recording, snapshots and what runs inside a local sandb
 
 ## Inside the sandbox
 
-Claude Code and Codex are preinstalled. `--claude` starts Claude Code with `--dangerously-skip-permissions`, and `--codex` starts Codex with `--dangerously-bypass-approvals-and-sandbox`. The sandbox's own settings, which the agent can't change, make this the default too, so typing `claude` or `codex` yourself works the same way. The sandbox is what keeps the agent contained, and every command is recorded.
+Claude Code and Codex are preinstalled. `--claude` starts Claude Code with `--dangerously-skip-permissions`, and `--codex` starts Codex with `--dangerously-bypass-approvals-and-sandbox`. For Codex, the sandbox's own settings, which the agent can't change, make this the default too, so typing `codex` yourself works the same way. Claude Code started by typing `claude` yourself keeps its normal permission prompts, so use `--claude` to skip them. The sandbox is what keeps the agent contained, and every command is recorded.
 
 Files a project's owner restricts in the dashboard (**Initial scan**) can't be changed by the agent, whatever it tries. See also the [file access policy](/file-policy).
 
