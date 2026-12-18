@@ -947,9 +947,9 @@ PY
                 missing_list = tx_info.get("missing_sessions") if isinstance(tx_info.get("missing_sessions"), list) else []
                 missing_cnt = tx_info.get("missing_session_count", 0)
                 reconciled_lids = tx_info.get("reconciled_launch_ids")
-                launch_ids_ok = True
+                launch_ids_ok = False
                 if isinstance(reconciled_lids, list):
-                    reconciled_set = set(reconciled_lids)
+                    reconciled_set = {str(lid) for lid in reconciled_lids if isinstance(lid, str) and lid}
                     launch_ids_ok = all(
                         bool(r.get("launch_id")) and r["launch_id"] in reconciled_set
                         for r in unresolved_launches

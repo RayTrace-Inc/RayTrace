@@ -300,9 +300,11 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
 
     def test_unresolved_claude_launch_prevents_complete_export_unless_reconciled(self) -> None:
         class _UnresolvedTransport(_EnvTransport):
-            def __init__(self, usable_count: int) -> None:
+            def __init__(self, usable_count: int, *, reconciled_launch_ids: list[str] | None = None, omit_reconciled_field: bool = False) -> None:
                 super().__init__()
                 self._usable_count = usable_count
+                self._reconciled_launch_ids = reconciled_launch_ids
+                self._omit_reconciled_field = omit_reconciled_field
                 self._outputs = iter([
                     json.dumps({"session_id": "11111111-1111-4111-8111-111111111111", "result": "ok"}),
                     "",  # Second launch returned empty stdout (interrupted / failed before JSON footer)
@@ -314,14 +316,17 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
                 self.events.append(("run_host", cmd))
                 if "exportSandboxEvidence" in cmd:
                     self.merge_cmd = cmd
+                    tx_block: dict[str, object] = {
+                        "usable": self._usable_count,
+                        "missing_sessions": [],
+                        "missing_session_count": 0,
+                    }
+                    if not self._omit_reconciled_field:
+                        tx_block["reconciled_launch_ids"] = list(self._reconciled_launch_ids or [])
                     status = {
                         "complete": True,
                         "incomplete_reasons": [],
-                        "transcripts": {
-                            "usable": self._usable_count,
-                            "missing_sessions": [],
-                            "missing_session_count": 0,
-                        },
+                        "transcripts": tx_block,
                     }
                     return ExecResult(call_id="c", command=cmd, exit_code=0, stdout=f"EXPORT_STATUS: {json.dumps(status)}\n", stderr="")
                 if "claude -p" in cmd:
@@ -351,7 +356,24 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
         self.assertEqual(ctx.exception.status["claude_launches"]["unresolved_count"], 1)
         self.assertFalse(ctx.exception.status["claude_launches"]["reconciled"])
 
-        # Case 2: Second launch had empty stdout, but exporter independently reconciled both transcripts -> succeeds
+        # Case 2: Exporter omits reconciled_launch_ids completely despite usable=2 -> MUST fail closed
+        tr_absent = _UnresolvedTransport(usable_count=2, omit_reconciled_field=True)
+        sb_absent = RayTraceSandbox(tr_absent)
+        sb_absent._bootstrapped = True
+        sb_absent._claude_ready = True
+        sb_absent._claude_version = "2.1.322"
+        sb_absent.enable_dashboard_capture()
+        sb_absent.run_claude("first", call_id="c1")
+        sb_absent.run_claude("second", call_id="c2")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(IncompleteEvidenceError) as ctx_absent:
+                sb_absent.pull_evidence_db(tmp, settle_seconds=0)
+        self.assertFalse(ctx_absent.exception.status["complete"])
+        self.assertIn("unresolved_claude_sessions", ctx_absent.exception.status["incomplete_reasons"])
+        self.assertFalse(ctx_absent.exception.status["claude_launches"]["reconciled"])
+
+        # Case 3: Second launch had empty stdout, and exporter explicitly reconciled its launch_id -> succeeds
         tr_reconciled = _UnresolvedTransport(usable_count=2)
         sb2 = RayTraceSandbox(tr_reconciled)
         sb2._bootstrapped = True
@@ -360,6 +382,7 @@ class TestMicroVMStartupAndEnv(unittest.TestCase):
         sb2.enable_dashboard_capture()
         sb2.run_claude("first", call_id="c1")
         sb2.run_claude("second", call_id="c2")
+        tr_reconciled._reconciled_launch_ids = [rec["launch_id"] for rec in sb2._claude_launches]
 
         with tempfile.TemporaryDirectory() as tmp:
             sb2.pull_evidence_db(tmp, settle_seconds=0)
