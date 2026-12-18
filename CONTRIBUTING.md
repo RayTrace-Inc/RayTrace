@@ -79,109 +79,13 @@ raytrace-cli/
 └── docs/                 # guides and screenshots
 ```
 
-## Internship challenge 🏆
+## Internship challenge (concluded)
 
-Merged contributions earn points on a public
-[leaderboard](https://github.com/RayTrace-Inc/RayTrace/discussions/185). The top 3
-get the chance to join the RayTrace team as remote, paid interns. The full
-announcement is [discussion #186](https://github.com/RayTrace-Inc/RayTrace/discussions/186).
-
-### Claiming work
-
-1. **Pick an open issue.** Issues labelled `good first issue` are the place
-   to start.
-2. **Comment `/claim` on it.** A bot assigns you if a slot is free. Up to 3
-   people can claim an issue at a time; a `feature` worth 10 points or more
-   has 1 slot. Being assigned is the claim: other comments don't reserve
-   anything, and commenting `/claim` again doesn't take a second slot.
-   `/unclaim` gives yours back.
-3. **Raise a pull request within 24 hours** of claiming: open one (a draft is
-   fine) that says `Closes #N` or `Part of #N`. Otherwise the bot drops your
-   claim and someone else can take over.
-4. **One claim without a pull request at a time, and at most 4 open pull
-   requests.** The bot refuses a new claim until you've linked a pull request
-   to your current one or released it, and while you have 4 open pull requests.
-5. **Your pull request must link an issue you're assigned to.** The **Points**
-   check fails otherwise, and a pull request on an issue you haven't claimed
-   scores 0. (A bug you found yourself, or a docs fix with no issue, needs no
-   claim.)
-6. **Best pull request wins.** Even if all 3 claimants raise a pull request
-   for the same issue, maintainers merge only the best pull request and only
-   that pull request earns the points — the others score 0. Talk to each other
-   on the issue if you want to coordinate.
-7. **Big features need a design first.** Anything over about 400 changed
-   lines, and every `feature` issue worth 10 points or more, needs a design
-   comment on the issue and the `design-approved` label before you write the
-   code. Large pull requests without it are closed without review. Splitting a
-   feature? Say which part you're taking (`Part of #N`).
-
-### Points
-
-> [!IMPORTANT]
-> **Every pull request must state the points it claims** in the **Points**
-> section of the pull request template, and why. **Pull requests that don't
-> claim points are closed without review.**
->
-> The number you claim is a request, not a promise. A maintainer confirms it
-> with a `points:N` label before merging, and may accept it, lower it, or
-> reject it (`points:0`). The **Points** check fails until the description
-> claims points and a maintainer has added the label.
-
-| Contribution | Points |
-|---|---|
-| A `feature` issue | that issue's `points:N` label (3, 5, 10 or 15) |
-| Part of a feature (`Part of #N` in the PR) | up to the feature's points, set by a maintainer |
-| A bug **you found and fixed** that wasn't already reported | 2 |
-| A fix for a bug that is **already reported** in an issue | 1 |
-| A bug report a maintainer labels `bug:confirmed` | 1 |
-| Docs, cleanup and any other merged PR | 1 |
-
-- **No standalone test-only pull requests.** Opening PRs that only add unit
-  tests (without fixing a bug or building a feature) is against the rules and
-  earns 0 points — those PRs will be closed. Add tests alongside your feature
-  or bug-fix PRs.
-- **−1 if a maintainer has to finish it.** When a maintainer has to make
-  changes on top of your pull request before it can merge, it earns 1 point
-  less.
-- **Pull requests have a 24-hour window to get merged.** Pull requests opened
-  after the cutoff in [`.github/stale-prs.json`](.github/stale-prs.json) that
-  remain open past 24 hours without merging (including unaddressed requested
-  changes or failing checks) are automatically closed. If you think it is a
-  genuine PR, reopen it and reach out to the founders directly on
-  [Discord](https://discord.gg/k7VWV5Gac9).
-- **Quality over quantity.** Pull requests need tests and passing CI. Tiny
-  pull requests split up to collect points, or generated changes nobody
-  tested, get `points:0`. AI tools are fine; you are responsible for
-  understanding and testing what you submit.
-- **Run the sandbox locally and attach before/after `.png` screenshots.**
-  Passing unit tests (or screenshots of `npm test`) are not enough on their
-  own. Every contributor pull request must:
-  1. Explain in the PR description **what was changed and how you solved it**.
-  2. Run a real local sandbox (`raytrace sandbox create --local` /
-     `raytrace connect` / `raytrace open`) and attach **distinct Before and
-     After `.png` screenshots** under `**Before:**` and `**After:**` in the PR
-     description showing the real behavior before and after your change.
-  The automated **PR Evidence** check ([`.github/workflows/pr-evidence.yml`](.github/workflows/pr-evidence.yml))
-  posts a bot comment and fails CI until both the explanation and the before/after
-  `.png` screenshots are attached (maintainers may apply `evidence:skip` for
-  pure docs/typo PRs where screenshots don't apply).
-- A `points:N` label on a pull request always wins. Link the issue with
-  `Closes #N` or `Part of #N`.
-- Pull requests merged from December 3, 2026 count. Maintainers' pull
-  requests, bots and unmerged pull requests don't. Maintainers have the final
-  say on points.
-
-The check is [`.github/workflows/points-check.yml`](.github/workflows/points-check.yml).
-PR evidence (explanation + before/after `.png` screenshots) is enforced by
-[`.github/workflows/pr-evidence.yml`](.github/workflows/pr-evidence.yml).
-Claims are handled by [`.github/workflows/claims.yml`](.github/workflows/claims.yml)
-(settings in [`.github/claims.json`](.github/claims.json)).
-Stale pull requests are auto-closed by [`.github/workflows/stale-prs.yml`](.github/workflows/stale-prs.yml)
-(settings in [`.github/stale-prs.json`](.github/stale-prs.json)).
-The board is recomputed from GitHub by
-[`.github/workflows/leaderboard.yml`](.github/workflows/leaderboard.yml)
-(scoring in [`.github/scripts/leaderboard.mjs`](.github/scripts/leaderboard.mjs),
-settings in [`.github/leaderboard.json`](.github/leaderboard.json)).
+The internship challenge ran from December 3 to December 17, 2026 and has
+ended. The final standings are in
+[discussion #185](https://github.com/RayTrace-Inc/RayTrace/discussions/185).
+Pull requests no longer earn points, and there is no need to claim an issue
+or fill in a points section. Contributions are still very welcome.
 
 ## Where help is needed
 
@@ -214,17 +118,11 @@ something that isn't listed, open an issue before a large pull request.
 3. Add or update tests when you change behavior. CLI tests live in `test/`,
    proxy tests next to the files they cover in `proxy/`.
 4. Run `npm test`, `npm run typecheck`, and `npm run build`.
-5. Run the sandbox locally (`raytrace sandbox create --local` /
-   `raytrace connect` / `raytrace open`) and capture **Before** and **After**
-   `.png` screenshots showing the real behavior working end-to-end (unit-test
-   screenshots alone are not enough).
-6. Open a pull request that explains **what changed and how you solved it**,
-   links the issue, and attaches your **Before** and **After** `.png`
-   screenshots under `**Before:**` and `**After:**` (enforced by CI).
-7. Fill in the template's **Points** section with the points you claim and
-   why. A pull request without it will be closed (see
-   [Internship challenge](#internship-challenge-)).
-8. Reply to review comments within 24 hours, or the pull request is closed.
+5. If your change affects what users see, try it in a real local sandbox
+   (`raytrace sandbox create --local` / `raytrace connect` / `raytrace open`)
+   and include screenshots in the pull request when they help.
+6. Open a pull request that explains **what changed and how you solved it**
+   and links the issue.
 
 ## Reporting bugs and proposing features
 

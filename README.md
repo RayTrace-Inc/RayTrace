@@ -129,8 +129,6 @@ Review [what gets uploaded](https://docs.raytracer.si/cloud#what-is-uploaded), [
 
 Read the [contribution guide](CONTRIBUTING.md) before opening a pull request. Browse [wanted features](https://github.com/RayTrace-Inc/RayTrace/issues?q=is%3Aissue+is%3Aopen+label%3Awanted) or [report a bug](https://github.com/RayTrace-Inc/RayTrace/issues).
 
-Joining the internship challenge? See the [rules](https://github.com/RayTrace-Inc/RayTrace/discussions/186) and [leaderboard](https://github.com/RayTrace-Inc/RayTrace/discussions/185).
-
 ## License
 
 [MIT](LICENSE)
