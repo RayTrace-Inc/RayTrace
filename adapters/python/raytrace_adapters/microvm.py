@@ -383,13 +383,17 @@ PY
         env_flags = [f"--env {shlex.quote(f'{k}={v}')}" for k, v in env_map.items()]
 
         user_flag = f"--user {shlex.quote(user)} " if user else ""
+        # runsc's initial process has no guest exec event. Re-exec in place so
+        # even shell-only calls have a tagged exec to join to the process exit.
+        # Forward argv verbatim and leave session-only harness launches alone.
+        launcher = "" if session_only else """/bin/sh -c 'exec "$@"' sh """
         runsc_cmd = (
             f"/usr/local/bin/runsc --root={RUNSC_ROOT} exec "
             f"{user_flag}"
             f"--cwd {shlex.quote(workdir)} "
             f"{' '.join(env_flags)} "
             f"{shlex.quote(self.container_id)} "
-            f"/bin/sh -c {shlex.quote(command)}"
+            f"{launcher}/bin/sh -c {shlex.quote(command)}"
         )
         res = self.transport.run_host(runsc_cmd, as_root=True, timeout=timeout)
         return ExecResult(
