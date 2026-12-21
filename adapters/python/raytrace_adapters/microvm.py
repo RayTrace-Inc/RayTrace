@@ -54,6 +54,28 @@ if [ "$NEED_NODE" -eq 1 ] || [ "$(readlink /usr/local/bin/node || true)" = /opt/
 fi"""
 
 
+# Runs as root on the sandbox host: argv is <absolute path> <uid> <gid>. Every path
+# component is opened with O_NOFOLLOW, and the file is chowned through its descriptor,
+# so a symlink or hard link planted by the workload cannot redirect the chown or chmod.
+# Mode 644 lets every sandbox user read the seeded file; do not seed secrets this way.
+_CHOWN_SEEDED_FILE = """
+import os, stat, sys
+path, uid, gid = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+*parents, name = [p for p in path.split("/") if p]
+fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+for part in parents:
+    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    os.close(fd)
+    fd = child
+target = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+info = os.fstat(target)
+if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    sys.exit("refusing to change ownership: not a regular file with a single link")
+os.fchown(target, uid, gid)
+os.fchmod(target, 0o644)
+"""
+
+
 class IncompleteEvidenceError(RuntimeError):
     """A partial export was saved. Inspect status and files before using it."""
 
@@ -1126,12 +1148,20 @@ PY
         """Write a file into the sandbox workspace (outside gVisor, e.g. seeding project files)."""
         if not self._bootstrapped:
             self.start()
-        clean = rel_path.lstrip("/")
+        clean = posixpath.normpath(rel_path.lstrip("/"))
+        if clean in (".", "..") or clean.startswith("../"):
+            raise ValueError(f"path must name a file inside the workspace: {rel_path!r}")
         full = f"{self.host_workspace}/{clean}"
         data = content.encode("utf-8") if isinstance(content, str) else content
         parent = str(Path(full).parent)
         self.transport.run_host(f"mkdir -p {shlex.quote(parent)}", as_root=True, timeout=30)
         self.transport.write_bytes(full, data)
+        res = self.transport.run_host(
+            f"python3 -c {shlex.quote(_CHOWN_SEEDED_FILE)} {shlex.quote(full)} 1000 1000",
+            as_root=True, timeout=30,
+        )
+        if res.exit_code != 0:
+            raise RuntimeError(f"failed to set ownership of {full}: {res.stderr}")
 
     def read_workspace_file(self, rel_path: str) -> bytes:
         clean = rel_path.lstrip("/")
