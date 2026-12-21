@@ -34,6 +34,7 @@ class LocalTransport:
         Path(path).write_bytes(data)
 
 
+@unittest.skipIf(os.name == "nt", "runs the Linux ownership script locally")
 class WorkspaceFileOwnershipTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
