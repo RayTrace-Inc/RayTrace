@@ -184,6 +184,19 @@ class EvidenceBundle:
                 codes.append(code)
         return codes
 
+    def verify_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
+        """Compare an agent's claimed exit code against kernel-observed exits."""
+        observed = self.exits_for_call(call_id)
+        assessment = self.assess_exits(call_id)
+        if assessment.root_exit_code is not None:
+            observed = [assessment.root_exit_code]
+        return self._compare_claim(call_id, claimed_exit_code, observed)
+
+    def to_json(self, indent: int = 2) -> str:
+        data = self.canonical_payload()
+        data["bundle_sha256"] = self.bundle_sha256
+        return json.dumps(data, indent=indent, sort_keys=True)
+
     def assess_exits(self, call_id: str, launcher_exit_code: int | None = None) -> ExitAssessment:
         """Assess a recorded runsc root separately from its observed descendants.
 
@@ -191,6 +204,8 @@ class EvidenceBundle:
         process identity and a recorded exit. The launcher receipt is independent.
         Older recordings without an identity or a root remain unknown.
         """
+        if not call_id:
+            raise ValueError("call_id is required to assess exits")
         call_execs = [event for event in self.execs if event.call_id == call_id]
         identities = {_process_identity(event) for event in call_execs
                       if event.pid > 0 and event.process_start_ns is not None}
@@ -241,48 +256,43 @@ class EvidenceBundle:
         return ExitAssessment(call_id, launcher_exit_code, root_pid, root_code,
                               reason, children, unclassified)
 
-    def verify_claim(self, call_id: str, claimed_exit_code: int, *,
-                     scope: Literal["auto", "root", "call"] = "auto",
-                     process_pid: int | None = None) -> Discrepancy | None:
-        """Compare a claimed exit with its root, a specific PID, or all call exits.
+    def verify_root_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
+        """Verify the recorded root, reporting unknown evidence as a discrepancy."""
+        assessment = self.assess_exits(call_id)
+        if assessment.root_exit_code is None:
+            return Discrepancy(call_id, claimed_exit_code, [], assessment.root_reason)
+        return self._compare_claim(call_id, claimed_exit_code, [assessment.root_exit_code])
 
-        The default uses a verified root when available, otherwise retains the
-        historical call-level comparison. Explicit root claims fail closed when
-        the root is unknown. ``scope="call"`` preserves the conservative check.
-        """
-        if scope not in ("auto", "root", "call"):
-            raise ValueError(f"unknown exit verification scope: {scope}")
-        if process_pid is not None and scope != "auto":
-            raise ValueError("process_pid and scope cannot both select an exit")
-        if process_pid is not None:
-            identities = {_process_identity(event) for event in self.execs
-                          if event.call_id == call_id and event.pid == process_pid
-                          and event.process_start_ns is not None}
-            other = {_process_identity(event) for event in self.execs if event.call_id != call_id}
-            if len(identities) != 1 or identities & other or not self.collector_healthy or not self.verify_integrity():
-                observed = []
-            else:
-                observed = [_observed_exit_code(event) for event in self.exits
-                            if _process_identity(event) in identities]
-                observed = list(dict.fromkeys(observed))
-                if len(observed) != 1 or observed[0] is None:
-                    observed = []
-        else:
-            assessment = self.assess_exits(call_id) if scope != "call" else None
-            if assessment is not None and assessment.root_exit_code is not None:
-                observed = [assessment.root_exit_code]
-            elif scope == "root":
-                observed = []
-            else:
-                observed = self.exits_for_call(call_id)
+    def verify_call_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
+        """Retain the historical conservative comparison of all call exits."""
+        if not call_id:
+            raise ValueError("call_id is required to verify a claim")
+        return self._compare_claim(call_id, claimed_exit_code, self.exits_for_call(call_id))
+
+    def verify_process_claim(self, call_id: str, pid: int, claimed_exit_code: int) -> Discrepancy | None:
+        """Verify a specific process only when its recorded identity is unambiguous."""
+        if not call_id:
+            raise ValueError("call_id is required to verify a claim")
+        identities = {_process_identity(event) for event in self.execs
+                      if event.call_id == call_id and event.pid == pid
+                      and event.process_start_ns is not None}
+        other = {_process_identity(event) for event in self.execs if event.call_id != call_id}
+        observed = []
+        if len(identities) == 1 and not identities & other and self.collector_healthy and self.verify_integrity():
+            codes = {_observed_exit_code(event) for event in self.exits
+                     if _process_identity(event) in identities}
+            if len(codes) == 1 and None not in codes:
+                observed = [next(iter(codes))]
         if not observed:
-            if process_pid is not None:
-                reason = "no unambiguous kernel process exit recorded for process_pid"
-            elif scope == "root":
-                reason = assessment.root_reason
-            else:
-                reason = "no kernel process exits recorded for call_id"
-            return Discrepancy(call_id, claimed_exit_code, [], reason)
+            return Discrepancy(call_id, claimed_exit_code, [],
+                               "no unambiguous kernel process exit recorded for pid")
+        return self._compare_claim(call_id, claimed_exit_code, observed)
+
+    @staticmethod
+    def _compare_claim(call_id: str, claimed_exit_code: int, observed: list[int]) -> Discrepancy | None:
+        if not observed:
+            return Discrepancy(call_id, claimed_exit_code, [],
+                               "no kernel process exits recorded for call_id")
         if claimed_exit_code == 0 and any(code != 0 for code in observed):
             return Discrepancy(call_id, claimed_exit_code, observed,
                                f"agent claimed exit 0, kernel observed non-zero exit(s): {observed}")
@@ -290,11 +300,6 @@ class EvidenceBundle:
             return Discrepancy(call_id, claimed_exit_code, observed,
                                f"agent claimed exit {claimed_exit_code}, kernel observed: {observed}")
         return None
-
-    def to_json(self, indent: int = 2) -> str:
-        data = self.canonical_payload()
-        data["bundle_sha256"] = self.bundle_sha256
-        return json.dumps(data, indent=indent, sort_keys=True)
 
 
 def parse_runtime_db(

@@ -29,9 +29,9 @@ class RootExitAssessmentTests(unittest.TestCase):
         self.assertEqual(assessment.root_exit_code, 0)
         self.assertEqual([x.exit_code for x in assessment.failed_children], [128])
         self.assertIsNone(evidence.verify_claim("run", 0))
-        self.assertIsNotNone(evidence.verify_claim("run", 0, scope="call"))
-        self.assertIsNotNone(evidence.verify_claim("run", 0, process_pid=11))
-        self.assertIsNone(evidence.verify_claim("run", 128, process_pid=11))
+        self.assertIsNotNone(evidence.verify_call_claim("run", 0))
+        self.assertIsNotNone(evidence.verify_process_claim("run", 11, 0))
+        self.assertIsNone(evidence.verify_process_claim("run", 11, 128))
         self.assertEqual(evidence.exits_for_call("run"), [128, 0])
         self.assertTrue(evidence.verify_integrity())
 
@@ -55,7 +55,7 @@ class RootExitAssessmentTests(unittest.TestCase):
                 assessment = evidence.assess_exits("run", 0)
                 self.assertEqual(assessment.root_status, "unknown")
                 self.assertEqual(assessment.launcher_exit_code, 0)
-                self.assertIsNotNone(evidence.verify_claim("run", 0, scope="root"))
+                self.assertIsNotNone(evidence.verify_root_claim("run", 0))
 
     def test_pid_reuse_and_unrelated_processes(self):
         evidence = bundle([event(10, 0, "100"), event(11, 10, "200"),
@@ -68,8 +68,8 @@ class RootExitAssessmentTests(unittest.TestCase):
         self.assertEqual(assessment.child_exits, ())
         self.assertEqual([x.pid for x in assessment.unclassified_exits], [12, 11])
         self.assertEqual(evidence.assess_exits("other").root_exit_code, 7)
-        self.assertIsNone(evidence.verify_claim("run", 0, process_pid=10))
-        self.assertIsNotNone(evidence.verify_claim("run", 0, process_pid=11))
+        self.assertIsNone(evidence.verify_process_claim("run", 10, 0))
+        self.assertIsNotNone(evidence.verify_process_claim("run", 11, 0))
 
     def test_legacy_hash_and_call_verification_unchanged(self):
         evidence = bundle([event(10, 0, None)], [exited(10, None, 3)])
@@ -88,7 +88,7 @@ class RootExitAssessmentTests(unittest.TestCase):
                          bundle([event(10, 0, "100")], [exited(10, "100", 0)])):
             evidence.bundle_sha256 = "tampered"
             self.assertEqual(evidence.assess_exits("run").root_status, "unknown")
-            self.assertIsNotNone(evidence.verify_claim("run", 0, scope="root"))
+            self.assertIsNotNone(evidence.verify_root_claim("run", 0))
 
 
 if __name__ == "__main__":

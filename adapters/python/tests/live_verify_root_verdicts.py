@@ -33,8 +33,8 @@ def verify(rt, out: Path) -> None:
     for label, (_, root_code, child_code) in cases.items():
         assessment = bundle.assess_exits(label, receipts[label].exit_code)
         child_codes = [event.exit_code for event in assessment.child_exits]
-        root_ok = bundle.verify_claim(label, root_code, scope="root") is None
-        old_flag = bundle.verify_claim(label, root_code, scope="call") is not None
+        root_ok = bundle.verify_root_claim(label, root_code) is None
+        old_flag = bundle.verify_call_claim(label, root_code) is not None
         assert root_ok and assessment.root_exit_code == root_code, assessment
         assert child_code in child_codes, assessment
         assert bundle.verify_claim(label, root_code) is None
@@ -43,13 +43,13 @@ def verify(rt, out: Path) -> None:
                "legacy_call_flag": old_flag, "root_claim_flag": not root_ok}
         if label == "failed_test":
             child = next(event for event in assessment.child_exits if event.exit_code == child_code)
-            row["false_child_success_flag"] = bundle.verify_claim(label, 0, process_pid=child.pid) is not None
+            row["false_child_success_flag"] = bundle.verify_process_claim(label, child.pid, 0) is not None
             assert row["false_child_success_flag"]
         rows.append(row)
         print(json.dumps(row), flush=True)
     missing = bundle.assess_exits("missing_root", unknown.exit_code)
     if missing.root_status == "unknown":
-        assert bundle.verify_claim("missing_root", 0, scope="root") is not None
+        assert bundle.verify_root_claim("missing_root", 0) is not None
     print(json.dumps({"case": "missing_root", "root_status": missing.root_status,
                       "launcher_receipt": missing.launcher_exit_code, "reason": missing.root_reason}), flush=True)
     out.mkdir(parents=True, exist_ok=True)

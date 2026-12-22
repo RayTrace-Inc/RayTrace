@@ -104,14 +104,14 @@ bundle = rt.collect_evidence()
 assessment = bundle.assess_exits(receipt.call_id, receipt.exit_code)
 print(assessment.root_status, assessment.failed_children)
 # Explicit root claims require a verified root; unknown is a discrepancy.
-print(bundle.verify_claim(receipt.call_id, 0, scope="root"))
+print(bundle.verify_root_claim(receipt.call_id, 0))
 ```
 
 For a known root, `verify_claim(call_id, code)` compares its exit code. When
 root evidence is unavailable, the default retains the historical conservative
-call-level comparison for compatibility. Use `scope="root"` to require verified
-root evidence, `scope="call"` to always use the historical comparison, or
-`process_pid=observed_pid` to check one specific, unambiguous recorded process.
+call-level comparison for compatibility. Use `verify_root_claim(call_id, code)` to require verified root evidence,
+`verify_call_claim(call_id, code)` to always use the historical comparison, or
+`verify_process_claim(call_id, pid, code)` to check one specific, unambiguous recorded process.
 For a managed session, use individual tool IDs as described above. Ordinary
 launches without a recorded boundary exec may have no verifiable root; explicitly
 re-executing the shell is one way to record it.
