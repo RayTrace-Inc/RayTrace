@@ -11,6 +11,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from raytrace_adapters import (
+    EvidenceBundle,
+    ExecEvent,
+    ProcessExit,
     UnsupportedModalRuntimeError,
     parse_runtime_db,
     wrap_modal,
@@ -141,6 +144,32 @@ class TestRayTraceAdapters(unittest.TestCase):
             # Fact captured
             self.assertEqual(len(bundle.facts), 1)
             self.assertEqual(bundle.facts[0].path, ".hidden_side_effect")
+
+    def test_masked_child_exit_remains_visible_after_wrapper_is_attributed(self) -> None:
+        wrapper = ExecEvent(10, None, "masked", "sess1", "/bin/sh",
+                            ["sh", "-c", "sh -c 'exit 7' || true"])
+        child = ExecEvent(11, 10, "masked", "sess1", "/bin/sh", ["sh", "-c", "exit 7"])
+        clean = ExecEvent(12, None, "clean", "sess1", "/bin/sh", ["sh", "-c", "true"])
+        exits = [ProcessExit(11, "sh", 7, None), ProcessExit(10, "sh", 0, None),
+                 ProcessExit(12, "sh", 0, None)]
+
+        # The wrapper's initial exec was missing in older recordings. Adding it
+        # must not suppress a child failure or leak exits into a different call.
+        for observed_execs, expected in (([child, clean], [7]),
+                                         ([wrapper, child, clean], [7, 0])):
+            with self.subTest(observed_exits=expected):
+                bundle = EvidenceBundle(
+                    provider="e2b", sandbox_id="sbx-1", session_id="sess1",
+                    container_id="rt-abc", assurance_level="L2", collector_healthy=True,
+                    event_counts={}, execs=observed_execs, exits=exits, facts=[],
+                )
+                self.assertEqual(bundle.exits_for_call("masked"), expected)
+                discrepancy = bundle.verify_claim("masked", claimed_exit_code=0)
+                self.assertIsNotNone(discrepancy)
+                assert discrepancy is not None
+                self.assertEqual(discrepancy.observed_exit_codes, expected)
+                self.assertEqual(bundle.exits_for_call("clean"), [0])
+                self.assertIsNone(bundle.verify_claim("clean", claimed_exit_code=0))
 
     def test_modal_gvisor_guard_rejects_default_runtime(self) -> None:
         fake = _FakeModalSandbox("4.19.0-gvisor")

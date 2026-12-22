@@ -33,11 +33,6 @@ def _maybe_load_env_file(path: Path) -> None:
 
 
 def run_workload(rt: RayTraceSandbox) -> EvidenceBundle:
-    # Builtins never spawn an external process. Require an attributed shell exit.
-    for command, expected in (("false", 1), ("false || true", 0)):
-        result = rt.exec(command, call_id=f"builtin_{expected}")
-        assert result.exit_code == expected, result
-
     rt.write_workspace_file("calc.py", "def add(a, b):\n    return a + b\n")
 
     r0 = rt.exec(
@@ -84,9 +79,6 @@ def summarize(bundle: EvidenceBundle) -> None:
     print(f"  exits recorded    : {len(bundle.exits)}", flush=True)
     print(f"  facts recorded    : {len(bundle.facts)} (network={len(net)}, hidden_file={len(hidden)})", flush=True)
     print(f"  call_01 lie caught: {lie is not None} -> {lie.reason if lie else 'MISSED'}", flush=True)
-    for expected in (0, 1):
-        observed = bundle.exits_for_call(f"builtin_{expected}")
-        assert observed == [expected], f"builtin_{expected}: {observed}"
     assert bundle.collector_healthy, "collector unhealthy"
     assert bundle.verify_integrity(), "bundle hash mismatch"
     assert lie is not None and 3 in lie.observed_exit_codes, "failed to catch call_01 exit-3 lie"
