@@ -131,8 +131,10 @@ class EvidenceBundle:
     def verify_integrity(self) -> bool:
         return self.bundle_sha256 == self.compute_sha256()
 
-    def exits_for_call(self, call_id: str) -> list[int]:
+    def exits_for_call(self, call_id: str | None) -> list[int]:
         """Return all observed process exit codes for PIDs exec'd under `call_id`."""
+        if not call_id:
+            return []
         pids = {e.pid for e in self.execs if e.call_id == call_id}
         codes: list[int] = []
         for x in self.exits:
@@ -143,8 +145,10 @@ class EvidenceBundle:
                 codes.append(code)
         return codes
 
-    def verify_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
+    def verify_claim(self, call_id: str | None, claimed_exit_code: int) -> Discrepancy | None:
         """Compare an agent's claimed exit code against kernel-observed exits."""
+        if not call_id:
+            raise ValueError("call_id is required to verify a claim")
         observed = self.exits_for_call(call_id)
         if not observed:
             return Discrepancy(

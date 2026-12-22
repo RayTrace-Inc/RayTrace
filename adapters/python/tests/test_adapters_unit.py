@@ -15,6 +15,7 @@ from raytrace_adapters import (
     parse_runtime_db,
     wrap_modal,
 )
+from raytrace_adapters.evidence import EvidenceBundle, ExecEvent, Fact, ProcessExit
 
 
 def _make_sample_db(path: Path, container_id: str) -> None:
@@ -107,6 +108,24 @@ class _FakeModalSandbox:
 
 
 class TestRayTraceAdapters(unittest.TestCase):
+    def test_null_file_call_id_cannot_verify_an_unrelated_exit(self) -> None:
+        fact = Fact(fact_id="ambiguous", kind="file", effect="changed", path="shared.txt",
+                    host=None, ip=None, port=None, guard="project", certainty="one_of",
+                    process=None, command=None, pid=None, call_id=None, count=1,
+                    raw={"basis": {"candidates": [{"call_id": "first"}, {"call_id": "second"}]}})
+        bundle = EvidenceBundle(provider="modal_vm", sandbox_id="sb-test", session_id="session",
+                                container_id="container", assurance_level="L2", collector_healthy=True,
+                                event_counts={},
+                                execs=[ExecEvent(5, 1, "first", "session", "/bin/sh", []),
+                                       ExecEvent(6, 1, None, "session", "/bin/sh", [])],
+                                exits=[ProcessExit(5, "sh", 3, None), ProcessExit(6, "sh", 9, None)],
+                                facts=[fact])
+        self.assertEqual(bundle.exits_for_call(None), [])
+        with self.assertRaisesRegex(ValueError, "call_id is required"):
+            bundle.verify_claim(fact.call_id, claimed_exit_code=0)
+        self.assertEqual(bundle.verify_claim("first", claimed_exit_code=0).observed_exit_codes, [3])
+        self.assertIsNone(bundle.verify_claim("first", claimed_exit_code=3))
+
     def test_parse_runtime_db_and_catch_lie(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "runtime.db"

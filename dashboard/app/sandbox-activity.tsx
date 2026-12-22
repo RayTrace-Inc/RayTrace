@@ -22,7 +22,7 @@ const CERTAINTY_WORDS: Record<Certainty, [string, string]> = {
   confirmed: ['confirmed', 'The kernel saw the call, and the file shows its effect.'],
   attempted: ['refused', 'The kernel refused the call. Nothing changed.'],
   possible: ['possible', 'The file was opened for writing and is as it was.'],
-  one_of: ['one of several', 'More than one process made such a call at that moment; this is the likeliest.'],
+  one_of: ['one of several', 'More than one process could explain this file change.'],
   unattributed: ['no call seen', 'The file changed on disk and the kernel reported no call for it: events may have been lost, or it was changed another way.'],
 };
 const OUTCOME_WORDS: Record<string, [string, string]> = {
@@ -46,7 +46,8 @@ function basisOf(fact: FileFact) {
     before && after && before !== after && `SHA-256 ${before}… → ${after}…`,
     basis.path_from && { argv: 'The file is named in the program\'s own arguments.', argv_folder: 'A folder in the program\'s arguments holds the file.',
       argv_text: 'The file\'s name appears in the program\'s arguments.' }[basis.path_from],
-    basis.candidates?.length && `Also at that moment: ${basis.candidates.map((other) => other.process ?? `pid ${other.pid}`).join(', ')}`,
+    basis.candidates?.length && `Possible writers: ${basis.candidates.map((other) =>
+      `${other.process ?? `pid ${other.pid}`}${other.call_id ? ` (call ${other.call_id})` : ''}`).join(', ')}`,
     basis.note,
   ].filter(Boolean).join('\n');
 }
@@ -56,6 +57,20 @@ function Who({ fact, step, onOpenCall }: { fact: { process: string | null; comma
     <td title={fact.command ?? undefined}>{fact.process ?? <span className="rt-muted">–</span>}</td>
     <td className="rt-scan-open">{step && <button type="button" className="link-button" onClick={() => onOpenCall(step.trace, step.call)}>Open the step <ArrowRight size={11} /></button>}</td>
   </>;
+}
+
+export function FileFactRow({ fact, stepFor, onOpenCall }: { fact: FileFact; stepFor: (callId: string | null) => Step;
+  onOpenCall: (traceId: string, callId: string) => void }) {
+  return <tr className={fact.effect === 'attempted' ? 'rt-fact-refused' : undefined} title={basisOf(fact)}>
+    <td><time>{when(fact.at)}</time></td>
+    <td>{fact.path ? <code>{fact.path}</code> : <span className="rt-muted" title="gVisor reports this call by number, without its path.">file not reported</span>}
+      {fact.guard && fact.guard !== 'project' && <span className="rt-flag">{fact.guard}</span>}</td>
+    <td>{EFFECT_WORDS[fact.effect] ?? fact.effect}{fact.effect === 'attempted' && fact.intent ? `: ${INTENT_WORDS[fact.intent] ?? fact.intent}` : ''}
+      {fact.to ? <> to <code>{fact.to}</code></> : null}{times(fact.count)}
+      {fact.basis?.errno && <span className="rt-muted"> ({fact.basis.errno})</span>}</td>
+    <td title={CERTAINTY_WORDS[fact.certainty]?.[1]}>{CERTAINTY_WORDS[fact.certainty]?.[0] ?? fact.certainty}</td>
+    <Who fact={fact} step={stepFor(fact.call_id)} onOpenCall={onOpenCall} />
+  </tr>;
 }
 
 function Outcomes({ fact }: { fact: NetworkFact }) {
@@ -143,16 +158,7 @@ export function SandboxActivity({ box, stepFor, onOpenCall }: {
     {!data.files.length ? <p className="rt-empty">Nothing happened to a project file.</p> :
       <div className="rt-table-wrap"><table className="rt-table rt-scan">
         <thead><tr><th>When</th><th>File</th><th>What happened</th><th>How sure</th><th>Program</th><th>Step</th></tr></thead>
-        <tbody>{data.files.map((fact) => <tr key={fact.id} className={fact.effect === 'attempted' ? 'rt-fact-refused' : undefined} title={basisOf(fact)}>
-          <td><time>{when(fact.at)}</time></td>
-          <td>{fact.path ? <code>{fact.path}</code> : <span className="rt-muted" title="gVisor reports this call by number, without its path.">file not reported</span>}
-            {fact.guard && fact.guard !== 'project' && <span className="rt-flag">{fact.guard}</span>}</td>
-          <td>{EFFECT_WORDS[fact.effect] ?? fact.effect}{fact.effect === 'attempted' && fact.intent ? `: ${INTENT_WORDS[fact.intent] ?? fact.intent}` : ''}
-            {fact.to ? <> to <code>{fact.to}</code></> : null}{times(fact.count)}
-            {fact.basis?.errno && <span className="rt-muted"> ({fact.basis.errno})</span>}</td>
-          <td title={CERTAINTY_WORDS[fact.certainty]?.[1]}>{CERTAINTY_WORDS[fact.certainty]?.[0] ?? fact.certainty}</td>
-          <Who fact={fact} step={stepFor(fact.call_id)} onOpenCall={onOpenCall} />
-        </tr>)}</tbody>
+        <tbody>{data.files.map((fact) => <FileFactRow key={fact.id} fact={fact} stepFor={stepFor} onOpenCall={onOpenCall} />)}</tbody>
       </table></div>}
 
     {data.bulk.length > 0 && <>
