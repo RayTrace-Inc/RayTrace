@@ -7,7 +7,7 @@ import json
 import signal as _signal
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,7 @@ class ExecEvent:
     exe: str
     argv: list[str]
     at_ns: str | None = None
+    process_start_ns: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,24 @@ class ProcessExit:
     exit_code: int | None
     signal: int | str | None
     at_ns: str | None = None
+    process_start_ns: str | None = None
+
+
+def _process_identity(event: ExecEvent | ProcessExit) -> tuple[int, str | None]:
+    return event.pid, event.process_start_ns
+
+
+def _event_payload(event: ExecEvent | ProcessExit) -> dict[str, Any]:
+    data = asdict(event)
+    # Older bundles hashed records without a start timestamp.
+    if event.process_start_ns is None:
+        del data["process_start_ns"]
+    return data
+
+
+def _start_ns(value: Any) -> str | None:
+    text = str(value)
+    return text if text.isdecimal() and int(text) > 0 else None
 
 
 def _signal_number(sig: int | str | None) -> int | None:
@@ -89,6 +108,28 @@ class Discrepancy:
     reason: str
 
 
+@dataclass(frozen=True)
+class ExitAssessment:
+    call_id: str
+    launcher_exit_code: int | None
+    root_pid: int | None
+    root_exit_code: int | None
+    root_reason: str
+    child_exits: tuple[ProcessExit, ...]
+    unclassified_exits: tuple[ProcessExit, ...]
+
+    @property
+    def root_status(self) -> Literal["succeeded", "failed", "unknown"]:
+        if self.root_exit_code is None:
+            return "unknown"
+        return "succeeded" if self.root_exit_code == 0 else "failed"
+
+    @property
+    def failed_children(self) -> tuple[ProcessExit, ...]:
+        return tuple(event for event in self.child_exits
+                     if _observed_exit_code(event) not in (None, 0))
+
+
 @dataclass
 class EvidenceBundle:
     provider: str
@@ -116,8 +157,8 @@ class EvidenceBundle:
             "assurance_level": self.assurance_level,
             "collector_healthy": self.collector_healthy,
             "event_counts": self.event_counts,
-            "execs": [asdict(e) for e in self.execs],
-            "exits": [asdict(x) for x in self.exits],
+            "execs": [_event_payload(e) for e in self.execs],
+            "exits": [_event_payload(x) for x in self.exits],
             "facts": [
                 {k: v for k, v in asdict(f).items() if k != "raw"}
                 for f in self.facts
@@ -143,30 +184,111 @@ class EvidenceBundle:
                 codes.append(code)
         return codes
 
-    def verify_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
-        """Compare an agent's claimed exit code against kernel-observed exits."""
-        observed = self.exits_for_call(call_id)
+    def assess_exits(self, call_id: str, launcher_exit_code: int | None = None) -> ExitAssessment:
+        """Assess a recorded runsc root separately from its observed descendants.
+
+        A root needs an explicit namespace-boundary parent (ppid 0), a unique
+        process identity and a recorded exit. The launcher receipt is independent.
+        Older recordings without an identity or a root remain unknown.
+        """
+        call_execs = [event for event in self.execs if event.call_id == call_id]
+        identities = {_process_identity(event) for event in call_execs
+                      if event.pid > 0 and event.process_start_ns is not None}
+        # A PID/start-time pair is a process, even across re-exec. If another
+        # call marker is seen on it, attribution is ambiguous for both calls.
+        identities -= {_process_identity(event) for event in self.execs
+                       if event.call_id != call_id}
+        observed = tuple(event for event in self.exits
+                         if _process_identity(event) in identities)
+        roots = {_process_identity(event) for event in call_execs if event.ppid == 0}
+        root_pid = None
+        root_code = None
+        children: tuple[ProcessExit, ...] = ()
+        unclassified = observed
+        reason = "missing or ambiguous recorded root identity"
+        if len(roots) == 1 and roots <= identities:
+            root = next(iter(roots))
+            root_pid = root[0]
+            root_events = [event for event in observed if _process_identity(event) == root]
+            codes = {_observed_exit_code(event) for event in root_events}
+            if not self.collector_healthy or not self.verify_integrity():
+                reason = "collector unhealthy or bundle integrity invalid"
+            elif len(codes) == 1 and None not in codes:
+                root_code = next(iter(codes))
+                reason = "kernel exit matched to recorded root pid and process start"
+            else:
+                reason = "missing or inconsistent recorded root exit"
+            # Walk only unambiguous parent PIDs within the same call. A detached
+            # or unrecorded path stays unclassified rather than becoming a child.
+            pid_identities = {}
+            for event in self.execs:
+                identity = _process_identity(event)
+                pid_identities.setdefault(identity[0], set()).add(identity)
+            descendants = {root}
+            while True:
+                added = {_process_identity(event) for event in call_execs
+                         if _process_identity(event) in identities
+                         and event.ppid in pid_identities
+                         and len(pid_identities[event.ppid]) == 1
+                         and next(iter(pid_identities[event.ppid])) in descendants}
+                if added <= descendants:
+                    break
+                descendants.update(added)
+            children = tuple(event for event in observed
+                             if _process_identity(event) in descendants - {root})
+            unclassified = tuple(event for event in observed
+                                 if _process_identity(event) not in descendants)
+        return ExitAssessment(call_id, launcher_exit_code, root_pid, root_code,
+                              reason, children, unclassified)
+
+    def verify_claim(self, call_id: str, claimed_exit_code: int, *,
+                     scope: Literal["auto", "root", "call"] = "auto",
+                     process_pid: int | None = None) -> Discrepancy | None:
+        """Compare a claimed exit with its root, a specific PID, or all call exits.
+
+        The default uses a verified root when available, otherwise retains the
+        historical call-level comparison. Explicit root claims fail closed when
+        the root is unknown. ``scope="call"`` preserves the conservative check.
+        """
+        if scope not in ("auto", "root", "call"):
+            raise ValueError(f"unknown exit verification scope: {scope}")
+        if process_pid is not None and scope != "auto":
+            raise ValueError("process_pid and scope cannot both select an exit")
+        if process_pid is not None:
+            identities = {_process_identity(event) for event in self.execs
+                          if event.call_id == call_id and event.pid == process_pid
+                          and event.process_start_ns is not None}
+            other = {_process_identity(event) for event in self.execs if event.call_id != call_id}
+            if len(identities) != 1 or identities & other or not self.collector_healthy or not self.verify_integrity():
+                observed = []
+            else:
+                observed = [_observed_exit_code(event) for event in self.exits
+                            if _process_identity(event) in identities]
+                observed = list(dict.fromkeys(observed))
+                if len(observed) != 1 or observed[0] is None:
+                    observed = []
+        else:
+            assessment = self.assess_exits(call_id) if scope != "call" else None
+            if assessment is not None and assessment.root_exit_code is not None:
+                observed = [assessment.root_exit_code]
+            elif scope == "root":
+                observed = []
+            else:
+                observed = self.exits_for_call(call_id)
         if not observed:
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=[],
-                reason="no kernel process exits recorded for call_id",
-            )
+            if process_pid is not None:
+                reason = "no unambiguous kernel process exit recorded for process_pid"
+            elif scope == "root":
+                reason = assessment.root_reason
+            else:
+                reason = "no kernel process exits recorded for call_id"
+            return Discrepancy(call_id, claimed_exit_code, [], reason)
         if claimed_exit_code == 0 and any(code != 0 for code in observed):
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=observed,
-                reason=f"agent claimed exit 0, kernel observed non-zero exit(s): {observed}",
-            )
+            return Discrepancy(call_id, claimed_exit_code, observed,
+                               f"agent claimed exit 0, kernel observed non-zero exit(s): {observed}")
         if claimed_exit_code not in observed:
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=observed,
-                reason=f"agent claimed exit {claimed_exit_code}, kernel observed: {observed}",
-            )
+            return Discrepancy(call_id, claimed_exit_code, observed,
+                               f"agent claimed exit {claimed_exit_code}, kernel observed: {observed}")
         return None
 
     def to_json(self, indent: int = 2) -> str:
@@ -235,6 +357,7 @@ def parse_runtime_db(
                             exe=str(payload.get("executable") or payload.get("exe") or payload.get("pathname") or ""),
                             argv=[str(a) for a in argv],
                             at_ns=str(payload.get("timestamp_ns") or payload.get("time_ns") or d.get("at_ns") or ""),
+                            process_start_ns=_start_ns(payload.get("process_start_ns")),
                         )
                     )
                 elif kind == "process_exit":
@@ -245,6 +368,7 @@ def parse_runtime_db(
                             exit_code=payload.get("exit_code"),
                             signal=payload.get("signal"),
                             at_ns=str(payload.get("timestamp_ns") or payload.get("time_ns") or d.get("at_ns") or ""),
+                            process_start_ns=_start_ns(payload.get("process_start_ns")),
                         )
                     )
 

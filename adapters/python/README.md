@@ -87,6 +87,40 @@ The recorder checks the resolved Node executable. Setup migrates the adapter’s
 old Node symlink to a regular executable. Custom images need Node 22 or later
 resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.
 
+## Root and child exit claims
+
+`assess_exits(call_id, launcher_exit_code=receipt.exit_code)` distinguishes the
+launcher receipt, a kernel-observed root exit, child exits and unclassified
+exits. The root must have a unique recorded namespace-boundary parent (`ppid=0`)
+and a matching PID and process-start timestamp. A receipt by itself does not
+verify a root; missing, conflicting or older evidence gives `root_status="unknown"`.
+`failed_children` retains nonzero or signal-terminated child exits, including
+failures handled by a successful shell. An exit code alone cannot prove that a
+task or file outcome is correct.
+
+```python
+receipt = rt.exec("exec /bin/sh -c 'git status >/dev/null 2>&1 || true'")
+bundle = rt.collect_evidence()
+assessment = bundle.assess_exits(receipt.call_id, receipt.exit_code)
+print(assessment.root_status, assessment.failed_children)
+# Explicit root claims require a verified root; unknown is a discrepancy.
+print(bundle.verify_claim(receipt.call_id, 0, scope="root"))
+```
+
+For a known root, `verify_claim(call_id, code)` compares its exit code. When
+root evidence is unavailable, the default retains the historical conservative
+call-level comparison for compatibility. Use `scope="root"` to require verified
+root evidence, `scope="call"` to always use the historical comparison, or
+`process_pid=observed_pid` to check one specific, unambiguous recorded process.
+For a managed session, use individual tool IDs as described above. Ordinary
+launches without a recorded boundary exec may have no verifiable root; explicitly
+re-executing the shell is one way to record it.
+
+New bundles include `process_start_ns` when the collector provides it; that
+field is included in the integrity hash. Existing records without it retain
+their original canonical representation and hash. `exits_for_call()` keeps its
+historical call-level list for existing consumers.
+
 ## Tests
 
 ```bash
