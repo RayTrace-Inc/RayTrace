@@ -79,4 +79,6 @@ The `trace` object contains:
 | `egress_policy_error` | The error message when an egress policy file exists but cannot be parsed, so the run was judged by no policy. Omitted otherwise. |
 | `call_verifications` | Recorded verification information for tool calls. |
 
+For `capture_health`, `run.history` checks only the agent interval. `history` checks the full interval through a recorded watch end when one exists. `watch.history` checks only the period after agent finish.
+
 The arrays are empty when their source data is unavailable. Individual event and request fields may be omitted if they were not recorded; consumers should tolerate additional fields and missing optional data.

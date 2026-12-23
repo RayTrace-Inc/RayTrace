@@ -47,12 +47,14 @@ test('post-agent watch checks its actual end and preserves post-finish gaps',()=
  const clean=sample({streams:[ended],throughWatchEnd:true});
  assert.deepEqual(clean.checkedInterval,{from:200,until:1000});
  assert.deepEqual(clean.watch,{endedAt:1000,history:'no_known_gaps'});
+ assert.deepEqual(clean.run,{history:'no_known_gaps'});
  assert.equal(clean.history,'no_known_gaps');
  const gap=sample({streams:[ended],throughWatchEnd:true,events:[
   {kind:'collection_gap',event_id:'gap-after',recorded_at_ms:900,gap_from_ms:850,dropped_delta:1}
  ]});
  assert.equal(gap.history,'gaps_detected');
  assert.equal(gap.watch.history,'gaps_detected');
+ assert.equal(gap.run.history,'no_known_gaps');
  assert.equal(gap.issues[0].eventId,'gap-after');
 });
 test('early shutdown and absent health cannot produce a clean watch',()=>{

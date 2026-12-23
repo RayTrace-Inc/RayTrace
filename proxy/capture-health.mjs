@@ -12,6 +12,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   const to=throughWatchEnd && Number.isFinite(runEnd) && watchEnd>runEnd?watchEnd:runEnd;
   if(throughWatchEnd) {
     base.checkedInterval={from:Number.isFinite(from)?from:null,until:Number.isFinite(to)?to:null};
+    base.run={history:'unknown'};
     base.watch={endedAt:watchEnd,history:'unknown'};
   }
   const latest=[...checkpoints].sort((a,b)=>(b.checked_at_ms??0)-(a.checked_at_ms??0))[0];
@@ -39,6 +40,8 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
       checkpoints.some(c=>c.source_instance_id===s.collector_id && Number(c.forwarded_through_ms)>=Math.min(to,s.ended_ms??Infinity)));
     if(synced && !markers.some(e=>e.kind==='collector_disconnected')) base.history='no_known_gaps';
   }
+  if(base.run && Number.isFinite(runEnd))
+    base.run.history=captureHealth({sessionId,streams,checkpoints,events,since:from,until:runEnd,now}).history;
   if(base.watch && watchEnd!==null && Number.isFinite(runEnd) && watchEnd>=runEnd)
     base.watch.history=captureHealth({sessionId,streams,checkpoints,events,since:runEnd,until:watchEnd,now}).history;
   return base;
