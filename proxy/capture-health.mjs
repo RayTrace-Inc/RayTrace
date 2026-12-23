@@ -2,11 +2,18 @@ import { isSandboxSessionId } from './sandbox-session.mjs';
 /** Recording health describes selected events, never certifies completeness. */
 export const sourceStreamId = (sandbox, raw) => raw?.source_instance_id && raw?.source_connection_id
   ? `gvisor:${sandbox}:${raw.source_instance_id}:${raw.source_connection_id}` : `gvisor:${sandbox}`;
-export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now()}) {
+export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false}) {
   const applicable = isSandboxSessionId(sessionId);
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
   if(!applicable) return base;
-  const from=Number(since), to=Number(until);
+  const from=Number(since), runEnd=Number(until);
+  const ended=streams.length>0 && streams.every(s=>Number.isFinite(s.ended_ms));
+  const watchEnd=ended?Math.max(...streams.map(s=>s.ended_ms)):null;
+  const to=throughWatchEnd && Number.isFinite(runEnd) && watchEnd>runEnd?watchEnd:runEnd;
+  if(throughWatchEnd) {
+    base.checkedInterval={from:Number.isFinite(from)?from:null,until:Number.isFinite(to)?to:null};
+    base.watch={endedAt:watchEnd,history:'unknown'};
+  }
   const latest=[...checkpoints].sort((a,b)=>(b.checked_at_ms??0)-(a.checked_at_ms??0))[0];
   const current=streams.filter(s=>s.collector_id===latest?.source_instance_id && !s.ended_ms);
   const beat=Math.max(0,...current.map(s=>Number(s.heartbeat_ms)||0));
@@ -32,5 +39,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
       checkpoints.some(c=>c.source_instance_id===s.collector_id && Number(c.forwarded_through_ms)>=Math.min(to,s.ended_ms??Infinity)));
     if(synced && !markers.some(e=>e.kind==='collector_disconnected')) base.history='no_known_gaps';
   }
+  if(base.watch && watchEnd!==null && Number.isFinite(runEnd) && watchEnd>=runEnd)
+    base.watch.history=captureHealth({sessionId,streams,checkpoints,events,since:runEnd,until:watchEnd,now}).history;
   return base;
 }

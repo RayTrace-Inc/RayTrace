@@ -42,3 +42,26 @@ test('a current outage or later backlog cannot invalidate a previously forwarded
  const health=sample({checkpoints:[{...checkpoint,unavailable:true,latest:100}],now:50000});
  assert.equal(health.live,'not_reporting');assert.equal(health.history,'no_known_gaps');
 });
+test('post-agent watch checks its actual end and preserves post-finish gaps',()=>{
+ const ended={...stream,ended_ms:1000};
+ const clean=sample({streams:[ended],throughWatchEnd:true});
+ assert.deepEqual(clean.checkedInterval,{from:200,until:1000});
+ assert.deepEqual(clean.watch,{endedAt:1000,history:'no_known_gaps'});
+ assert.equal(clean.history,'no_known_gaps');
+ const gap=sample({streams:[ended],throughWatchEnd:true,events:[
+  {kind:'collection_gap',event_id:'gap-after',recorded_at_ms:900,gap_from_ms:850,dropped_delta:1}
+ ]});
+ assert.equal(gap.history,'gaps_detected');
+ assert.equal(gap.watch.history,'gaps_detected');
+ assert.equal(gap.issues[0].eventId,'gap-after');
+});
+test('early shutdown and absent health cannot produce a clean watch',()=>{
+ const early=sample({streams:[{...stream,ended_ms:700,heartbeat_ms:700}],throughWatchEnd:true});
+ assert.equal(early.watch.history,'unknown');
+ assert.equal(early.history,'unknown');
+ const absent=sample({streams:[],checkpoints:[],throughWatchEnd:true});
+ assert.deepEqual(absent.watch,{endedAt:null,history:'unknown'});
+ assert.equal(absent.history,'unknown');
+ const open=sample({throughWatchEnd:true});
+ assert.equal(open.watch.history,'unknown');
+});
