@@ -19,6 +19,26 @@ class ExecResult:
     stderr: str
 
 
+def _normalize_start_ns(value: Any) -> str | None:
+    """Return a lossless decimal nanosecond start time string, or None if missing/invalid."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if value > 0 else None
+    text = str(value).strip()
+    if not text or text == "0" or not text.isdigit():
+        return None
+    return text
+
+
+def _process_identity_key(pid: int, start_ns: str | None) -> tuple[int, str] | None:
+    """Return a strict (pid, process_start_ns) key, or None when start time is unknown."""
+    norm = _normalize_start_ns(start_ns)
+    if norm is None:
+        return None
+    return (pid, norm)
+
+
 @dataclass(frozen=True)
 class ExecEvent:
     pid: int
@@ -28,6 +48,10 @@ class ExecEvent:
     exe: str
     argv: list[str]
     at_ns: str | None = None
+    process_start_ns: str | None = None
+    start_time_source: str | None = None
+    start_time_clock: str | None = None
+    start_time_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,6 +61,10 @@ class ProcessExit:
     exit_code: int | None
     signal: int | str | None
     at_ns: str | None = None
+    process_start_ns: str | None = None
+    start_time_source: str | None = None
+    start_time_clock: str | None = None
+    start_time_unit: str | None = None
 
 
 def _signal_number(sig: int | str | None) -> int | None:
@@ -131,12 +159,33 @@ class EvidenceBundle:
     def verify_integrity(self) -> bool:
         return self.bundle_sha256 == self.compute_sha256()
 
+    def process_lifetime_id(self, pid: int, process_start_ns: str | None) -> str | None:
+        """Return a sandbox-scoped lifetime identifier, or None when start time is unknown."""
+        norm = _normalize_start_ns(process_start_ns)
+        if norm is None:
+            return None
+        scope = self.container_id or self.sandbox_id
+        return f"{scope}:{pid}:{norm}"
+
     def exits_for_call(self, call_id: str) -> list[int]:
-        """Return all observed process exit codes for PIDs exec'd under `call_id`."""
-        pids = {e.pid for e in self.execs if e.call_id == call_id}
+        """Return observed exit codes matching (pid, process_start_ns) for `call_id`.
+
+        Rows missing a trustworthy `process_start_ns` are never matched by PID alone
+        so PID reuse cannot attach an exit to the wrong execution.
+        """
+        identities: set[tuple[int, str]] = set()
+        for e in self.execs:
+            if e.call_id != call_id:
+                continue
+            key = _process_identity_key(e.pid, e.process_start_ns)
+            if key is not None:
+                identities.add(key)
+        if not identities:
+            return []
         codes: list[int] = []
         for x in self.exits:
-            if x.pid not in pids:
+            key = _process_identity_key(x.pid, x.process_start_ns)
+            if key is None or key not in identities:
                 continue
             code = _observed_exit_code(x)
             if code is not None:
@@ -218,6 +267,11 @@ def parse_runtime_db(
                 if container_id and cid and cid != container_id:
                     continue
                 event_counts[kind] = event_counts.get(kind, 0) + 1
+                raw_start_ns = payload.get("process_start_ns") or payload.get("start_time_ns") or d.get("process_start_ns")
+                start_ns = _normalize_start_ns(raw_start_ns)
+                start_source = "gvisor.thread_group_start_time" if start_ns is not None else None
+                start_clock = "gvisor" if start_ns is not None else None
+                start_unit = "ns" if start_ns is not None else None
                 if kind == "exec_succeeded":
                     markers = payload.get("markers") or {}
                     argv = payload.get("argv") or []
@@ -235,6 +289,10 @@ def parse_runtime_db(
                             exe=str(payload.get("executable") or payload.get("exe") or payload.get("pathname") or ""),
                             argv=[str(a) for a in argv],
                             at_ns=str(payload.get("timestamp_ns") or payload.get("time_ns") or d.get("at_ns") or ""),
+                            process_start_ns=start_ns,
+                            start_time_source=start_source,
+                            start_time_clock=start_clock,
+                            start_time_unit=start_unit,
                         )
                     )
                 elif kind == "process_exit":
@@ -245,6 +303,10 @@ def parse_runtime_db(
                             exit_code=payload.get("exit_code"),
                             signal=payload.get("signal"),
                             at_ns=str(payload.get("timestamp_ns") or payload.get("time_ns") or d.get("at_ns") or ""),
+                            process_start_ns=start_ns,
+                            start_time_source=start_source,
+                            start_time_clock=start_clock,
+                            start_time_unit=start_unit,
                         )
                     )
 
