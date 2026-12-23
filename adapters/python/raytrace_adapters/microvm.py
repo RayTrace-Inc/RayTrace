@@ -654,6 +654,7 @@ PY
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(path), flags, 0o600)
         try:
+            # Windows lacks os.fchmod, so 0600 permission hardening is skipped on non-POSIX hosts.
             if hasattr(os, "fchmod"):
                 os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as fh:

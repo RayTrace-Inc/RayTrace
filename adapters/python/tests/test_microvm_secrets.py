@@ -211,6 +211,23 @@ class TestMicroVMSecretHandling(unittest.TestCase):
             self.assertIn("/home/agent/a", merge_cmd)
             self.assertIn("/home/agent/b", merge_cmd)
 
+    def test_write_private_file_skips_fchmod_when_unavailable(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "artifact.bin"
+            # Simulate a non-POSIX platform (e.g., Windows) where os.fchmod is absent.
+            had_fchmod = hasattr(os, "fchmod")
+            orig_fchmod = getattr(os, "fchmod", None)
+            if had_fchmod:
+                delattr(os, "fchmod")
+            try:
+                RayTraceSandbox._write_private_file(target, b"hello")
+            finally:
+                if had_fchmod:
+                    setattr(os, "fchmod", orig_fchmod)
+            self.assertEqual(target.read_bytes(), b"hello")
+
 
 if __name__ == "__main__":
     unittest.main()
