@@ -87,6 +87,29 @@ The recorder checks the resolved Node executable. Setup migrates the adapter’s
 old Node symlink to a regular executable. Custom images need Node 22 or later
 resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.
 
+## Process start identity (E2B and Modal)
+
+Both E2B and Modal `runtime="vm"` run the same gVisor `collector.py` recorder and expose
+optional process start identity on `ExecEvent` and `ProcessExit`:
+
+| Provider | Start-time field | Source | Clock | Unit |
+|---|---|---|---|---|
+| **E2B** (`provider="e2b"`) | `process_start_ns` | `gvisor_seccheck.thread_group_start_time` | `realtime` | `ns` |
+| **Modal VM** (`provider="modal_vm"`) | `process_start_ns` | `gvisor_seccheck.thread_group_start_time` | `realtime` | `ns` |
+
+- `process_start_ns` is stored as a decimal string so 64-bit nanosecond values keep exact
+  precision across `to_json()` and `EvidenceBundle.from_json()`.
+- `lifetime_id` scopes identity to `provider:sandbox_id:session_id:container_id:pid:process_start_ns`.
+- `exits_for_call()` joins strictly on `(pid, process_start_ns)` (and rejects incompatible
+  known clocks). Missing, zero, or invalid start times stay `None` and are never inferred
+  from event timestamps or PID alone; `identity_status_for_call()` reports
+  `unknown_missing_exec_start`, `ambiguous_exit_missing_start`, `ambiguous_clock_mismatch`,
+  or `partial_unknown_identity`.
+- Legacy bundles without these optional fields remain readable and retain their original
+  SHA-256 digests (`canonical_payload()` omits unset optional identity fields).
+- When `source` is not `"gvisor_seccheck"` and no explicit `start_time_source` /
+  `start_time_clock` is present, those fields are recorded as `"unknown"`.
+
 ## Tests
 
 ```bash

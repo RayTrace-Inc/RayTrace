@@ -4,10 +4,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 import hashlib
 import json
+import re
 import signal as _signal
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+_START_NS_RE = re.compile(r"^[1-9][0-9]*$")
+_OPTIONAL_EXEC_EXIT_FIELDS = (
+    "process_start_ns",
+    "start_time_source",
+    "start_time_clock",
+    "start_time_unit",
+    "lifetime_id",
+)
 
 
 @dataclass(frozen=True)
@@ -20,23 +30,100 @@ class ExecResult:
 
 
 def _normalize_start_ns(value: Any) -> str | None:
-    """Return a lossless decimal nanosecond start time string, or None if missing/invalid."""
+    """Return a canonical positive decimal nanosecond string, or None if missing/invalid."""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
         return str(value) if value > 0 else None
-    text = str(value).strip()
-    if not text or text == "0" or not text.isdigit():
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not _START_NS_RE.fullmatch(text):
         return None
     return text
 
 
+def _pick_first_present(mapping: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    """Return the value for the first key present with a non-None value (preserving falsy 0)."""
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
 def _process_identity_key(pid: int, start_ns: str | None) -> tuple[int, str] | None:
-    """Return a strict (pid, process_start_ns) key, or None when start time is unknown."""
+    """Return a strict (pid, process_start_ns) key, or None when PID or start time is invalid."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
     norm = _normalize_start_ns(start_ns)
     if norm is None:
         return None
     return (pid, norm)
+
+
+def _clocks_compatible(exec_clock: str | None, exit_clock: str | None) -> bool:
+    """Return False when both events name known clocks that disagree."""
+    if not exec_clock or not exit_clock:
+        return True
+    if exec_clock == "unknown" or exit_clock == "unknown":
+        return True
+    return exec_clock == exit_clock
+
+
+def _serialize_record(item: ExecEvent | ProcessExit) -> dict[str, Any]:
+    """Serialize ExecEvent/ProcessExit while omitting unset optional identity fields.
+
+    Omitting unset optional fields keeps SHA-256 digests of legacy bundles unchanged.
+    """
+    data = asdict(item)
+    for key in _OPTIONAL_EXEC_EXIT_FIELDS:
+        if data.get(key) is None:
+            data.pop(key, None)
+    return data
+
+
+def _extract_start_metadata(payload: dict[str, Any], row: dict[str, Any]) -> tuple[str | None, str | None, str | None, str | None]:
+    """Extract (process_start_ns, source, clock, unit) without substituting event timestamps."""
+    raw_start = _pick_first_present(payload, ("process_start_ns", "start_time_ns"))
+    if raw_start is None:
+        raw_start = _pick_first_present(row, ("process_start_ns", "start_time_ns"))
+    start_ns = _normalize_start_ns(raw_start)
+    if start_ns is None:
+        return (None, None, None, None)
+
+    explicit_source = payload.get("start_time_source")
+    explicit_clock = payload.get("start_time_clock")
+    explicit_unit = payload.get("start_time_unit")
+    if payload.get("source") == "gvisor_seccheck":
+        return (
+            start_ns,
+            explicit_source or "gvisor_seccheck.thread_group_start_time",
+            explicit_clock or "realtime",
+            explicit_unit or "ns",
+        )
+    return (
+        start_ns,
+        str(explicit_source) if explicit_source else "unknown",
+        str(explicit_clock) if explicit_clock else "unknown",
+        str(explicit_unit) if explicit_unit else "ns",
+    )
+
+
+def _format_lifetime_id(
+    *,
+    provider: str,
+    sandbox_id: str,
+    session_id: str,
+    container_id: str,
+    pid: int,
+    process_start_ns: str | None,
+) -> str | None:
+    """Build a deterministic sandbox- and recording-scoped process lifetime identifier."""
+    key = _process_identity_key(pid, process_start_ns)
+    if key is None:
+        return None
+    norm_pid, norm_start = key
+    return f"{provider}:{sandbox_id}:{session_id}:{container_id}:{norm_pid}:{norm_start}"
 
 
 @dataclass(frozen=True)
@@ -52,6 +139,7 @@ class ExecEvent:
     start_time_source: str | None = None
     start_time_clock: str | None = None
     start_time_unit: str | None = None
+    lifetime_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +153,7 @@ class ProcessExit:
     start_time_source: str | None = None
     start_time_clock: str | None = None
     start_time_unit: str | None = None
+    lifetime_id: str | None = None
 
 
 def _signal_number(sig: int | str | None) -> int | None:
@@ -144,8 +233,8 @@ class EvidenceBundle:
             "assurance_level": self.assurance_level,
             "collector_healthy": self.collector_healthy,
             "event_counts": self.event_counts,
-            "execs": [asdict(e) for e in self.execs],
-            "exits": [asdict(x) for x in self.exits],
+            "execs": [_serialize_record(e) for e in self.execs],
+            "exits": [_serialize_record(x) for x in self.exits],
             "facts": [
                 {k: v for k, v in asdict(f).items() if k != "raw"}
                 for f in self.facts
@@ -160,47 +249,95 @@ class EvidenceBundle:
         return self.bundle_sha256 == self.compute_sha256()
 
     def process_lifetime_id(self, pid: int, process_start_ns: str | None) -> str | None:
-        """Return a sandbox-scoped lifetime identifier, or None when start time is unknown."""
-        norm = _normalize_start_ns(process_start_ns)
-        if norm is None:
-            return None
-        scope = self.container_id or self.sandbox_id
-        return f"{scope}:{pid}:{norm}"
+        """Return a sandbox- and recording-scoped lifetime ID, or None when start time is unknown."""
+        return _format_lifetime_id(
+            provider=self.provider,
+            sandbox_id=self.sandbox_id,
+            session_id=self.session_id,
+            container_id=self.container_id,
+            pid=pid,
+            process_start_ns=process_start_ns,
+        )
 
-    def exits_for_call(self, call_id: str) -> list[int]:
-        """Return observed exit codes matching (pid, process_start_ns) for `call_id`.
+    def _call_identity_state(self, call_id: str) -> tuple[list[int], str]:
+        """Return (matched_exit_codes, status) using strict (pid, process_start_ns) joins."""
+        call_execs = [e for e in self.execs if e.call_id == call_id]
+        if not call_execs:
+            return ([], "no_exec")
 
-        Rows missing a trustworthy `process_start_ns` are never matched by PID alone
-        so PID reuse cannot attach an exit to the wrong execution.
-        """
-        identities: set[tuple[int, str]] = set()
-        for e in self.execs:
-            if e.call_id != call_id:
-                continue
+        identities: dict[tuple[int, str], list[ExecEvent]] = {}
+        missing_exec_start = False
+        for e in call_execs:
             key = _process_identity_key(e.pid, e.process_start_ns)
-            if key is not None:
-                identities.add(key)
+            if key is None:
+                missing_exec_start = True
+                continue
+            identities.setdefault(key, []).append(e)
+
         if not identities:
-            return []
+            return ([], "unknown_missing_exec_start")
+
+        known_pids = {pid for pid, _ in identities}
         codes: list[int] = []
+        ambiguous_exit = False
+        clock_mismatch = False
         for x in self.exits:
             key = _process_identity_key(x.pid, x.process_start_ns)
-            if key is None or key not in identities:
+            if key is None:
+                if x.pid in known_pids:
+                    ambiguous_exit = True
+                continue
+            matching_execs = identities.get(key)
+            if not matching_execs:
+                continue
+            if not any(_clocks_compatible(e.start_time_clock, x.start_time_clock) for e in matching_execs):
+                clock_mismatch = True
                 continue
             code = _observed_exit_code(x)
             if code is not None:
                 codes.append(code)
+
+        if codes:
+            if missing_exec_start or ambiguous_exit or clock_mismatch:
+                return (codes, "partial_unknown_identity")
+            return (codes, "known")
+        if clock_mismatch:
+            return ([], "ambiguous_clock_mismatch")
+        if ambiguous_exit:
+            return ([], "ambiguous_exit_missing_start")
+        if missing_exec_start:
+            return ([], "unknown_missing_exec_start")
+        return ([], "no_exit")
+
+    def identity_status_for_call(self, call_id: str) -> str:
+        """Report whether exit joins for `call_id` are known, missing start identity, or ambiguous."""
+        _, status = self._call_identity_state(call_id)
+        return status
+
+    def exits_for_call(self, call_id: str) -> list[int]:
+        """Return observed exit codes matching (pid, process_start_ns) for `call_id`.
+
+        Rows missing a trustworthy `process_start_ns` (or with incompatible clocks)
+        are never matched by PID alone so PID reuse cannot attach an exit to the
+        wrong execution.
+        """
+        codes, _ = self._call_identity_state(call_id)
         return codes
 
     def verify_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
         """Compare an agent's claimed exit code against kernel-observed exits."""
-        observed = self.exits_for_call(call_id)
+        observed, status = self._call_identity_state(call_id)
         if not observed:
+            reasons = {
+                "unknown_missing_exec_start": "process start identity missing/unknown for call_id; refusing to match by PID alone",
+                "ambiguous_exit_missing_start": "matching PID exit missing process_start_ns; refusing to match by PID alone",
+                "ambiguous_clock_mismatch": "exec and exit start time clocks disagree; refusing to match",
+            }
             return Discrepancy(
                 call_id=call_id,
                 claimed_exit_code=claimed_exit_code,
                 observed_exit_codes=[],
-                reason="no kernel process exits recorded for call_id",
+                reason=reasons.get(status, "no kernel process exits recorded for call_id"),
             )
         if claimed_exit_code == 0 and any(code != 0 for code in observed):
             return Discrepancy(
@@ -216,12 +353,93 @@ class EvidenceBundle:
                 observed_exit_codes=observed,
                 reason=f"agent claimed exit {claimed_exit_code}, kernel observed: {observed}",
             )
+        if status == "partial_unknown_identity":
+            return Discrepancy(
+                call_id=call_id,
+                claimed_exit_code=claimed_exit_code,
+                observed_exit_codes=observed,
+                reason="some exec/exit records for call_id are missing or have incompatible start identity",
+            )
         return None
 
     def to_json(self, indent: int = 2) -> str:
         data = self.canonical_payload()
         data["bundle_sha256"] = self.bundle_sha256
         return json.dumps(data, indent=indent, sort_keys=True)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "EvidenceBundle":
+        """Reload a bundle dict (including legacy exports without process start fields)."""
+        execs = [
+            ExecEvent(
+                pid=int(e["pid"]),
+                ppid=e.get("ppid"),
+                call_id=e.get("call_id"),
+                session_id=e.get("session_id"),
+                exe=str(e.get("exe", "")),
+                argv=[str(a) for a in e.get("argv", [])],
+                at_ns=e.get("at_ns"),
+                process_start_ns=_normalize_start_ns(e.get("process_start_ns")),
+                start_time_source=e.get("start_time_source"),
+                start_time_clock=e.get("start_time_clock"),
+                start_time_unit=e.get("start_time_unit"),
+                lifetime_id=e.get("lifetime_id"),
+            )
+            for e in data.get("execs", [])
+        ]
+        exits = [
+            ProcessExit(
+                pid=int(x["pid"]),
+                process=x.get("process"),
+                exit_code=x.get("exit_code"),
+                signal=x.get("signal"),
+                at_ns=x.get("at_ns"),
+                process_start_ns=_normalize_start_ns(x.get("process_start_ns")),
+                start_time_source=x.get("start_time_source"),
+                start_time_clock=x.get("start_time_clock"),
+                start_time_unit=x.get("start_time_unit"),
+                lifetime_id=x.get("lifetime_id"),
+            )
+            for x in data.get("exits", [])
+        ]
+        facts = [
+            Fact(
+                fact_id=str(f["fact_id"]),
+                kind=str(f["kind"]),
+                effect=f.get("effect"),
+                path=f.get("path"),
+                host=f.get("host"),
+                ip=f.get("ip"),
+                port=f.get("port"),
+                guard=f.get("guard"),
+                certainty=f.get("certainty"),
+                process=f.get("process"),
+                command=f.get("command"),
+                pid=f.get("pid"),
+                call_id=f.get("call_id"),
+                count=int(f.get("count", 1)),
+                raw=dict(f.get("raw") or {}),
+            )
+            for f in data.get("facts", [])
+        ]
+        return cls(
+            provider=str(data["provider"]),
+            sandbox_id=str(data["sandbox_id"]),
+            session_id=str(data["session_id"]),
+            container_id=str(data["container_id"]),
+            assurance_level=str(data["assurance_level"]),
+            collector_healthy=bool(data["collector_healthy"]),
+            event_counts=dict(data.get("event_counts") or {}),
+            execs=execs,
+            exits=exits,
+            facts=facts,
+            bundle_sha256=str(data.get("bundle_sha256") or ""),
+        )
+
+    @classmethod
+    def from_json(cls, raw: str) -> "EvidenceBundle":
+        """Reload a serialized EvidenceBundle JSON string without losing nanosecond precision."""
+        return cls.from_dict(json.loads(raw))
 
 
 def parse_runtime_db(
@@ -267,11 +485,7 @@ def parse_runtime_db(
                 if container_id and cid and cid != container_id:
                     continue
                 event_counts[kind] = event_counts.get(kind, 0) + 1
-                raw_start_ns = payload.get("process_start_ns") or payload.get("start_time_ns") or d.get("process_start_ns")
-                start_ns = _normalize_start_ns(raw_start_ns)
-                start_source = "gvisor.thread_group_start_time" if start_ns is not None else None
-                start_clock = "gvisor" if start_ns is not None else None
-                start_unit = "ns" if start_ns is not None else None
+                start_ns, start_source, start_clock, start_unit = _extract_start_metadata(payload, d)
                 if kind == "exec_succeeded":
                     markers = payload.get("markers") or {}
                     argv = payload.get("argv") or []
@@ -280,9 +494,10 @@ def parse_runtime_db(
                             argv = json.loads(argv)
                         except ValueError:
                             argv = [argv]
+                    pid = int(payload.get("pid") or d.get("pid") or 0)
                     execs.append(
                         ExecEvent(
-                            pid=int(payload.get("pid") or d.get("pid") or 0),
+                            pid=pid,
                             ppid=payload.get("ppid"),
                             call_id=markers.get("RAYTRACE_CALL_ID") or payload.get("call_id"),
                             session_id=markers.get("RAYTRACE_SESSION") or payload.get("session_id"),
@@ -293,12 +508,21 @@ def parse_runtime_db(
                             start_time_source=start_source,
                             start_time_clock=start_clock,
                             start_time_unit=start_unit,
+                            lifetime_id=_format_lifetime_id(
+                                provider=provider,
+                                sandbox_id=sandbox_id,
+                                session_id=session_id,
+                                container_id=container_id,
+                                pid=pid,
+                                process_start_ns=start_ns,
+                            ),
                         )
                     )
                 elif kind == "process_exit":
+                    pid = int(payload.get("pid") or d.get("pid") or 0)
                     exits.append(
                         ProcessExit(
-                            pid=int(payload.get("pid") or d.get("pid") or 0),
+                            pid=pid,
                             process=payload.get("process_name") or payload.get("proc"),
                             exit_code=payload.get("exit_code"),
                             signal=payload.get("signal"),
@@ -307,6 +531,14 @@ def parse_runtime_db(
                             start_time_source=start_source,
                             start_time_clock=start_clock,
                             start_time_unit=start_unit,
+                            lifetime_id=_format_lifetime_id(
+                                provider=provider,
+                                sandbox_id=sandbox_id,
+                                session_id=session_id,
+                                container_id=container_id,
+                                pid=pid,
+                                process_start_ns=start_ns,
+                            ),
                         )
                     )
 
