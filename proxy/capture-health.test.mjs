@@ -65,5 +65,24 @@ test('early shutdown and absent health cannot produce a clean watch',()=>{
  assert.deepEqual(absent.watch,{endedAt:null,history:'unknown'});
  assert.equal(absent.history,'unknown');
  const open=sample({throughWatchEnd:true});
+ assert.equal(open.history,'unknown');
  assert.equal(open.watch.history,'unknown');
+ assert.equal(open.run.history,'no_known_gaps');
+});
+test('open watch stays unknown for unrelated later gaps and surfaces in-window gaps',()=>{
+ const reusedLaterGap=sample({throughWatchEnd:true,events:[
+  {kind:'collection_gap',event_id:'gap-reused-later',recorded_at_ms:900,gap_from_ms:850,dropped_delta:1}
+ ]});
+ assert.equal(reusedLaterGap.history,'unknown');
+ assert.equal(reusedLaterGap.watch.history,'unknown');
+ assert.equal(reusedLaterGap.run.history,'no_known_gaps');
+ assert.deepEqual(reusedLaterGap.issues,[]);
+ const inWindowGap=sample({throughWatchEnd:true,events:[
+  {kind:'collection_gap',event_id:'gap-in-run',recorded_at_ms:600,gap_from_ms:550,dropped_delta:1},
+  {kind:'collection_gap',event_id:'gap-other-session',session_id:'rtp-'+'f'.repeat(32),recorded_at_ms:650,gap_from_ms:620,dropped_delta:2}
+ ]});
+ assert.equal(inWindowGap.history,'gaps_detected');
+ assert.equal(inWindowGap.run.history,'gaps_detected');
+ assert.equal(inWindowGap.watch.history,'unknown');
+ assert.deepEqual(inWindowGap.issues.map(i=>i.eventId),['gap-in-run']);
 });

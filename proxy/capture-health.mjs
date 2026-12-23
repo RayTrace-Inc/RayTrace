@@ -2,6 +2,8 @@ import { isSandboxSessionId } from './sandbox-session.mjs';
 /** Recording health describes selected events, never certifies completeness. */
 export const sourceStreamId = (sandbox, raw) => raw?.source_instance_id && raw?.source_connection_id
   ? `gvisor:${sandbox}:${raw.source_instance_id}:${raw.source_connection_id}` : `gvisor:${sandbox}`;
+const GAP_KINDS = ['collection_gap','collection_error','hook_state_reset'];
+const inWindow = (e, from, to) => Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to;
 export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false}) {
   const applicable = isSandboxSessionId(sessionId);
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
@@ -9,7 +11,8 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   const from=Number(since), runEnd=Number(until);
   const ended=streams.length>0 && streams.every(s=>Number.isFinite(s.ended_ms));
   const watchEnd=ended?Math.max(...streams.map(s=>s.ended_ms)):null;
-  const to=throughWatchEnd && Number.isFinite(runEnd) && watchEnd>runEnd?watchEnd:runEnd;
+  const openWatch=throughWatchEnd && watchEnd===null && streams.some(s=>!Number.isFinite(s.ended_ms));
+  const to=throughWatchEnd && Number.isFinite(runEnd) && watchEnd!==null && watchEnd>runEnd?watchEnd:runEnd;
   if(throughWatchEnd) {
     base.checkedInterval={from:Number.isFinite(from)?from:null,until:Number.isFinite(to)?to:null};
     base.run={history:'unknown'};
@@ -27,10 +30,11 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.some(s=>!s.ended_ms) && latest?.source_instance_id) base.live='not_reporting';
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
-  const markers=events.filter(e=>Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to);
+  const scoped=events.filter(e=>!e.session_id || e.session_id===sessionId);
+  const markers=scoped.filter(e=>inWindow(e,from,to));
   base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
-  if(markers.some(e=>['collection_gap','collection_error','hook_state_reset'].includes(e.kind))) base.history='gaps_detected';
-  else {
+  if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
+  else if(!openWatch) {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
     // Every stream overlapping the interval must be forwarded through its
     // portion, not just streams that cover the entire interval.
@@ -41,8 +45,8 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
     if(synced && !markers.some(e=>e.kind==='collector_disconnected')) base.history='no_known_gaps';
   }
   if(base.run && Number.isFinite(runEnd))
-    base.run.history=captureHealth({sessionId,streams,checkpoints,events,since:from,until:runEnd,now}).history;
+    base.run.history=captureHealth({sessionId,streams,checkpoints,events:scoped,since:from,until:runEnd,now}).history;
   if(base.watch && watchEnd!==null && Number.isFinite(runEnd) && watchEnd>=runEnd)
-    base.watch.history=captureHealth({sessionId,streams,checkpoints,events,since:runEnd,until:watchEnd,now}).history;
+    base.watch.history=captureHealth({sessionId,streams,checkpoints,events:scoped,since:runEnd,until:watchEnd,now}).history;
   return base;
 }
