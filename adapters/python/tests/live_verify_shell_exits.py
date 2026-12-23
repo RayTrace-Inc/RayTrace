@@ -35,16 +35,19 @@ def verify_shell_exits(rt: RayTraceSandbox, evidence_dir: Path | None) -> None:
     assert bundle.collector_healthy, "collector unhealthy"
     assert bundle.verify_integrity(), "bundle hash mismatch"
 
+    # Older adapters use verify_claim for the call-wide check. Once the
+    # root-aware API is available, preserve the scope of this regression.
+    verify_call = getattr(bundle, "verify_call_claim", bundle.verify_claim)
     rows = []
     for call_id, command, _, expected_exits in cases:
         observed = bundle.exits_for_call(call_id)
-        discrepancy = bundle.verify_claim(call_id, claimed_exit_code=0)
+        discrepancy = verify_call(call_id, claimed_exit_code=0)
         row = {
             "call_id": call_id,
             "command": command,
             "wrapper_exit": results[call_id],
             "observed_exits": observed,
-            "verify_claim_zero_flagged": discrepancy is not None,
+            "call_claim_zero_flagged": discrepancy is not None,
         }
         rows.append(row)
         print(json.dumps(row), flush=True)
