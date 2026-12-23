@@ -17,6 +17,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import posixpath
 import shlex
@@ -61,6 +62,39 @@ class IncompleteEvidenceError(RuntimeError):
         self.status = status
         self.files = files
         super().__init__(f"Evidence export incomplete: {status.get('incomplete_reasons')}")
+
+
+def _check_runtime_copy(status: dict[str, Any], stdout: str) -> None:
+    """Marks `status` incomplete unless the runtime.db copy reaches where each source ended.
+
+    An exporter without `sources` (an older one in the VM image) gives no boundary to check.
+    """
+    sources = status.get("sources")
+    if not isinstance(sources, dict):
+        return
+    copies = [line.partition(":")[2] for line in stdout.splitlines() if line.startswith("COPY_STATUS:")]
+    try:
+        copy = json.loads(copies[0]) if len(copies) == 1 else None
+    except json.JSONDecodeError:
+        copy = None
+    copy = copy if isinstance(copy, dict) else {}
+    status["runtime_db_copy"] = copy
+    problems = []
+    for source, key in (("process_events", "events_max_id"), ("filesystem_facts", "facts_max_id")):
+        boundary = ((sources.get(source) or {}).get("boundary") or {}).get("id")
+        if boundary is None:
+            continue  # that source already says why it has no end
+        if type(boundary) is not int or type(copy.get(key)) is not int:  # a bool is an int to isinstance
+            problem = "runtime_db_copy_unverified"
+        elif copy[key] < boundary:
+            problem = "runtime_db_behind_boundary"
+        else:
+            continue
+        if problem not in problems:
+            problems.append(problem)
+    if problems:
+        status["complete"] = False
+        status["incomplete_reasons"] = [*(status.get("incomplete_reasons") or []), *problems]
 
 
 class RayTraceSandbox:
@@ -798,6 +832,7 @@ PY
         expected_session_count: int | None = None,
         setup_session_ids: Iterable[str] | None = None,
         finalize_wait_ms: int = 5000,
+        collect_timeout_seconds: float = 60.0,
     ) -> dict[str, Path]:
         """Merge gVisor kernel events/exits from viewer.py (:8798) into evidence.db, then
         download evidence.db and runtime.db to `dest_dir`.
@@ -805,9 +840,13 @@ PY
         `sandboxes.json` and `api-token` are omitted by default; pass `include_secrets=True`
         only when explicitly needed for local dashboard compatibility.
 
-        A partial export raises IncompleteEvidenceError with the saved files and status.
+        Process events and file/network facts are each read for up to `collect_timeout_seconds`.
+        A partial export raises IncompleteEvidenceError with the saved files and status; its
+        `sources` say how far each one got and why it stopped.
         """
         self.last_export_status = None
+        if not (math.isfinite(collect_timeout_seconds) and collect_timeout_seconds > 0):
+            raise ValueError("collect_timeout_seconds must be a finite number above 0")
         if not self._dashboard_enabled:
             raise RuntimeError("Call enable_dashboard_capture() before running Claude to produce evidence.db")
 
@@ -894,6 +933,7 @@ const status = await exportSandboxEvidence({{
   requireTranscripts: {'true' if req_tx else 'false'},
   requireClosedTurns: {'true' if req_closed else 'false'},
   finalizeWaitMs: {max(0, int(finalize_wait_ms))},
+  sourceTimeoutMs: {math.ceil(collect_timeout_seconds * 1000)},
   fetchImpl: (url, init = {{}}) => {{
     const headers = String(url).startsWith('http://127.0.0.1:8798')
       ? {{ ...(init.headers || {{}}), authorization: `Bearer ${{vToken}}` }}
@@ -910,8 +950,13 @@ db.close();
 EOF
 
 python3 - <<'PY'
-import os, sqlite3
+import json, os, sqlite3
 os.umask(0o077)
+def last_id(db, table):
+    try:
+        return db.execute(f'SELECT COALESCE(MAX(id), 0) FROM {{table}} WHERE container_id = ?', ({self.container_id!r},)).fetchone()[0]
+    except sqlite3.OperationalError:
+        return None
 for src_p, dst_p in (
     ('/var/lib/raytace/data/evidence.db', {tmp_ev!r}),
     ('{DB_PATH}', {tmp_rt!r}),
@@ -919,6 +964,8 @@ for src_p, dst_p in (
     src = sqlite3.connect(src_p)
     dst = sqlite3.connect(dst_p)
     src.backup(dst)
+    if dst_p == {tmp_rt!r}:
+        print('COPY_STATUS:', json.dumps({{'events_max_id': last_id(dst, 'runtime_events'), 'facts_max_id': last_id(dst, 'facts')}}))
     dst.close()
     src.close()
     os.chmod(dst_p, 0o600)
@@ -928,8 +975,11 @@ PY
             "evidence_db": out / "evidence.db",
             "runtime_db": out / "runtime.db",
         }
+        # Longer than everything the script itself waits for: two sources, the bridge
+        # check (10 s), unfinished transcripts, and the copies (30 s).
+        merge_timeout = max(120, math.ceil(2 * collect_timeout_seconds + 10 + max(0, finalize_wait_ms) / 1000 + 30))
         try:
-            res = self.transport.run_host(merge_script, as_root=True, timeout=60)
+            res = self.transport.run_host(merge_script, as_root=True, timeout=merge_timeout)
             if res.exit_code != 0:
                 raise RuntimeError(f"pull_evidence_db merge failed (rc={res.exit_code}):\n{res.stdout}\n{res.stderr}")
             reports = [line.partition(":")[2] for line in res.stdout.splitlines() if line.startswith("EXPORT_STATUS:")]
@@ -985,11 +1035,14 @@ PY
                         status["incomplete_reasons"] = reasons
                     if "unresolved_claude_sessions" not in reasons:
                         reasons.append("unresolved_claude_sessions")
+            _check_runtime_copy(status, res.stdout)
             self.last_export_status = status
             print(res.stdout.strip(), flush=True)
 
-            self._write_private_file(files["evidence_db"], self.transport.read_bytes(tmp_ev))
-            self._write_private_file(files["runtime_db"], self.transport.read_bytes(tmp_rt))
+            # Both read before either is written: a lost connection must not leave a new file beside an old one.
+            evidence_bytes, runtime_bytes = self.transport.read_bytes(tmp_ev), self.transport.read_bytes(tmp_rt)
+            self._write_private_file(files["evidence_db"], evidence_bytes)
+            self._write_private_file(files["runtime_db"], runtime_bytes)
             if include_secrets:
                 files["sandboxes_json"] = out / "sandboxes.json"
                 files["api_token"] = out / "api-token"

@@ -22,6 +22,11 @@ def allowed(header):
     return bool(token) and hmac.compare_digest(header.encode(), f'Bearer {token}'.encode())
 
 
+def not_there(error):
+    """Whether a query failed on a table or column an older or absent writer never made, not on the database itself."""
+    return str(error).startswith(('no such table', 'no such column'))
+
+
 def event_page(db, query):
     container = query.get('container', [''])[0]
     before = int(query.get('before', ['0'])[0])
@@ -106,8 +111,10 @@ def coverage_page(db, query):
         result['streams'] = [dict(zip(('id','collector_id','container_id','started_ms','ended_ms','heartbeat_ms','dropped','errors','capabilities'), row)) for row in rows]
         for stream in result['streams']:
             stream['capabilities'] = json.loads(stream['capabilities'])
-    except sqlite3.OperationalError:
-        pass  # Old collectors remain readable, with unknown health.
+    except sqlite3.OperationalError as error:
+        if not not_there(error):
+            raise   # a locked database is no old collector
+        # Old collectors remain readable, with unknown health.
     return result
 
 
@@ -116,7 +123,10 @@ def fact_page(db, query):
     control plane's cursor over every sandbox of this host, or with `container`
     over one. A fact that grew since it was read comes again under a new id, so
     the reader replaces its copy. `latest` is the highest id ever given: a
-    reader whose cursor is past it is looking at a new database."""
+    reader whose cursor is past it is looking at a new database.
+    `container_latest` is the last id these filters can reach, so a reader can
+    tell the end from a short page. `available` is false on a host whose engine
+    never made the table: nothing recorded, which is not the same as no facts."""
     container = query.get('container', [''])[0]
     after = int(query.get('after', ['0'])[0])
     limit = min(1000, max(1, int(query.get('limit', ['500'])[0])))
@@ -130,7 +140,13 @@ def fact_page(db, query):
         rows = db.execute('SELECT id, body FROM facts WHERE ' + ' AND '.join(clauses) + ' ORDER BY id LIMIT ?', (*params, limit + 1)).fetchall()
         facts = [{**json.loads(body), 'id': identifier} for identifier, body in rows[:limit]]
         latest = db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'facts'").fetchone()
-        return {'facts': facts, 'next_after': facts[-1]['id'] if len(rows) > limit else None, 'latest': latest[0] if latest else 0}
+        last = db.execute('SELECT COALESCE(MAX(id), 0) FROM facts' + (' WHERE container_id = ?' if container else ''), (container,) if container else ()).fetchone()[0]
+        return {'facts': facts, 'next_after': facts[-1]['id'] if len(rows) > limit else None, 'latest': latest[0] if latest else 0,
+                'container_latest': last, 'available': True}
+    except sqlite3.OperationalError as error:
+        if not not_there(error):
+            raise
+        return {'facts': [], 'next_after': None, 'latest': 0, 'container_latest': 0, 'available': False}
     finally:
         if started_tx and db.in_transaction:
             db.execute('COMMIT')
@@ -172,9 +188,6 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with sqlite3.connect('file:/var/lib/raytace/runtime.db?mode=ro', uri=True) as db:
                     body, mime = json.dumps(fact_page(db, parse_qs(urlparse(self.path).query))).encode(), 'application/json'
-            except sqlite3.OperationalError:
-                # A host whose engine has not run yet has no facts table: none, not an error.
-                body, mime = json.dumps({'facts': [], 'next_after': None, 'latest': 0}).encode(), 'application/json'
             except (sqlite3.Error, ValueError):
                 self.send_error(503, 'Evidence database unavailable')
                 return

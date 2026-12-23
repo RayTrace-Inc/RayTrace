@@ -8,10 +8,143 @@ import { redact } from './capture.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const EVIDENCE_FACT_KINDS = ['network', 'dns']; // what evidence.db keeps; runtime.db has every kind
+const FACT_KINDS = [...EVIDENCE_FACT_KINDS, 'file', 'summary', 'identity', 'package'];
+const SAME_PAGE_LIMIT = 3;
+
+/** Why a page could not be used: `unavailable`, `malformed`, `repeated`, `behind` or `store`. */
+class SourceFailure extends Error {
+  constructor(kind, detail) { super(detail); this.kind = kind; }
+}
+const malformed = (detail) => new SourceFailure('malformed', detail);
+const isRowId = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/** One source's time: the whole read, each request, and going without
+ * progress. Monotonic, so a clock change in the VM cannot end or extend it. */
+function sourceClock({ sourceTimeoutMs, requestTimeoutMs, noProgressMs, pollDelayMs }) {
+  const started = performance.now();
+  let moved = started;
+  const left = () => started + sourceTimeoutMs - performance.now();
+  return {
+    expired: () => left() <= 1, // a timer may fire up to a millisecond early
+    stalled: () => performance.now() - moved >= noProgressMs,
+    progressed: () => { moved = performance.now(); },
+    pause: () => sleep(Math.max(0, Math.min(pollDelayMs, left()))),
+    requestMs: () => Math.max(1, Math.min(requestTimeoutMs, left())),
+    elapsedMs: () => Math.round(performance.now() - started),
+  };
+}
+
+/** Fetches JSON within `ms`, body included, even from a fetch that ignores its signal. */
+async function readJson(fetchImpl, url, init, ms) {
+  const controller = new AbortController();
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new SourceFailure('unavailable', `no answer within ${Math.round(ms)} ms`));
+      controller.abort();
+    }, ms);
+  });
+  const answer = async () => {
+    const response = await fetchImpl(url, { ...init, signal: controller.signal });
+    return response?.ok
+      ? { ok: true, status: response.status, body: await response.json() }
+      : { ok: false, status: response?.status ?? 0, body: null };
+  };
+  try {
+    return await Promise.race([answer(), limit]);
+  } catch (error) {
+    throw error instanceof SourceFailure ? error : new SourceFailure('unavailable', error?.message ?? 'fetch threw');
+  } finally { clearTimeout(timer); }
+}
+
+/** Checks a page's rows before anything is stored or any cursor moves: a row
+ * passed over here would be a gap nobody hears of. */
+function checkRows(rows, key, { nextAfter, limit, containerId, rowContainer }) {
+  if (!Array.isArray(rows)) throw malformed('page has no list of rows');
+  if (rows.length > limit) throw malformed(`${rows.length} rows for a limit of ${limit}`);
+  let last = 0;
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') throw malformed(`row after ${last} is not an object`);
+    if (!isRowId(row[key]) || row[key] <= last) throw malformed(`row after ${last} has no later id`);
+    last = row[key];
+    if (typeof row.kind !== 'string' || !row.kind) throw malformed(`row ${last} has no kind`);
+    if ((row.container_id ?? rowContainer) !== containerId) throw malformed(`row ${last} is not of this container`);
+  }
+  if (nextAfter !== null && (!isRowId(nextAfter) || nextAfter === 0 || (rows.length && nextAfter !== last))) {
+    throw malformed('next_after is neither null nor the last row');
+  }
+}
+
+/** Counts how often in a row the same page came without moving the cursor. */
+function repeatCounter(key) {
+  let page = null;
+  let count = 0;
+  return (rows, cursor) => {
+    const repeated = rows.length > 0 && rows.at(-1)[key] <= cursor;
+    const mark = repeated ? `${rows[0][key]}:${rows.at(-1)[key]}:${rows.length}` : null;
+    count = !repeated ? 0 : mark === page ? count + 1 : 1;
+    page = mark;
+    return count;
+  };
+}
+
 /**
- * Drain paginated `/facts` from viewer.py for one container into `db`.
- * Never silently reports completion when a fetch fails, the cursor stalls,
- * or the page cap is exhausted before reaching the end of the stream.
+ * The viewer as the forwarder sees it during an export: every answer is
+ * bounded in time and checked before the forwarder may act on it. An answer
+ * that fails throws, which the forwarder treats as an outage: its cursor stays.
+ * Also notes where the events end: the container's last id when first asked,
+ * and whether a recorder had reported this container by then. No events and no
+ * recorder is not the same as a recorder that saw nothing.
+ */
+function watchEvents({ fetchImpl, containerId, clock }) {
+  const seen = { boundary: null, sourceId: null, recorderGaps: null, recorded: false, engine: null,
+    pages: 0, read: 0, repeats: 0, failure: null };
+  const repeats = repeatCounter('event_id');
+  const noteCoverage = (coverage) => {
+    if (!coverage || typeof coverage !== 'object' || !isRowId(coverage.latest)) throw malformed('coverage has no latest event id');
+    const streams = (Array.isArray(coverage.streams) ? coverage.streams : [])
+      .filter((stream) => stream && (stream.container_id ?? containerId) === containerId);
+    if (seen.boundary === null) Object.assign(seen, { boundary: coverage.latest, recorded: coverage.latest > 0 || streams.length > 0 });
+    if (typeof coverage.source_instance_id === 'string') seen.sourceId = coverage.source_instance_id;
+    if (isRowId(coverage.gaps)) seen.recorderGaps = coverage.gaps;
+    const files = streams.at(-1)?.capabilities?.files;
+    seen.engine = typeof files === 'boolean' ? files : null;
+  };
+  const check = (url, body) => {
+    if (url.pathname.endsWith('/coverage')) { noteCoverage(body); return; }
+    if (!url.pathname.endsWith('/events')) return;
+    const after = Number(url.searchParams.get('after'));
+    checkRows(body?.events, 'event_id', { nextAfter: body?.next_after, limit: Number(url.searchParams.get('limit')), containerId });
+    if (body.coverage !== undefined) noteCoverage(body.coverage);
+    seen.pages += 1;
+    seen.read += body.events.filter((row) => row.event_id > after).length;
+    seen.repeats = repeats(body.events, after);
+    if (seen.repeats) throw new SourceFailure('repeated', `page repeated at cursor ${after}`);
+    seen.failure = null;
+  };
+  const fetchChecked = async (target, init) => {
+    const url = new URL(target);
+    try {
+      const { ok, status, body } = await readJson(fetchImpl, target, init, clock.requestMs());
+      // Also a 404 for coverage: a viewer that old answers `after=0` with its newest events, not its first.
+      if (!ok) throw new SourceFailure('unavailable', `HTTP ${status}`);
+      check(url, body);
+      return { ok, status, json: async () => body };
+    } catch (error) {
+      if (!url.pathname.endsWith('/time')) seen.failure = error;
+      throw error;
+    }
+  };
+  return { seen, fetchChecked };
+}
+
+/**
+ * Reads one container's `/facts` from viewer.py into `db`, to the first page
+ * that ends the list. A fact that grows is given a new row id, so a fixed last
+ * id would miss one that moved past it; at the end of the list every fact has
+ * been read under its old id or its new one. Never reports completion when
+ * that end cannot be shown.
  */
 export async function drainSandboxFacts({
   db,
@@ -19,135 +152,92 @@ export async function drainSandboxFacts({
   fetchImpl = fetch,
   containerId,
   sessionId = null,
-  factCursors = new Map(),
+  engine = null, // whether the recorder said its fact engine ran; null when nothing said
   maxFactPages = 500,
   pageLimit = 1000,
+  clock,
 } = {}) {
-  let cursor = factCursors.get(containerId) ?? 0;
-  let pages = 0;
-  let written = 0;
-  let latest = null;
+  const limit = Math.min(1000, pageLimit);
+  const url = `${viewerBase}/facts?container=${encodeURIComponent(containerId)}`;
+  const repeats = repeatCounter('id');
+  const out = { pages: 0, read: 0, written: 0, alreadyStored: 0, readByKind: {}, cursor: 0, latest: null };
+  const end = (state, reason = null, detail = null) => ({ ...out, state, complete: state === 'complete', reason, detail });
 
-  for (let p = 0; p < maxFactPages; p += 1) {
-    let response;
-    try {
-      response = await fetchImpl(
-        `${viewerBase}/facts?container=${encodeURIComponent(containerId)}&after=${cursor}&limit=${pageLimit}`,
-      );
-    } catch (error) {
-      return {
-        complete: false,
-        reason: 'facts_fetch_failed',
-        detail: error?.message ?? 'fetch threw',
-        pages,
-        written,
-        cursor,
-        latest,
-      };
-    }
-    if (!response || !response.ok) {
-      return {
-        complete: false,
-        reason: 'facts_fetch_failed',
-        detail: `HTTP ${response?.status ?? 'unknown'}`,
-        pages,
-        written,
-        cursor,
-        latest,
-      };
-    }
-    let page;
-    try {
-      page = await response.json();
-    } catch (error) {
-      return {
-        complete: false,
-        reason: 'facts_fetch_failed',
-        detail: error?.message ?? 'invalid json',
-        pages,
-        written,
-        cursor,
-        latest,
-      };
-    }
-    if (!page || typeof page !== 'object') {
-      return {
-        complete: false,
-        reason: 'facts_fetch_failed',
-        detail: 'empty response body',
-        pages,
-        written,
-        cursor,
-        latest,
-      };
-    }
+  // The resolver writes dns facts to the same table, so rows alone do not show an engine.
+  const finished = () => (engine === true ? end('complete')
+    : end('unknown', 'facts_engine_unverified', 'no recorder stream says the fact engine ran'));
 
-    pages += 1;
-    const { facts, after, latest: pageLatest } = sandboxFactPage(page);
-    if (pageLatest != null) latest = Math.max(latest ?? 0, pageLatest);
-    if (facts.length) {
-      written += db.recordActivityFacts({ containerId, projectId: sessionId ?? null, facts });
-    }
-    const rawCount = Array.isArray(page.facts) ? page.facts.length : 0;
-    const nextCursor = Number.isInteger(after) && after > cursor ? after : cursor;
-    factCursors.set(containerId, nextCursor);
-
-    if (rawCount === 0) {
-      if (latest != null && nextCursor < latest) {
-        return {
-          complete: false,
-          reason: 'facts_cursor_behind_latest',
-          detail: `cursor ${nextCursor} behind latest ${latest}`,
-          pages,
-          written,
-          cursor: nextCursor,
-          latest,
-        };
-      }
-      return { complete: true, reason: null, detail: null, pages, written, cursor: nextCursor, latest };
-    }
-    if (nextCursor <= cursor) {
-      return {
-        complete: false,
-        reason: 'facts_cursor_stalled',
-        detail: `cursor stuck at ${cursor}`,
-        pages,
-        written,
-        cursor,
-        latest,
-      };
-    }
-    cursor = nextCursor;
-    if (page.next_after == null && rawCount < pageLimit) {
-      if (latest != null && cursor < latest) {
-        return {
-          complete: false,
-          reason: 'facts_cursor_behind_latest',
-          detail: `cursor ${cursor} behind latest ${latest}`,
-          pages,
-          written,
-          cursor,
-          latest,
-        };
-      }
-      return { complete: true, reason: null, detail: null, pages, written, cursor, latest };
-    }
-  }
-
-  return {
-    complete: false,
-    reason: 'facts_page_cap_reached',
-    detail: `hit maxFactPages=${maxFactPages} at cursor ${cursor}`,
-    pages,
-    written,
-    cursor,
-    latest,
+  const readPage = async () => {
+    const { ok, status, body } = await readJson(fetchImpl, `${url}&after=${out.cursor}&limit=${limit}`, {}, clock.requestMs());
+    if (!ok) throw new SourceFailure('unavailable', `HTTP ${status}`);
+    checkRows(body?.facts, 'id', { nextAfter: body?.next_after, limit, containerId, rowContainer: containerId });
+    if (!isRowId(body.latest)) throw malformed('page has no latest fact id');
+    if (body.container_latest !== undefined && !isRowId(body.container_latest)) throw malformed('container_latest is not an id');
+    const unnamed = body.facts.find((fact) => typeof fact.fact_id !== 'string' || !fact.fact_id || fact.fact_id.length > 64);
+    if (unnamed) throw malformed(`fact ${unnamed.id} has no usable fact_id`);
+    return body;
   };
+  const store = (facts) => {
+    const kept = sandboxFactPage({ facts }).facts;
+    let written = 0;
+    try { written = kept.length ? db.recordActivityFacts({ containerId, projectId: sessionId, facts: kept }) : 0; }
+    catch (error) { throw new SourceFailure('store', error?.message ?? 'facts not stored'); }
+    out.written += written;
+    out.alreadyStored += kept.length - written;
+    out.read += facts.length;
+    for (const { kind } of facts) {
+      const known = FACT_KINDS.includes(kind) ? kind : 'unknown';
+      out.readByKind[known] = (out.readByKind[known] ?? 0) + 1;
+    }
+  };
+
+  for (;;) {
+    if (clock.expired()) return end('incomplete', 'facts_deadline_exceeded', `stopped at row ${out.cursor}`);
+    if (out.pages >= maxFactPages) return end('incomplete', 'facts_page_cap_reached', `hit maxFactPages=${maxFactPages} at cursor ${out.cursor}`);
+    let failure;
+    try {
+      const page = await readPage();
+      out.latest = page.latest;
+      const known = page.container_latest;
+      if (page.latest < out.cursor || known < out.cursor) {
+        return end('incomplete', 'facts_source_reset', `source ends at ${known ?? page.latest}, before cursor ${out.cursor}`);
+      }
+      const count = repeats(page.facts, out.cursor);
+      if (count >= SAME_PAGE_LIMIT) return end('incomplete', 'facts_cursor_stalled', `cursor stuck at ${out.cursor}`);
+      if (count) throw new SourceFailure('repeated', `page repeated at cursor ${out.cursor}`);
+      const fresh = page.facts.filter((fact) => fact.id > out.cursor);
+      store(fresh);
+      out.pages += 1;
+      out.cursor = fresh.at(-1)?.id ?? out.cursor;
+      if (page.next_after === null) {
+        if (page.available === false || engine === false) return end('unknown', 'facts_source_missing', 'no fact engine is running on this host');
+        if (known === undefined) {
+          // Only the whole host's last id: proof when it is this container's
+          // too, and 0 is also what a host without an engine answers.
+          if (page.latest > 0 && page.latest === out.cursor) return finished();
+          return end('unknown', 'facts_end_unverified', `host ends at ${page.latest}, cursor ${out.cursor}`);
+        }
+        if (out.cursor >= known) return finished();
+        failure = new SourceFailure('behind', `cursor ${out.cursor} behind latest ${known}`);
+      } else if (!fresh.length) failure = new SourceFailure('repeated', `empty page at cursor ${out.cursor}`);
+      if (fresh.length) { clock.progressed(); continue; }
+    } catch (error) {
+      if (!(error instanceof SourceFailure)) throw error;
+      failure = error;
+    }
+    if (clock.expired()) continue;
+    if (clock.stalled()) {
+      return end('incomplete', { malformed: 'facts_malformed_page', unavailable: 'facts_fetch_failed', store: 'facts_store_failed',
+        behind: 'facts_cursor_behind_latest', repeated: 'facts_cursor_stalled' }[failure.kind], failure.message);
+    }
+    await clock.pause();
+  }
 }
 
 /**
  * Drain gVisor process events and paginated `/facts` from viewer.py into `db`,
  * explicitly recording and returning machine-readable completion status.
+ * Each source is read to its own end, within its own time.
  */
 export async function exportSandboxEvidence({
   db,
@@ -173,17 +263,16 @@ export async function exportSandboxEvidence({
   bridgeTimeoutMs = 10_000,
   maxFactPages = 500,
   maxPolls = 500,
-  maxStagnantPolls = 3,
-  maxBehindStagnantPolls = 8,
-  pollDelayMs = 0,
+  sourceTimeoutMs = 60_000,
+  requestTimeoutMs = 8_000,
+  noProgressMs = 5_000,
+  pollDelayMs = 250,
   pageLimit = 1000,
 } = {}) {
-  const factCursors = new Map();
-  const progressState = new Map();
+  const limits = { sourceTimeoutMs, requestTimeoutMs, noProgressMs, pollDelayMs };
+  // The event cursor as last saved, not as far as the forwarder has read.
+  const saved = { cursor: 0, startCursor: null, latest: 0, current: false };
   const incompleteReasons = [];
-  let lastFactsResult = { complete: false, reason: 'facts_not_polled', detail: null, pages: 0, written: 0, cursor: 0, latest: null };
-  let totalFactPages = 0;
-  let totalFactWritten = 0;
   let captureSeq = 1;
 
   const recordExportIssue = (reason, detail) => {
@@ -212,6 +301,8 @@ export async function exportSandboxEvidence({
     signal: row.signal ?? null,
   });
 
+  const eventClock = sourceClock(limits);
+  const { seen, fetchChecked } = watchEvents({ fetchImpl, containerId, clock: eventClock });
   const fwd = startGvisorForwarder({
     listProjects: async () => [{
       id: projectId,
@@ -220,38 +311,24 @@ export async function exportSandboxEvidence({
       status: 'running',
     }],
     recordCapture: (row) => db.recordCaptureEvent(row),
-    loadCheckpoint: (container, source) => db.captureCheckpoint(container, source),
+    loadCheckpoint: (container, source) => {
+      const cursor = db.captureCheckpoint(container, source);
+      saved.cursor = cursor;
+      saved.startCursor ??= cursor;
+      return cursor;
+    },
     saveProgress: (row) => {
-      progressState.set(row.containerId, {
-        cursor: Number(row.cursor) || 0,
-        latest: Number(row.coverage?.latest) || 0,
-        unavailable: Boolean(row.coverage?.unavailable),
-      });
-      return db.saveCaptureProgress(row);
+      try { db.saveCaptureProgress(row); }
+      catch (error) { seen.failure = new SourceFailure('store', error?.message ?? 'cursor not saved'); throw error; }
+      saved.cursor = Number(row.cursor) || 0;
+      saved.latest = Number(row.coverage?.latest) || saved.latest;
+      saved.current = !row.coverage?.unavailable;
     },
     onPoll: ({ sessionId, counts }) => {
       if (counts?.unattributed) return attributeLateProcesses(db, sessionId);
     },
-    onSandbox: async ({ sessionId, containerId: cid }) => {
-      const res = await drainSandboxFacts({
-        db,
-        viewerBase,
-        fetchImpl,
-        containerId: cid,
-        sessionId,
-        factCursors,
-        maxFactPages,
-        pageLimit,
-      });
-      totalFactPages += res.pages;
-      totalFactWritten += res.written;
-      lastFactsResult = res;
-      if (!res.complete && res.reason) {
-        recordExportIssue(res.reason, res.detail);
-      }
-    },
     viewerBase,
-    fetchImpl,
+    fetchImpl: fetchChecked,
     ingest: (events, { sessionId }) => ingestExecutions(db, events, { sessionId }),
     finish: recordExit,
     finishByProcess: recordExit,
@@ -283,52 +360,48 @@ export async function exportSandboxEvidence({
   });
 
   let polls = 0;
-  let prevCursor = -1;
-  let stagnant = 0;
-  let eventsComplete = false;
-  let eventsReason = null;
-
-  try {
+  const eventsEnd = (reason = null, detail = null) => ({ reason, detail, complete: reason === null,
+    state: reason === null ? 'complete' : seen.boundary === null || !seen.recorded ? 'unknown' : 'incomplete' });
+  const drainEvents = async () => {
     await fwd.discover();
-    for (let i = 0; i < maxPolls; i += 1) {
+    for (;;) {
+      const at = `cursor=${saved.cursor}, boundary=${seen.boundary ?? 'unknown'}`;
+      if (eventClock.expired()) return eventsEnd('events_deadline_exceeded', at);
+      if (polls >= maxPolls) return eventsEnd('events_poll_cap_reached', `hit maxPolls=${maxPolls}, ${at}`);
       polls += 1;
+      const before = saved.cursor;
+      saved.current = false;
       await fwd.poll();
-      const st = progressState.get(containerId);
-      const cur = st ? st.cursor : -1;
-      const latest = st ? st.latest : 0;
-      const behind = !st || st.unavailable || cur < latest;
-
-      if (cur === prevCursor) stagnant += 1;
-      else { stagnant = 0; prevCursor = cur; }
-
-      if (!behind && stagnant >= 1) {
-        eventsComplete = true;
-        break;
+      if (seen.boundary !== null && saved.startCursor > seen.boundary) {
+        return eventsEnd('events_source_reset', `source ends at ${seen.boundary}, before the saved cursor ${saved.startCursor}`);
       }
-      const budget = behind ? maxBehindStagnantPolls : maxStagnantPolls;
-      if (stagnant >= budget) {
-        eventsComplete = false;
-        eventsReason = !st || st.unavailable
-          ? 'events_source_unavailable'
-          : (cur < latest ? 'events_cursor_behind_latest' : 'events_stalled');
-        recordExportIssue(eventsReason, `stagnant=${stagnant}, cursor=${cur}, latest=${latest}`);
-        break;
+      if (seen.boundary !== null && saved.current && saved.cursor >= seen.boundary) {
+        return seen.recorded ? eventsEnd() : eventsEnd('events_source_missing', 'no events, and no recorder stream for this container');
       }
-      if (pollDelayMs > 0 && stagnant > 0) await sleep(pollDelayMs);
+      if (seen.repeats >= SAME_PAGE_LIMIT) return eventsEnd('events_cursor_behind_latest', seen.failure.message);
+      if (saved.cursor > before) { eventClock.progressed(); continue; }
+      if (eventClock.expired()) continue;
+      if (eventClock.stalled()) {
+        const reason = { malformed: 'events_malformed_page', unavailable: 'events_source_unavailable', store: 'events_checkpoint_failed' }[seen.failure?.kind]
+          ?? (seen.boundary === null ? 'events_source_unavailable' : 'events_cursor_behind_latest');
+        return eventsEnd(reason, seen.failure?.message ?? at);
+      }
+      await eventClock.pause();
     }
+  };
+  let events;
+  try { events = await drainEvents(); }
+  finally { fwd.stop(); }
+  const eventsElapsedMs = eventClock.elapsedMs();
+  if (!events.complete) recordExportIssue(events.reason, events.detail);
 
-    if (!eventsComplete && !eventsReason) {
-      const st = progressState.get(containerId);
-      if (st && !st.unavailable && st.cursor >= st.latest) {
-        eventsComplete = true;
-      } else {
-        eventsReason = 'events_poll_cap_reached';
-        recordExportIssue(eventsReason, `hit maxPolls=${maxPolls}, cursor=${st?.cursor ?? -1}, latest=${st?.latest ?? 0}`);
-      }
-    }
-  } finally {
-    fwd.stop();
-  }
+  // After the events: the engine draws facts from them, a moment later.
+  const factClock = sourceClock(limits);
+  const facts = await drainSandboxFacts({
+    db, viewerBase, fetchImpl, containerId, sessionId: projectId, engine: seen.engine, maxFactPages, pageLimit, clock: factClock,
+  });
+  const factsElapsedMs = factClock.elapsedMs();
+  if (!facts.complete) recordExportIssue(facts.reason, facts.detail);
 
   let bridgeStatus = null;
   if (bridgeBase) {
@@ -825,17 +898,16 @@ export async function exportSandboxEvidence({
     }
   }
 
-  const finalState = progressState.get(containerId) ?? { cursor: 0, latest: 0, unavailable: true };
   const coverage = {
     runtime_events: {
-      state: eventsComplete ? 'complete' : 'incomplete',
-      cursor: finalState.cursor,
-      latest: finalState.latest,
+      state: events.complete ? 'complete' : 'incomplete',
+      cursor: saved.cursor,
+      latest: saved.latest,
     },
     facts: {
-      state: lastFactsResult.complete ? 'complete' : 'incomplete',
-      cursor: factCursors.get(containerId) ?? 0,
-      latest: lastFactsResult.latest ?? null,
+      state: facts.complete ? 'complete' : 'incomplete',
+      cursor: facts.cursor,
+      latest: facts.latest,
     },
     bridge: bridgeStatus
       ? { state: bridgeStatus.healthy ? 'healthy' : 'unhealthy', reason: bridgeStatus.reason }
@@ -888,27 +960,53 @@ export async function exportSandboxEvidence({
   };
 
   return {
-    coverage_version: 2,
+    coverage_version: 3,
     complete: Boolean(
-      eventsComplete
-      && lastFactsResult.complete
+      events.complete
+      && facts.complete
       && (bridgeStatus === null || bridgeStatus.healthy)
       && incompleteReasons.length === 0,
     ),
+    sources: {
+      process_events: {
+        state: events.state,
+        complete: events.complete,
+        reason: events.reason,
+        detail: events.detail,
+        source_id: seen.sourceId,
+        boundary: { basis: 'latest_at_start', id: seen.boundary },
+        progress: { start_cursor: saved.startCursor ?? 0, cursor: saved.cursor, pages: seen.pages, read: seen.read },
+        recorder_gaps: seen.recorderGaps,
+        elapsed_ms: eventsElapsedMs,
+      },
+      filesystem_facts: {
+        state: facts.state,
+        complete: facts.complete,
+        reason: facts.reason,
+        detail: facts.detail,
+        source_id: seen.sourceId,
+        boundary: { basis: 'end_of_list', id: facts.complete ? facts.cursor : null },
+        progress: { start_cursor: 0, cursor: facts.cursor, pages: facts.pages, read: facts.read,
+          stored: facts.written, already_stored: facts.alreadyStored },
+        read_by_kind: facts.readByKind,
+        stored_in: Object.fromEntries(FACT_KINDS.map((kind) => [kind, EVIDENCE_FACT_KINDS.includes(kind) ? 'evidence_db' : 'runtime_db'])),
+        elapsed_ms: factsElapsedMs,
+      },
+    },
     facts: {
-      complete: Boolean(lastFactsResult.complete),
-      reason: lastFactsResult.reason ?? null,
-      pages: totalFactPages,
-      written: totalFactWritten,
-      cursor: factCursors.get(containerId) ?? 0,
-      latest: lastFactsResult.latest ?? null,
+      complete: facts.complete,
+      reason: facts.reason,
+      pages: facts.pages,
+      written: facts.written,
+      cursor: facts.cursor,
+      latest: facts.latest,
     },
     events: {
-      complete: Boolean(eventsComplete),
-      reason: eventsReason,
+      complete: events.complete,
+      reason: events.reason,
       polls,
-      cursor: finalState.cursor,
-      latest: finalState.latest,
+      cursor: saved.cursor,
+      latest: saved.latest,
     },
     ...(bridgeStatus ? { bridge: bridgeStatus } : {}),
     ...(transcriptStatus ? { transcripts: transcriptStatus } : {}),
