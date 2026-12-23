@@ -83,6 +83,15 @@ for evidence queries. Looking up the receipt label with `exits_for_call()` or
 `verify_claim()` cannot verify a managed session. Ordinary `exec()` and
 `run_claude()` without managed hooks retain their process markers.
 
+For another managed agent, use `rt.exec("agent command", session_only=True)`.
+The root process receives `RAYTRACE_SESSION` but no `RAYTRACE_CALL_ID`;
+tool launchers may supply distinct IDs to their own children. Pass an explicit
+`call_id` to mark the root deliberately. Ordinary `exec()` still generates a
+fresh call ID when none is supplied. `RAYTRACE_SESSION` and `RAYTRACE_CALL_ID`
+in `env` never override these choices, and each launch builds a fresh environment.
+The returned `ExecResult.call_id` for an unmarked launch is a receipt label,
+not an observed process identity. A child without a marker remains unmarked.
+
 The recorder checks the resolved Node executable. Setup migrates the adapter’s
 old Node symlink to a regular executable. Custom images need Node 22 or later
 resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.

@@ -339,17 +339,18 @@ PY
         env: dict[str, str] | None = None,
         user: str | None = None,
         timeout: int = 120,
+        session_only: bool = False,
     ) -> ExecResult:
-        """Run a shell command inside the recorded gVisor container with RAYTRACE_CALL_ID."""
+        """Run in gVisor. session_only leaves the root unmarked unless call_id is explicit."""
         if self._dashboard_enabled and self._claude_runs == 0:
             self._exec_before_claude = True
         return self._exec(command, call_id=call_id, cwd=cwd, env=env, user=user, timeout=timeout,
-                          session_only=False)
+                          session_only=session_only, explicit_marker=bool(call_id))
 
     def _exec(
         self, command: str, *, call_id: str | None, env: dict[str, str] | None,
         user: str | None, timeout: int, session_only: bool, cwd: str | None = None,
-        launch_id: str | None = None,
+        launch_id: str | None = None, explicit_marker: bool = False,
     ) -> ExecResult:
         if not self._bootstrapped:
             self.start()
@@ -366,13 +367,11 @@ PY
             "PATH": "/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         }
         # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
-        if not session_only:
+        if not session_only or explicit_marker:
             env_map["RAYTRACE_CALL_ID"] = cid
         if launch_id:
             env_map["RAYTRACE_LAUNCH_ID"] = launch_id
-        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE", "RAYTRACE_LAUNCH_ID"}
-        if session_only:
-            protected_keys.add("RAYTRACE_CALL_ID")
+        protected_keys = {"RAYTRACE_SESSION", "RAYTRACE_BROKER", "RAYTRACE_WORKSPACE", "RAYTRACE_LAUNCH_ID", "RAYTRACE_CALL_ID"}
         for k, v in caller_env.items():
             key = k.partition("=")[0]
             if key in protected_keys:
