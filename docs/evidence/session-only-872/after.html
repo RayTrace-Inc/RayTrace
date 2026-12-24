@@ -1,0 +1,21 @@
+<!doctype html><html><meta charset="utf-8"><title>After — #872</title>
+<style>
+body{margin:0;background:#101820;color:#edf2f7;font:20px system-ui,sans-serif;padding:50px}
+.eyebrow{color:#91b6cc;font-size:17px;letter-spacing:2px}h1{font-size:42px;margin:18px 0}
+.finding{background:#213645;border-left:5px solid #67d9bb;padding:22px;margin:24px 0;font-size:25px}
+code,td{font:17px ui-monospace,Consolas,monospace}code{color:#a9e3d4}
+table{width:100%;border-collapse:collapse;margin:28px 0}th,td{padding:18px 12px;text-align:left;border-bottom:1px solid #3b4e5d}
+th{font-size:16px;color:#a7bdcd}.meta{line-height:1.8;color:#bdcbd6}footer{margin-top:32px;font-size:16px;line-height:1.7;color:#9fb2c1}
+</style><div class="eyebrow">RAYTRACE #872 · LIVE LOCAL RECORDER EVIDENCE</div>
+<h1>After: session-only launch</h1>
+<div class="meta">Python adapter: <code>exec(command, session_only=True)</code><br>
+Source commit: <code>1b70144eb0b31b5ef69e87e5f7d5b55407f62b36</code><br>
+Recorded session: <code>demo-872-11d0d9a443d6</code></div>
+<div class="finding">The unrelated child keeps the session, without a tool call ID.</div>
+<table><tr><th>Observed process</th><th>Command</th><th>PID</th><th>Parent PID</th><th>Exact start (ns)</th><th>Call marker</th></tr><tr><td>Unrelated child</td><td>sleep 1</td><td>11</td><td>8</td><td>1798102022738824952</td><td>ABSENT</td></tr><tr><td>Tool child</td><td>sleep 2</td><td>12</td><td>9</td><td>1798102022760323115</td><td>tool-A</td></tr><tr><td>Tool child</td><td>sleep 2</td><td>13</td><td>10</td><td>1798102022768322304</td><td>tool-B</td></tr></table>
+<p>Two concurrent identical tool commands retain distinct markers: <code>tool-A</code> and <code>tool-B</code>.</p>
+<p>Wrapper exit: <code>0</code> · Receipt: <code>call_00</code> · Live assertions: <code>PASS</code></p>
+<footer>Browser screenshot of a report generated from real runtime_events.exec_succeeded rows.<br>
+Actual Python adapter via a Lima host transport into an existing local Docker/gVisor container.<br>
+Bootstrap and provider SDKs were not exercised. Receipt labels and wrapper exits do not establish process identity.</footer>
+</html>

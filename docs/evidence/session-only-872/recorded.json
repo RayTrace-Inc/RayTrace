@@ -1,0 +1,111 @@
+{
+  "baseline_commit": "e2c9eb963b3a4395da81798a0f87c0da5754e588",
+  "patched_commit": "1b70144eb0b31b5ef69e87e5f7d5b55407f62b36",
+  "transport": "local Lima; existing Docker/gVisor container; actual adapter runsc exec",
+  "command": "env RAYTRACE_CALL_ID=tool-A sh -c 'sleep 2' & env RAYTRACE_CALL_ID=tool-B sh -c 'sleep 2' & sleep 1 & wait",
+  "runs": [
+    {
+      "label": "Before",
+      "session": "demo-872-c8140c292286",
+      "api": "exec(command)",
+      "wrapper_exit": 0,
+      "receipt_id": "call_00",
+      "rows": [
+        {
+          "pid": 5,
+          "ppid": 2,
+          "process_start_ns": "1798102020006282472",
+          "timestamp_ns": "1798102020027254780",
+          "argv": [
+            "sleep",
+            "1"
+          ],
+          "markers": {
+            "RAYTRACE_SESSION": "demo-872-c8140c292286",
+            "RAYTRACE_CALL_ID": "call_00"
+          }
+        },
+        {
+          "pid": 6,
+          "ppid": 4,
+          "process_start_ns": "1798102020066459091",
+          "timestamp_ns": "1798102020067699039",
+          "argv": [
+            "sleep",
+            "2"
+          ],
+          "markers": {
+            "RAYTRACE_SESSION": "demo-872-c8140c292286",
+            "RAYTRACE_CALL_ID": "tool-B"
+          }
+        },
+        {
+          "pid": 7,
+          "ppid": 3,
+          "process_start_ns": "1798102020067261980",
+          "timestamp_ns": "1798102020068844413",
+          "argv": [
+            "sleep",
+            "2"
+          ],
+          "markers": {
+            "RAYTRACE_SESSION": "demo-872-c8140c292286",
+            "RAYTRACE_CALL_ID": "tool-A"
+          }
+        }
+      ],
+      "assertions_passed": true
+    },
+    {
+      "label": "After",
+      "session": "demo-872-11d0d9a443d6",
+      "api": "exec(command, session_only=True)",
+      "wrapper_exit": 0,
+      "receipt_id": "call_00",
+      "rows": [
+        {
+          "pid": 11,
+          "ppid": 8,
+          "process_start_ns": "1798102022738824952",
+          "timestamp_ns": "1798102022746458081",
+          "argv": [
+            "sleep",
+            "1"
+          ],
+          "markers": {
+            "RAYTRACE_SESSION": "demo-872-11d0d9a443d6"
+          }
+        },
+        {
+          "pid": 12,
+          "ppid": 9,
+          "process_start_ns": "1798102022760323115",
+          "timestamp_ns": "1798102022761219577",
+          "argv": [
+            "sleep",
+            "2"
+          ],
+          "markers": {
+            "RAYTRACE_SESSION": "demo-872-11d0d9a443d6",
+            "RAYTRACE_CALL_ID": "tool-A"
+          }
+        },
+        {
+          "pid": 13,
+          "ppid": 10,
+          "process_start_ns": "1798102022768322304",
+          "timestamp_ns": "1798102022769336460",
+          "argv": [
+            "sleep",
+            "2"
+          ],
+          "markers": {
+            "RAYTRACE_SESSION": "demo-872-11d0d9a443d6",
+            "RAYTRACE_CALL_ID": "tool-B"
+          }
+        }
+      ],
+      "assertions_passed": true
+    }
+  ]
+}
