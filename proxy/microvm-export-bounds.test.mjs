@@ -121,10 +121,12 @@ test('P7: a request that fails once and then succeeds leaves the export complete
   assert.equal(db.db.prepare("SELECT count(*) AS n FROM runtime_events WHERE event_kind = 'collection_error'").get().n, 0);
 }));
 
-test('P8: events that never stop growing end at the boundary seen at the start', LIMIT, () => withStore(async ({ run, events }) => {
+// What ends this one is the boundary, or the poll cap if that fails: never the clock, so no time
+// limit is one a busy machine could reach.
+test('P8: events that never stop growing end at the boundary seen at the start', { timeout: 300_000 }, () => withStore(async ({ run, events }) => {
   const rows = range(700, event);
   const source = viewer({ events: rows, onEvents: () => { rows.push(event(rows.length + 1)); return null; } });
-  const status = await run(source, { maxPolls: 50 });
+  const status = await run(source, { maxPolls: 50, sourceTimeoutMs: 600_000, requestTimeoutMs: 60_000, noProgressMs: 60_000 });
   assert.equal(source.asked.events.length, 2, 'two pages reach event 700; nothing after it is chased');
   assert.equal(status.sources.process_events.state, 'complete');
   assert.deepEqual(status.sources.process_events.boundary, { basis: 'latest_at_start', id: 700 });
