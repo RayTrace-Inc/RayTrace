@@ -529,6 +529,36 @@ for (const [what, cursor, body] of BROKEN) {
   }));
 }
 
+const NO_FACT_ID = [['no fact_id', '{}'], ['a fact_id that is not a string', '{"fact_id":123}'], ['an empty fact_id', '{"fact_id":""}']];
+for (const [what, body] of NO_FACT_ID) {
+  test(`a saved fact cursor with ${what} is corrupt; an event checkpoint with it is not`, LIMIT, () => withReopen(async (t) => {
+    await t.run(viewer({ events: range(3, event), facts: range(3, (id) => fact(id)) }));
+    t.db.db.prepare('UPDATE runtime_capture_checkpoints SET body_json=?').run(body);
+    const before = t.all("SELECT * FROM runtime_capture_checkpoints WHERE source_id LIKE 'facts:%'");
+    const source = viewer({ events: range(3, event), facts: range(3, (id) => fact(id)) });
+    const status = await t.run(source);
+    assert.equal(status.facts.reason, 'facts_checkpoint_corrupt');
+    assert.deepEqual(source.asked.facts, [], 'nothing is read past an unchecked cursor');
+    assert.deepEqual(t.all("SELECT * FROM runtime_capture_checkpoints WHERE source_id LIKE 'facts:%'"), before);
+    assert.equal(status.sources.process_events.state, 'complete');
+    assert.equal(t.db.readCheckpoint(CONTAINER, 'boot-1').corrupt, false);
+  }));
+}
+
+test('a fact cursor of 0 needs no fact_id', LIMIT, () => withReopen(async (t) => {
+  await t.run(viewer({ facts: range(3, (id) => fact(id)) }));
+  t.db.db.exec("UPDATE runtime_capture_checkpoints SET cursor=0, body_json='{}' WHERE source_id='facts:boot-1'");
+  assert.equal(t.db.readCheckpoint(CONTAINER, 'facts:boot-1').corrupt, false);
+  assert.equal((await t.run(viewer({ facts: range(3, (id) => fact(id)) }))).complete, true);
+}));
+
+test('every saved fact cursor has the fact_id at it', LIMIT, () => withReopen(async (t) => {
+  // File facts are read but not stored, so the last row of a page is often one.
+  const rows = [fact(1), fact(2, 'file'), fact(3, 'file')];
+  await t.run(viewer({ facts: rows }), { pageLimit: 1 });
+  assert.deepEqual(t.db.readCheckpoint(CONTAINER, 'facts:boot-1'), { cursor: 3, factId: rows[2].fact_id, corrupt: false });
+}));
+
 test('each export stores its own problems', LIMIT, () => withReopen(async (t) => {
   for (let n = 0; n < 2; n += 1) await t.run(viewer({ onFacts: () => json({}, 500) }));
   const rows = t.all("SELECT stream_id FROM runtime_events WHERE event_kind = 'collection_error'");

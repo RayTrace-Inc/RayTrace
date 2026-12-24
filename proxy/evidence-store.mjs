@@ -741,7 +741,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const row = q('SELECT cursor,body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId, sourceId);
       if (!row) return { cursor: 0, factId: null, corrupt: false };
       const body = fromJson(row.body_json);
-      const corrupt = !Number.isSafeInteger(row.cursor) || row.cursor < 0 || !body || typeof body !== 'object' || Array.isArray(body);
+      // A fact cursor past 0 is only usable with the fact seen there, to check the source by.
+      const corrupt = !Number.isSafeInteger(row.cursor) || row.cursor < 0 || !body || typeof body !== 'object' || Array.isArray(body)
+        || (sourceId.startsWith('facts:') && row.cursor > 0 && !(typeof body.fact_id === 'string' && body.fact_id));
       return { cursor: corrupt ? null : row.cursor, factId: !corrupt && typeof body.fact_id === 'string' ? body.fact_id : null, corrupt };
     },
     saveCaptureProgress({containerId, projectId, sourceId, cursor, coverage}) {
