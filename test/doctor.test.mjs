@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { checkRunningPid, runningPid } from '../src/proxy-process.mjs';
 import { paths } from '../src/paths.mjs';
 import { startSandboxBridge } from '../proxy/sandbox-bridge.mjs';
-import { doctor } from '../src/commands.mjs';
 import { sandboxReach } from '../src/lima.mjs';
 
 const freePort = () => new Promise((resolve, reject) => {
@@ -69,15 +68,20 @@ test('sandbox bridge serves GET /raytace/identity', async () => {
   }
 });
 
-test('doctor runs without throwing errors even in an uninitialized environment', async () => {
-  // Doctor should log problems and set exitCode without crashing or throwing
-  const origExitCode = process.exitCode;
-  try {
-    await doctor();
-    assert.equal(process.exitCode, 1, 'Doctor should report problems in empty environment with exitCode 1');
-  } finally {
-    process.exitCode = origExitCode;
-  }
+test('doctor runs without throwing errors even in an uninitialized environment', (t) => {
+  // Doctor should log problems and exit 1 without crashing. A child process
+  // keeps its report out of the test runner's own stdout.
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-doctor-empty-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cli = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
+  const env = { ...process.env, RAYTRACE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'), RAYTRACE_BRIDGE_PORT: '0', RAYTRACE_NO_UPDATE_CHECK: '1' };
+  delete env.RAYTACE_PORT;
+  const run = spawnSync(process.execPath, [cli, 'doctor'], { encoding: 'utf8', env, timeout: 15_000 });
+  assert.ifError(run.error);
+  assert.equal(run.stderr, '');
+  assert.match(run.stdout, /^✓ node\s+/m);
+  assert.match(run.stdout, /\d+ problems? found\./);
+  assert.equal(run.status, 1, 'Doctor should report problems in empty environment with exit code 1');
 });
 
 test('doctor supports both human and --json output modes with matching checks and exit behavior', async (t) => {
