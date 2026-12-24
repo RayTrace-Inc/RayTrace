@@ -139,6 +139,9 @@ class CoverageOfTheSourceTests(unittest.TestCase):
         empty = viewer.fact_page(db, {'container': ['new'], 'after': ['0']})
         self.assertEqual((empty['facts'], empty['container_latest'], empty['available']), ([], 0, True))
         self.assertEqual(viewer.fact_page(db, {'after': ['0']})['container_latest'], 3, 'without a container: over all')
+        db.execute('DELETE FROM facts')  # what retention does; ids are never given again
+        emptied = viewer.fact_page(db, {'container': ['box'], 'after': ['0']})
+        self.assertEqual((emptied['container_latest'], emptied['latest']), (0, 3))
 
     def test_no_facts_table_is_said_and_any_other_failure_is_raised(self):
         db = sqlite3.connect(':memory:')

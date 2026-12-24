@@ -91,7 +91,7 @@ try:
 except IncompleteEvidenceError as error:
     files = error.files
     for name, source in error.status.get("sources", {}).items():
-        print(name, source["state"], source["reason"], source["progress"])
+        print(name, source["state"], source["reason"], source["detail"], source["progress"])
 ```
 
 `collect_timeout_seconds` (default 60) is the limit for each source. The status is also kept in
@@ -106,14 +106,26 @@ except IncompleteEvidenceError as error:
 - `progress`: the cursor, and the pages and rows read by this export.
 - `recorder_gaps` (process events): losses the recorder itself reported.
 
-Calling it again continues process events from the saved cursor and reads facts from the start. Neither is
-stored twice.
+Calling it again continues both sources from their saved cursors, and stores nothing twice. A fact page and
+its cursor are saved together.
+
+A reset or an unusable cursor does not clear by retrying:
+
+- `events_source_reset`, `facts_source_reset`: the VM's `runtime.db` was replaced.
+- `events_checkpoint_corrupt`, `facts_checkpoint_corrupt`: the saved cursor is unusable. It is not guessed
+  or repaired.
+
+What to do: the facts and events the VM's `runtime.db` holds are still in the downloaded copy
+(`error.files["runtime_db"]`), so read them there. For an export that can complete, start a fresh sandbox:
+it starts clean.
 
 - **File facts are only in `runtime.db`.** `evidence.db` keeps network and DNS facts; `read_by_kind` and
   `stored_in` give the counts and the place. The export is incomplete if the `runtime.db` copy ends before
   either boundary.
 - **Old facts are removed in the VM** after 14 days, or beyond the newest 50,000 per container. Facts removed
-  before an export are not reported as missing, so export long runs in time.
+  before an export are not reported as missing, so export long runs in time. If all of a container's facts are
+  removed between two exports, the second reports `facts_removed_by_retention` with state `unknown`: facts it
+  never read may be among them, and they are not in `runtime.db` either.
 - A workload that keeps changing the same facts may never reach the end of the list. Stop it before exporting.
 
 ## Claude session and tool IDs
