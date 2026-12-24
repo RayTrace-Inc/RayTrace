@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from raytrace_adapters import wrap_modal
+from raytrace_adapters import IncompleteEvidenceError, wrap_modal
 from live_verify_claude_repo import make_demo_repo, resolve_claude_env
 
 
@@ -72,7 +72,14 @@ def main() -> None:
         print(f"[Modal] Outer git status: {diff['status_lines']}", flush=True)
 
         print(f"[Modal] Merging gVisor events and pulling evidence.db into {out_dir}...", flush=True)
-        files = rt.pull_evidence_db(out_dir, settle_seconds=2.0)
+        try:
+            files = rt.pull_evidence_db(out_dir, settle_seconds=2.0)
+        except IncompleteEvidenceError as error:
+            reasons = ", ".join(error.status.get("incomplete_reasons") or []) or "none given"
+            print(f"[Modal] Evidence is incomplete: {reasons}", flush=True)
+            for k, p in error.files.items():
+                print(f"  saved {k}: {p}", flush=True)
+            raise SystemExit(1) from error
         for k, p in files.items():
             print(f"  saved {k}: {p} ({p.stat().st_size} bytes)", flush=True)
 

@@ -55,7 +55,7 @@ finally:
 
 ```python
 import modal
-from raytrace_adapters import wrap_modal
+from raytrace_adapters import IncompleteEvidenceError, wrap_modal
 
 app = modal.App.lookup("raytrace-demo", create_if_missing=True)
 img = modal.Image.debian_slim().apt_install("curl", "git", "ca-certificates")
@@ -66,6 +66,10 @@ try:
     rt.enable_dashboard_capture(sandbox_name="modal-demo")
     rt.run_claude("Fix the failing tests and run unittest to verify.")
     rt.pull_evidence_db("./out/modal-evidence")
+except IncompleteEvidenceError as error:
+    print("Evidence is incomplete:", error.status.get("incomplete_reasons"))
+    print("Saved files:", *error.files.values())
+    raise SystemExit(1)
 finally:
     sbx.terminate()
 ```
