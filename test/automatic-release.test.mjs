@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { nextVersion, prepareRelease, releaseBump } from '../.github/scripts/prepare-npm-release.mjs';
+import { nextVersion, prepareRelease, previousReleaseTag, releaseBump } from '../.github/scripts/prepare-npm-release.mjs';
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'raytrace-release-'));
@@ -103,6 +103,20 @@ test('a version another release took first is passed over', t => {
       if (old[index] === undefined) delete process.env[name]; else process.env[name] = old[index];
     }
   }
+});
+
+test('release notes start from the release before, though its tag is not on main', t => {
+  const f = fixture(t);
+  const previous = (tag, prefix) => previousReleaseTag({ cwd: f.cwd, tag, prefix });
+  prepareRelease({ cwd: f.cwd, prNumber: 1, bump: 'patch' });
+  assert.equal(previous('v0.13.1'), '', 'the first release has nothing before it');
+  prepareRelease({ cwd: f.cwd, prNumber: 2, bump: 'patch' });
+  assert.equal(previous('v0.13.2'), 'v0.13.1');
+  // By version, not by text: 0.13.10 comes after 0.13.9. Prereleases and SDK tags are not CLI releases.
+  for (const tag of ['v0.13.9', 'v0.13.10', 'v0.14.0-rc.1', 'sdk-v0.13.11', 'sdk-v0.2.9', 'sdk-v0.2.10']) f.git('-c', 'tag.gpgsign=false', 'tag', tag);
+  assert.equal(previous('v0.13.11'), 'v0.13.10');
+  assert.equal(previous('v0.13.10'), 'v0.13.9', 'a rerun for an older release ignores newer ones');
+  assert.equal(previous('sdk-v0.2.11', 'sdk-v'), 'sdk-v0.2.10');
 });
 
 test('the next version', () => {
