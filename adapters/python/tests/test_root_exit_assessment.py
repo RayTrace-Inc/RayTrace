@@ -4,7 +4,7 @@ import json
 import unittest
 from dataclasses import asdict
 
-from raytrace_adapters import UnknownClaim, EvidenceBundle, ExecEvent, ProcessExit
+from raytrace_adapters import Discrepancy, UnknownClaim, EvidenceBundle, ExecEvent, ProcessExit
 
 
 def event(pid, parent, start, call="run"):
@@ -106,6 +106,15 @@ class RootExitAssessmentTests(unittest.TestCase):
         for call in ("run", "other"):
             self.assertIsInstance(evidence.verify_claim(call, 0), UnknownClaim)
             self.assertEqual(evidence.exits_for_call(call), [])
+
+    def test_marker_set_by_env_is_not_a_second_call(self):
+        # `env RAYTRACE_CALL_ID=run sh` execs twice in one process, unmarked first.
+        evidence = bundle([event(10, 0, "100", None), event(10, 0, "100")],
+                          [exited(10, "100", 7)])
+        self.assertEqual(evidence.assess_exits("run").root_status, "failed")
+        for verdict in (evidence.verify_claim("run", 0), evidence.verify_process_claim("run", 10, 0)):
+            self.assertIsInstance(verdict, Discrepancy)
+            self.assertEqual(verdict.observed_exit_codes, [7])
 
     def test_unhealthy_and_tampered_bundle_cannot_verify_root(self):
         for evidence in (bundle([event(10, 0, "100")], [exited(10, "100", 0)], healthy=False),
