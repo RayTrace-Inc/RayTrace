@@ -21,6 +21,18 @@ export function nextVersion(version, bump) {
   return bump === 'major' ? `${major + 1}.0.0` : bump === 'minor' ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`;
 }
 
+/** The highest stable release below `tag` with the same prefix (`v` or `sdk-v`), or '' for the first one.
+ *
+ * GitHub's generated notes start from the last tag on main unless told otherwise.
+ * Release tags are not on main, so every release would list all changes since v0.13.1. */
+export function previousReleaseTag({ cwd, tag, prefix = 'v' }) {
+  const version = tag.slice(prefix.length);
+  return execFileSync('git', ['tag', '--list', `${prefix}*`], { cwd, encoding: 'utf8' }).split('\n')
+    .filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length))
+    .filter((other) => /^\d/.test(other) && STABLE.test(other) && newer(other, version) < 0)
+    .sort(newer).map((other) => prefix + other).at(-1) ?? '';
+}
+
 // A release is a tag and nothing else. The version commit sits on top of main
 // and is reachable only from its tag: main takes changes through pull requests
 // alone (the "Protect main" ruleset), so nothing here pushes to it. The
@@ -79,7 +91,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `PR #${pr.number}: release skipped by label.\n`);
   } else {
     const result = prepareRelease({ cwd: process.cwd(), prNumber: pr.number, bump });
-    appendFileSync(process.env.GITHUB_OUTPUT, `tag=${result.tag}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `tag=${result.tag}\nprevious=${previousReleaseTag({ cwd: process.cwd(), tag: result.tag })}\n`);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `PR #${pr.number}: ${result.reused ? 'reusing' : 'created'} ${result.tag} (${bump}).\n`);
   }
 }

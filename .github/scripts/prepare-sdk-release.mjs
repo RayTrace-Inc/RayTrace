@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { nextVersion, releaseBump } from './prepare-npm-release.mjs';
+import { nextVersion, previousReleaseTag, releaseBump } from './prepare-npm-release.mjs';
 
 // The SDK counterpart of prepare-npm-release.mjs: a PR merged into main that
 // changes sdk/ gets the next sdk-vX.Y.Z tag. As for the CLI, the release is a
@@ -81,7 +81,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `PR #${pr.number}: SDK release skipped by label.\n`);
   } else {
     const result = prepareSdkRelease({ cwd: process.cwd(), prNumber: pr.number, bump });
-    appendFileSync(process.env.GITHUB_OUTPUT, `tag=${result.tag}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `tag=${result.tag}\nprevious=${previousReleaseTag({ cwd: process.cwd(), tag: result.tag, prefix: 'sdk-v' })}\n`);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `PR #${pr.number}: ${result.reused ? 'reusing' : 'created'} ${result.tag} (${bump}).\n`);
   }
 }
