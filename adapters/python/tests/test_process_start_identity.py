@@ -397,6 +397,31 @@ class TestProcessStartIdentity(unittest.TestCase):
         self.assertEqual(bundle.identity_status_for_call("call_partial"), "partial_unknown_identity")
         self.assertIsInstance(bundle.verify_claim("call_partial", 0), UnknownClaim)
 
+    def test_marker_set_by_env_keeps_the_exit_but_two_markers_do_not(self) -> None:
+        start = "1794866886430553658"
+
+        def events(first_markers: dict, code: int) -> list[tuple[str, dict]]:
+            # `env RAYTRACE_CALL_ID=tool-A sh -c ...` execs twice in one process.
+            base = {"source": "gvisor_seccheck", "pid": 30, "ppid": 20, "process_start_ns": start}
+            return [
+                ("exec_succeeded", {**base, "executable": "/usr/bin/env", "argv": ["env", "sh"],
+                                    "markers": first_markers, "timestamp_ns": "100"}),
+                ("exec_succeeded", {**base, "executable": "/bin/sh", "argv": ["sh", "-c", "npm test"],
+                                    "markers": {"RAYTRACE_CALL_ID": "tool-A"}, "timestamp_ns": "110"}),
+                ("process_exit", {**base, "process_name": "sh", "exit_code": code, "timestamp_ns": "120"}),
+            ]
+
+        failed = self._parse(events({}, 7))
+        self.assertEqual(failed.exits_for_call("tool-A"), [7])
+        self.assertIsInstance(failed.verify_claim("tool-A", 0), Discrepancy)
+        self.assertIsNone(self._parse(events({}, 0)).verify_claim("tool-A", 0))
+
+        conflicting = self._parse(events({"RAYTRACE_CALL_ID": "tool-B"}, 7))
+        for call_id in ("tool-A", "tool-B"):
+            self.assertEqual(conflicting.identity_status_for_call(call_id), "ambiguous_call_marker")
+            self.assertEqual(conflicting.exits_for_call(call_id), [])
+            self.assertIsInstance(conflicting.verify_claim(call_id, 0), UnknownClaim)
+
     def test_concurrent_commands_and_export_reload_precision(self) -> None:
         s1 = "1794866886430553658"
         s2 = "1794866886430553659"

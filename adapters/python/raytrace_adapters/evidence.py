@@ -312,7 +312,9 @@ class EvidenceBundle:
         if not identities:
             return [], "unknown_missing_exec_start"
         # A re-exec with another marker cannot transfer a verdict across calls.
-        other = {_process_identity(e) for e in self.execs if e.call_id != call_id}
+        # One with no marker names no other call: `env RAYTRACE_CALL_ID=x cmd`
+        # records an unmarked `env` before the same process becomes `cmd`.
+        other = {_process_identity(e) for e in self.execs if e.call_id and e.call_id != call_id}
         shared = identities.keys() & other
         pids = {pid for pid, _ in identities}
         matched = []
@@ -454,7 +456,7 @@ class EvidenceBundle:
         # A PID/start-time pair is a process, even across re-exec. If another
         # call marker is seen on it, attribution is ambiguous for both calls.
         identities -= {_process_identity(event) for event in self.execs
-                       if event.call_id != call_id}
+                       if event.call_id and event.call_id != call_id}
         matched, _ = self._matched_exits(call_id)
         observed = tuple(matched)
         roots = {_process_identity(event) for event in call_execs if event.ppid == 0}
@@ -529,7 +531,7 @@ class EvidenceBundle:
         identities = {_process_identity(event) for event in self.execs
                       if event.call_id == call_id and event.pid == pid
                       and event.process_start_ns is not None}
-        other = {_process_identity(event) for event in self.execs if event.call_id != call_id}
+        other = {_process_identity(event) for event in self.execs if event.call_id and event.call_id != call_id}
         observed = []
         if len(identities) == 1 and not identities & other and self.collector_healthy and self.verify_integrity():
             matched, _ = self._matched_exits(call_id)
