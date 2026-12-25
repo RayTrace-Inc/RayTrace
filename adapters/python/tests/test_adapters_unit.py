@@ -1,6 +1,7 @@
 """Offline unit tests for raytrace_adapters (evidence parsing, integrity, lie detection, Modal guard)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import sqlite3
 import tempfile
@@ -152,6 +153,14 @@ class TestRayTraceAdapters(unittest.TestCase):
         clean = ExecEvent(12, None, "clean", "sess1", "/bin/sh", ["sh", "-c", "true"])
         exits = [ProcessExit(11, "sh", 7, None), ProcessExit(10, "sh", 0, None),
                  ProcessExit(12, "sh", 0, None)]
+
+        # On lifetime-aware adapters, supply the same start on both sides
+        # of each join. This fixture tests attribution, not missing identity.
+        if hasattr(wrapper, "process_start_ns"):
+            starts = {10: "100", 11: "200", 12: "300"}
+            wrapper, child, clean = (replace(e, process_start_ns=starts[e.pid])
+                                     for e in (wrapper, child, clean))
+            exits = [replace(e, process_start_ns=starts[e.pid]) for e in exits]
 
         # The wrapper's initial exec was missing in older recordings. Adding it
         # must not suppress a child failure or leak exits into a different call.
