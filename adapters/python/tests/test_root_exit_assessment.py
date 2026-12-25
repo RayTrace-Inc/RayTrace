@@ -4,7 +4,7 @@ import json
 import unittest
 from dataclasses import asdict
 
-from raytrace_adapters import EvidenceBundle, ExecEvent, ProcessExit
+from raytrace_adapters import UnknownClaim, EvidenceBundle, ExecEvent, ProcessExit
 
 
 def event(pid, parent, start, call="run"):
@@ -71,17 +71,41 @@ class RootExitAssessmentTests(unittest.TestCase):
         self.assertIsNone(evidence.verify_process_claim("run", 10, 0))
         self.assertIsNotNone(evidence.verify_process_claim("run", 11, 0))
 
-    def test_legacy_hash_and_call_verification_unchanged(self):
+    def test_legacy_hash_unchanged_and_claim_unknown(self):
         evidence = bundle([event(10, 0, None)], [exited(10, None, 3)])
         original = evidence.canonical_payload()
-        original["execs"] = [{k: v for k, v in asdict(x).items() if k != "process_start_ns"}
+        original["execs"] = [{k: v for k, v in asdict(x).items() if k not in {"process_start_ns", "start_time_source", "start_time_clock", "start_time_unit", "lifetime_id"}}
                              for x in evidence.execs]
-        original["exits"] = [{k: v for k, v in asdict(x).items() if k != "process_start_ns"}
+        original["exits"] = [{k: v for k, v in asdict(x).items() if k not in {"process_start_ns", "start_time_source", "start_time_clock", "start_time_unit", "lifetime_id"}}
                              for x in evidence.exits]
         digest = hashlib.sha256(json.dumps(original, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self.assertEqual(evidence.bundle_sha256, digest)
-        self.assertIsNone(evidence.verify_claim("run", 3))
+        self.assertIsInstance(evidence.verify_claim("run", 3), UnknownClaim)
         self.assertEqual(evidence.assess_exits("run", 3).root_status, "unknown")
+
+    def test_missing_root_cannot_inherit_reused_pid_or_child_success(self):
+        for start in ("100", None):
+            evidence = bundle([event(10, 0, start), event(11, 10, "200"),
+                               event(10, 0, "300", "other")],
+                              [exited(10, "300", 0), exited(11, "200", 0)])
+            self.assertIsInstance(evidence.verify_claim("run", 0), UnknownClaim)
+            self.assertIsNone(evidence.verify_claim("other", 0))
+            self.assertEqual(evidence.exits_for_call("run"), [0])
+
+    def test_clock_mismatch_blocks_root_and_process_verification(self):
+        from dataclasses import replace
+        evidence = bundle([replace(event(10, 0, "100"), start_time_clock="realtime")],
+                          [replace(exited(10, "100", 0), start_time_clock="monotonic")])
+        self.assertIsInstance(evidence.verify_claim("run", 0), UnknownClaim)
+        self.assertIsInstance(evidence.verify_process_claim("run", 10, 0), UnknownClaim)
+        self.assertEqual(evidence.exits_for_call("run"), [])
+
+    def test_shared_identity_cannot_verify_two_markers(self):
+        evidence = bundle([event(10, 0, "100"), event(10, 0, "100", "other")],
+                          [exited(10, "100", 0)])
+        for call in ("run", "other"):
+            self.assertIsInstance(evidence.verify_claim(call, 0), UnknownClaim)
+            self.assertEqual(evidence.exits_for_call(call), [])
 
     def test_unhealthy_and_tampered_bundle_cannot_verify_root(self):
         for evidence in (bundle([event(10, 0, "100")], [exited(10, "100", 0)], healthy=False),

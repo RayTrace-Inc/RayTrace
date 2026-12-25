@@ -87,6 +87,29 @@ The recorder checks the resolved Node executable. Setup migrates the adapter’s
 old Node symlink to a regular executable. Custom images need Node 22 or later
 resolving to `/usr/local/bin/node` or `/usr/bin/node` for managed capture.
 
+## Process start identity (E2B and Modal)
+
+Both E2B and Modal `runtime="vm"` run the same gVisor `collector.py` recorder and expose
+optional process start identity on `ExecEvent` and `ProcessExit`:
+
+| Provider | Start-time field | Source | Clock | Unit |
+|---|---|---|---|---|
+| **E2B** (`provider="e2b"`) | `process_start_ns` | `gvisor_seccheck.thread_group_start_time` | `realtime` | `ns` |
+| **Modal VM** (`provider="modal_vm"`) | `process_start_ns` | `gvisor_seccheck.thread_group_start_time` | `realtime` | `ns` |
+
+- `process_start_ns` is stored as a decimal string so 64-bit nanosecond values keep exact
+  precision across `to_json()` and `EvidenceBundle.from_json()`.
+- `lifetime_id` scopes identity to `provider:sandbox_id:session_id:container_id:pid:process_start_ns`.
+- `exits_for_call()` joins strictly on `(pid, process_start_ns)` (and rejects incompatible
+  known clocks). Missing, zero, or invalid start times stay `None` and are never inferred
+  from event timestamps or PID alone; `identity_status_for_call()` reports
+  `unknown_missing_exec_start`, `ambiguous_exit_missing_start`, `ambiguous_clock_mismatch`,
+  or `partial_unknown_identity`.
+- Legacy bundles without these optional fields remain readable and retain their original
+  SHA-256 digests (`canonical_payload()` omits unset optional identity fields).
+- When `source` is not `"gvisor_seccheck"` and no explicit `start_time_source` /
+  `start_time_clock` is present, those fields are recorded as `"unknown"`.
+
 ## Root and child exit claims
 
 `assess_exits(call_id, launcher_exit_code=receipt.exit_code)` distinguishes the
@@ -103,23 +126,24 @@ receipt = rt.exec("exec /bin/sh -c 'git status >/dev/null 2>&1 || true'")
 bundle = rt.collect_evidence()
 assessment = bundle.assess_exits(receipt.call_id, receipt.exit_code)
 print(assessment.root_status, assessment.failed_children)
-# Explicit root claims require a verified root; unknown is a discrepancy.
+# Explicit root claims require a verified root; missing evidence returns UnknownClaim.
 print(bundle.verify_root_claim(receipt.call_id, 0))
 ```
 
-For a known root, `verify_claim(call_id, code)` compares its exit code. When
-root evidence is unavailable, the default retains the historical conservative
-call-level comparison for compatibility. Use `verify_root_claim(call_id, code)` to require verified root evidence,
-`verify_call_claim(call_id, code)` to always use the historical comparison, or
-`verify_process_claim(call_id, pid, code)` to check one specific, unambiguous recorded process.
+When a boundary exec is present, `verify_claim(call_id, code)` checks only
+the root. A successful wrapper can have failed children. Inspect
+`assessment.failed_children` or use `verify_process_claim` for a specific test.
+Without a boundary exec, the default uses `verify_call_claim` across matched
+exits. Use `verify_root_claim` to require a root. Verification returns `None`
+for a match, `Discrepancy` for a contradiction, or `UnknownClaim` when the
+evidence cannot establish the result. Legacy bundles remain readable.
 For a managed session, use individual tool IDs as described above. Ordinary
 launches without a recorded boundary exec may have no verifiable root; explicitly
 re-executing the shell is one way to record it.
 
 New bundles include `process_start_ns` when the collector provides it; that
 field is included in the integrity hash. Existing records without it retain
-their original canonical representation and hash. `exits_for_call()` keeps its
-historical call-level list for existing consumers.
+their original canonical representation and hash. `exits_for_call()` returns only exits with matching lifetimes.
 
 ## Tests
 
