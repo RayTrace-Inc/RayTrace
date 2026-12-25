@@ -98,3 +98,43 @@ test('a restart and the next run cannot extend an earlier watch',()=>{
  assert.equal(second.history,'gaps_detected');
  assert.equal(second.watch.endedAt,1000);
 });
+
+// Stopping a sandbox writes its close event and its stream's end at the same moment.
+// Each is converted to this machine's clock on its own, so they can differ by some ms.
+const stopped={...stream,ended_ms:1000};
+const closeAt=(at,extra={})=>({kind:'collector_disconnected',event_id:'close',recorded_at_ms:at,source_instance_id:'boot',source_connection_id:'conn',...extra});
+const watchOf=(events,extra={})=>sample({streams:[stopped],throughWatchEnd:true,events,...extra}).watch;
+for(const [where,at] of [['at',1000],['just before',999],['well before',981],['just after',1001]])
+ test(`the close that ends a watch is no problem inside it (${where} the stream end)`,()=>{
+  assert.deepEqual(watchOf([closeAt(at)]),{endedAt:1000,issues:[],history:'no_known_gaps'});
+ });
+for(const [where,at] of [['at',1000],['just before',999],['just after',1001]])
+ test(`a stopped collector leaves the watch unknown (${where} the stream end)`,()=>{
+  const watch=watchOf([closeAt(at,{reason:'collector stopped'})]);
+  assert.equal(watch.history,'unknown');
+  assert.deepEqual(watch.issues.map(i=>i.reason),['collector_disconnected']);
+ });
+test('gaps and errors still count in a watch that ends with its own close',()=>{
+ const gap={kind:'collection_gap',event_id:'gap',recorded_at_ms:990,gap_from_ms:900,dropped_delta:1};
+ assert.equal(watchOf([gap,closeAt(1000)]).history,'gaps_detected');
+ assert.deepEqual(watchOf([gap,closeAt(1000)]).issues.map(i=>i.eventId),['gap']);
+ assert.equal(watchOf([{kind:'collection_error',recorded_at_ms:1000,source_instance_id:'boot',source_connection_id:'conn'},closeAt(1000)]).history,'gaps_detected');
+});
+test('any close other than the one that ends the watch still leaves it unknown',()=>{
+ // Same time as the end, but another connection, another collector, or no identity at all.
+ for(const other of [{source_connection_id:'other'},{source_instance_id:'other'},{source_connection_id:undefined},{source_instance_id:undefined}])
+  assert.equal(watchOf([closeAt(1000,other)]).history,'unknown',JSON.stringify(other));
+ // Two streams saw the finish; the first closed before the watch ended.
+ const earlier={...stream,id:'earlier',ended_ms:900,heartbeat_ms:900};
+ const watch=watchOf([closeAt(900,{event_id:'early',source_connection_id:'earlier'}),closeAt(1000)],{streams:[earlier,stopped]});
+ assert.equal(watch.history,'unknown');
+ assert.deepEqual(watch.issues.map(i=>i.eventId),['early']);
+});
+test('a close is only passed over by the watch it ends',()=>{
+ // The plain interval, and a run the stream closed during, still report it.
+ assert.equal(sample({streams:[stopped],events:[closeAt(700)]}).history,'unknown');
+ assert.equal(sample({streams:[stopped],until:1000,events:[closeAt(1000)]}).history,'unknown');
+ assert.equal(sample({streams:[{...stopped,ended_ms:700,heartbeat_ms:700}],throughWatchEnd:true,events:[closeAt(700)]}).run.history,'unknown');
+ // Not read past the end yet: still unknown, for that reason alone.
+ assert.deepEqual(watchOf([closeAt(1000)],{checkpoints:[{...checkpoint,forwarded_through_ms:990}]}),{endedAt:1000,issues:[],history:'unknown'});
+});

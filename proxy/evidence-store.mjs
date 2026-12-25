@@ -752,8 +752,17 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         const previous=q('SELECT body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId,sourceId);
         const before=previous?JSON.parse(previous.body_json):{};
         coverage={...coverage,forwarded_through_ms:Math.max(before.forwarded_through_ms??0,coverage?.forwarded_through_ms??0)||null};
-        for (const stream of coverage?.streams ?? []) q(`INSERT INTO runtime_capture_streams VALUES(?,?,?)
-          ON CONFLICT(id) DO UPDATE SET body_json=excluded.body_json`).run(`${containerId}:${stream.collector_id}:${stream.id}`, containerId, JSON.stringify({...stream,session_id:projectId}));
+        for (const reported of coverage?.streams ?? []) {
+          const id=`${containerId}:${reported.collector_id}:${reported.id}`;
+          const saved=fromJson(q('SELECT body_json FROM runtime_capture_streams WHERE id=?').get(id)?.body_json);
+          // Each poll converts a stream's times with the clock estimate of that moment.
+          // Once it has ended they are history: a later estimate must not move them.
+          // All three stay together, since an ended stream's heartbeat is its end.
+          const stream=saved?.ended_ms!=null && saved.clock_measured
+            ? {...reported,started_ms:saved.started_ms,ended_ms:saved.ended_ms,heartbeat_ms:saved.heartbeat_ms,clock_measured:true} : reported;
+          q(`INSERT INTO runtime_capture_streams VALUES(?,?,?)
+          ON CONFLICT(id) DO UPDATE SET body_json=excluded.body_json`).run(id, containerId, JSON.stringify({...stream,session_id:projectId}));
+        }
         q(`INSERT INTO runtime_capture_checkpoints VALUES(?,?,?,?) ON CONFLICT(sandbox_id,source_id)
           DO UPDATE SET cursor=excluded.cursor,body_json=excluded.body_json`).run(containerId, sourceId, cursor, JSON.stringify(coverage));
       });
