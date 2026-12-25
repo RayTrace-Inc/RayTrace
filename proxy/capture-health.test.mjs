@@ -46,26 +46,26 @@ test('post-agent watch checks its actual end and preserves post-finish gaps',()=
  const ended={...stream,ended_ms:1000};
  const clean=sample({streams:[ended],throughWatchEnd:true});
  assert.deepEqual(clean.checkedInterval,{from:200,until:1000});
- assert.deepEqual(clean.watch,{endedAt:1000,history:'no_known_gaps'});
+ assert.deepEqual(clean.watch,{endedAt:1000,issues:[],history:'no_known_gaps'});
  assert.deepEqual(clean.run,{history:'no_known_gaps'});
  assert.equal(clean.history,'no_known_gaps');
  const gap=sample({streams:[ended],throughWatchEnd:true,events:[
   {kind:'collection_gap',event_id:'gap-after',recorded_at_ms:900,gap_from_ms:850,dropped_delta:1}
  ]});
- assert.equal(gap.history,'gaps_detected');
+ assert.equal(gap.history,'no_known_gaps');
  assert.equal(gap.watch.history,'gaps_detected');
  assert.equal(gap.run.history,'no_known_gaps');
- assert.equal(gap.issues[0].eventId,'gap-after');
+ assert.equal(gap.watch.issues[0].eventId,'gap-after');
 });
 test('early shutdown and absent health cannot produce a clean watch',()=>{
  const early=sample({streams:[{...stream,ended_ms:700,heartbeat_ms:700}],throughWatchEnd:true});
  assert.equal(early.watch.history,'unknown');
  assert.equal(early.history,'unknown');
  const absent=sample({streams:[],checkpoints:[],throughWatchEnd:true});
- assert.deepEqual(absent.watch,{endedAt:null,history:'unknown'});
+ assert.deepEqual(absent.watch,{endedAt:null,issues:[],history:'unknown'});
  assert.equal(absent.history,'unknown');
  const open=sample({throughWatchEnd:true});
- assert.equal(open.history,'unknown');
+ assert.equal(open.history,'no_known_gaps');
  assert.equal(open.watch.history,'unknown');
  assert.equal(open.run.history,'no_known_gaps');
 });
@@ -73,7 +73,7 @@ test('open watch stays unknown for unrelated later gaps and surfaces in-window g
  const reusedLaterGap=sample({throughWatchEnd:true,events:[
   {kind:'collection_gap',event_id:'gap-reused-later',recorded_at_ms:900,gap_from_ms:850,dropped_delta:1}
  ]});
- assert.equal(reusedLaterGap.history,'unknown');
+ assert.equal(reusedLaterGap.history,'no_known_gaps');
  assert.equal(reusedLaterGap.watch.history,'unknown');
  assert.equal(reusedLaterGap.run.history,'no_known_gaps');
  assert.deepEqual(reusedLaterGap.issues,[]);
@@ -85,4 +85,16 @@ test('open watch stays unknown for unrelated later gaps and surfaces in-window g
  assert.equal(inWindowGap.run.history,'gaps_detected');
  assert.equal(inWindowGap.watch.history,'unknown');
  assert.deepEqual(inWindowGap.issues.map(i=>i.eventId),['gap-in-run']);
+});
+
+test('a restart and the next run cannot extend an earlier watch',()=>{
+ const streams=[{...stream,ended_ms:1000},{...stream,started_ms:1200,ended_ms:1600}];
+ const events=[{kind:'collection_error',recorded_at_ms:900}];
+ const first=sample({throughWatchEnd:true,streams,events,nextRunAt:900});
+ assert.equal(first.watch.endedAt,900);
+ assert.equal(first.watch.history,'no_known_gaps');
+ assert.deepEqual(first.issues,[]);
+ const second=sample({throughWatchEnd:true,streams,events,since:900,until:950});
+ assert.equal(second.history,'gaps_detected');
+ assert.equal(second.watch.endedAt,1000);
 });

@@ -79,6 +79,6 @@ The `trace` object contains:
 | `egress_policy_error` | The error message when an egress policy file exists but cannot be parsed, so the run was judged by no policy. Omitted otherwise. |
 | `call_verifications` | Recorded verification information for tool calls. |
 
-For `capture_health`, `run.history` checks only the agent interval. `history` checks the full interval through a recorded watch end when one exists. `watch.history` checks only the period after agent finish. While a stream remains open, sessionless gap events after the agent finishes are not attributed to an individual run (follow-up: explicit per-run watch boundaries); an open watch stays `unknown` unless a gap falls within the checked window.
+For `capture_health`, `history`, `issues` and `run.history` describe only the agent interval. `watch.history` and `watch.issues` describe the period after finish through the end of the recording active at finish, excluding the next run. Times are milliseconds. When another run starts first, `watch.endedAt` is its start and `checkedInterval.until` is the preceding millisecond. Missing, open or empty watch intervals stay unknown.
 
 The arrays are empty when their source data is unavailable. Individual event and request fields may be omitted if they were not recorded; consumers should tolerate additional fields and missing optional data.

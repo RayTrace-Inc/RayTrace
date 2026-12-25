@@ -46,6 +46,14 @@ test('export checks health through a recorded post-agent watch end', async t => 
   const [trace] = await readTraces(store, { includeHistory: true });
   const exported = JSON.parse(formatTraceJson(trace));
   assert.equal(exported.trace.capture_health.checkedInterval.until, start + 2000);
-  assert.deepEqual(exported.trace.capture_health.watch, { endedAt: start + 2000, history: 'no_known_gaps' });
+  assert.deepEqual(exported.trace.capture_health.watch, { endedAt: start + 2000, issues: [], history: 'no_known_gaps' });
   assert.deepEqual(exported.trace.capture_health.run, { history: 'no_known_gaps' });
+  store.recordExchange({ span_id:'second-ex', trace_id:'second-turn', session_id:session,
+    provider:'openai', route:'/v1/responses', method:'POST', timestamp:new Date(start+1500).toISOString(),
+    completed_at:new Date(start+1800).toISOString(),
+    request:{payload:{input:[{type:'message',role:'user',content:'Second'}]}},
+    response:{status:200,payload:{output:[]}} });
+  const [first]=await readTraces(store,{turnId:trace.id});
+  assert.equal(first.captureHealth.watch.endedAt,start+1500);
+  assert.equal(first.captureHealth.checkedInterval.until,start+1499);
 });

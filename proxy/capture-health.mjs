@@ -4,19 +4,33 @@ export const sourceStreamId = (sandbox, raw) => raw?.source_instance_id && raw?.
   ? `gvisor:${sandbox}:${raw.source_instance_id}:${raw.source_connection_id}` : `gvisor:${sandbox}`;
 const GAP_KINDS = ['collection_gap','collection_error','hook_state_reset'];
 const inWindow = (e, from, to) => Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to;
-export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false}) {
+export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false,nextRunAt=null}) {
   const applicable = isSandboxSessionId(sessionId);
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
   if(!applicable) return base;
-  const from=Number(since), runEnd=Number(until);
-  const ended=streams.length>0 && streams.every(s=>Number.isFinite(s.ended_ms));
-  const watchEnd=ended?Math.max(...streams.map(s=>s.ended_ms)):null;
-  const openWatch=throughWatchEnd && watchEnd===null && streams.some(s=>!Number.isFinite(s.ended_ms));
-  const to=throughWatchEnd && Number.isFinite(runEnd) && watchEnd!==null && watchEnd>runEnd?watchEnd:runEnd;
+  const from=Number(since), to=Number(until);
+  const scoped=events.filter(e=>!e.session_id || e.session_id===sessionId);
   if(throughWatchEnd) {
-    base.checkedInterval={from:Number.isFinite(from)?from:null,until:Number.isFinite(to)?to:null};
-    base.run={history:'unknown'};
-    base.watch={endedAt:watchEnd,history:'unknown'};
+    const interval = {sessionId,streams,checkpoints,events:scoped,now};
+    const run = captureHealth({...interval,since,until});
+    // Only streams observing this finish can establish its watch. A later
+    // restart in the same project must never extend a previous recording.
+    const active=streams.filter(s=>s.started_ms<=to && (s.ended_ms??Infinity)>=to);
+    const stop=active.length ? Math.max(...active.map(s=>s.ended_ms??Infinity)) : Infinity;
+    const next=Number.isFinite(nextRunAt) ? nextRunAt : Infinity;
+    const end=active.length ? Math.min(stop,next) : Infinity;
+    const endedAt=Number.isFinite(end) ? end : null;
+    const watch={endedAt,history:'unknown',issues:[]};
+    // The next run owns its first millisecond. Agent finish belongs to the run.
+    const last=end===next ? end-1 : end;
+    if(Number.isFinite(from) && from<=to && endedAt!==null && last>to) {
+      const result=captureHealth({...interval,since:to+1,until:last});
+      watch.history=result.history;
+      watch.issues=result.issues;
+    }
+    return {...run,run:{history:run.history},watch,
+      checkedInterval:{from:Number.isFinite(from)?from:null,
+        until:Number.isFinite(to)?(endedAt===null?to:Math.max(to,last)):null}};
   }
   const latest=[...checkpoints].sort((a,b)=>(b.checked_at_ms??0)-(a.checked_at_ms??0))[0];
   const current=streams.filter(s=>s.collector_id===latest?.source_instance_id && !s.ended_ms);
@@ -30,11 +44,10 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.some(s=>!s.ended_ms) && latest?.source_instance_id) base.live='not_reporting';
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
-  const scoped=events.filter(e=>!e.session_id || e.session_id===sessionId);
   const markers=scoped.filter(e=>inWindow(e,from,to));
   base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
   if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
-  else if(!openWatch) {
+  else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
     // Every stream overlapping the interval must be forwarded through its
     // portion, not just streams that cover the entire interval.
@@ -44,9 +57,5 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
       checkpoints.some(c=>c.source_instance_id===s.collector_id && Number(c.forwarded_through_ms)>=Math.min(to,s.ended_ms??Infinity)));
     if(synced && !markers.some(e=>e.kind==='collector_disconnected')) base.history='no_known_gaps';
   }
-  if(base.run && Number.isFinite(runEnd))
-    base.run.history=captureHealth({sessionId,streams,checkpoints,events:scoped,since:from,until:runEnd,now}).history;
-  if(base.watch && watchEnd!==null && Number.isFinite(runEnd) && watchEnd>=runEnd)
-    base.watch.history=captureHealth({sessionId,streams,checkpoints,events:scoped,since:runEnd,until:watchEnd,now}).history;
   return base;
 }
