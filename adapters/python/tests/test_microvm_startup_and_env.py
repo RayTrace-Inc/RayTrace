@@ -38,6 +38,16 @@ class _EnvTransport:
 
 
 class TestMicroVMStartupAndEnv(unittest.TestCase):
+    def test_builtin_exec_forwards_command_as_one_argument(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrapped = True
+        command = """printf '%s' '$HOME'; false"""
+        sb.exec(command, call_id="builtin")
+        argv = shlex.split(tr.commands[-1])
+        self.assertEqual(argv[-7:], ["/bin/sh", "-c", 'exec "$@"', "sh", "/bin/sh", "-c", command])
+        self.assertIn("RAYTRACE_CALL_ID=builtin", argv)
+
     def test_concurrent_cold_start_runs_each_bootstrap_stage_exactly_once(self) -> None:
         tr = _EnvTransport()
         sb = RayTraceSandbox(tr)
