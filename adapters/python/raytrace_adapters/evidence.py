@@ -290,7 +290,9 @@ class EvidenceBundle:
         if not identities:
             return [], "unknown_missing_exec_start"
         # A re-exec with another marker cannot transfer a verdict across calls.
-        other = {_process_identity(e) for e in self.execs if e.call_id != call_id}
+        # One with no marker names no other call: `env RAYTRACE_CALL_ID=x cmd`
+        # records an unmarked `env` before the same process becomes `cmd`.
+        other = {_process_identity(e) for e in self.execs if e.call_id and e.call_id != call_id}
         shared = identities.keys() & other
         pids = {pid for pid, _ in identities}
         matched = []
