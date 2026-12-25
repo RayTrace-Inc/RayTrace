@@ -208,6 +208,7 @@ export async function exportDatasetCommand({ traceId = null, since = null, provi
     try {
       traces = await readTraces(store, {
         ...(cleanTraceId ? { turnId: cleanTraceId } : { includeHistory: true, limit: 0 }),
+        allExchanges: true,
         evidence: true,
         includeActivity: true,
         policyForSandbox: deps.policyForSandbox ?? localPolicyResolver(),

@@ -134,6 +134,7 @@ export function splitExchange(row, replayReason = () => undefined, redactPreview
 }
 export async function readTraces(db, {
   includeHistory = false,
+  allExchanges = false,
   limit = undefined,
   evidence = true,
   replayReason = () => undefined,
@@ -149,12 +150,16 @@ export async function readTraces(db, {
   /** (sandboxId) -> the egress policy its project defines, or null. */
   egressForSandbox = null,
 } = {}) {
-  let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory }))
+  // SQLite LIMIT -1 lets dataset exports include calls beyond the dashboard window.
+  const exchangeOptions = allExchanges ? { limit: -1 } : {};
+  let rows = (turnId && db?.turnExchanges
+    ? await db.turnExchanges(turnId, exchangeOptions)
+    : await db.exchangeRows({ history: includeHistory, ...exchangeOptions }))
     .map(omitToolChunkIds)
     .map(normalizeGeminiExchange)
     .map(normalizeOpenCodeExchange);
-  const truncated=Boolean(turnId && rows.length>2000);
-  if(turnId) rows=rows.slice(0,2000);
+  const truncated = Boolean(turnId && !allExchanges && rows.length > 2000);
+  if (truncated) rows = rows.slice(0, 2000);
   // Rows arrive already grouped: each carries its turn as trace_id and the
   // turn's prompt as promptTitle, decided once at capture (evidence-store.mjs).
   const groupedRows = rows;
