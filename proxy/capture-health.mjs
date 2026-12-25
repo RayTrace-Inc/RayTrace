@@ -2,11 +2,36 @@ import { isSandboxSessionId } from './sandbox-session.mjs';
 /** Recording health describes selected events, never certifies completeness. */
 export const sourceStreamId = (sandbox, raw) => raw?.source_instance_id && raw?.source_connection_id
   ? `gvisor:${sandbox}:${raw.source_instance_id}:${raw.source_connection_id}` : `gvisor:${sandbox}`;
-export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now()}) {
+const GAP_KINDS = ['collection_gap','collection_error','hook_state_reset'];
+const inWindow = (e, from, to) => Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to;
+export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false,nextRunAt=null}) {
   const applicable = isSandboxSessionId(sessionId);
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
   if(!applicable) return base;
   const from=Number(since), to=Number(until);
+  const scoped=events.filter(e=>!e.session_id || e.session_id===sessionId);
+  if(throughWatchEnd) {
+    const interval = {sessionId,streams,checkpoints,events:scoped,now};
+    const run = captureHealth({...interval,since,until});
+    // Only streams observing this finish can establish its watch. A later
+    // restart in the same project must never extend a previous recording.
+    const active=streams.filter(s=>s.started_ms<=to && (s.ended_ms??Infinity)>=to);
+    const stop=active.length ? Math.max(...active.map(s=>s.ended_ms??Infinity)) : Infinity;
+    const next=Number.isFinite(nextRunAt) ? nextRunAt : Infinity;
+    const end=active.length ? Math.min(stop,next) : Infinity;
+    const endedAt=Number.isFinite(end) ? end : null;
+    const watch={endedAt,history:'unknown',issues:[]};
+    // The next run owns its first millisecond. Agent finish belongs to the run.
+    const last=end===next ? end-1 : end;
+    if(Number.isFinite(from) && from<=to && endedAt!==null && last>to) {
+      const result=captureHealth({...interval,since:to+1,until:last});
+      watch.history=result.history;
+      watch.issues=result.issues;
+    }
+    return {...run,run:{history:run.history},watch,
+      checkedInterval:{from:Number.isFinite(from)?from:null,
+        until:Number.isFinite(to)?(endedAt===null?to:Math.max(to,last)):null}};
+  }
   const latest=[...checkpoints].sort((a,b)=>(b.checked_at_ms??0)-(a.checked_at_ms??0))[0];
   const current=streams.filter(s=>s.collector_id===latest?.source_instance_id && !s.ended_ms);
   const beat=Math.max(0,...current.map(s=>Number(s.heartbeat_ms)||0));
@@ -19,9 +44,9 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.some(s=>!s.ended_ms) && latest?.source_instance_id) base.live='not_reporting';
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
-  const markers=events.filter(e=>Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to);
+  const markers=scoped.filter(e=>inWindow(e,from,to));
   base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
-  if(markers.some(e=>['collection_gap','collection_error','hook_state_reset'].includes(e.kind))) base.history='gaps_detected';
+  if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
   else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
     // Every stream overlapping the interval must be forwarded through its

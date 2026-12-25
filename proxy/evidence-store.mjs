@@ -731,7 +731,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     recordCaptureEvent({containerId, projectId, raw}) {
       return transaction(() => recordEvent({sandboxId: ensureSandbox(containerId, projectId), raw}));
     },
-    captureHealth(sessionId, {since, until, now} = {}) {
+    captureHealth(sessionId, {since, until, now, throughWatchEnd} = {}) {
       const lookupId = sandboxIdFromSession(sessionId) ?? sessionId;
       const boxes = q("SELECT id FROM runtime_sandboxes WHERE project_id=? OR id IN (SELECT sandbox_id FROM runtime_capture_streams WHERE json_extract(body_json,'$.session_id')=?)").all(lookupId,lookupId).map(r=>r.id);
       const streams=[], checkpoints=[], events=[];
@@ -740,7 +740,14 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         checkpoints.push(...q('SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=?').all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
         events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','hook_state_reset')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
-      return captureHealth({sessionId,streams,checkpoints,events,since,until,now});
+      // Query persisted turns even when the export selects just one trace.
+      const nextRunAt = throughWatchEnd && SANDBOX_ID_RE.test(lookupId) && Number.isFinite(until) && Number.isFinite(since)
+        ? q(`SELECT MIN(t.started_at_ms) AS start FROM agent_turns t
+             JOIN agent_sessions s ON s.id=t.session_id
+             WHERE (s.external_session_id=? OR s.external_session_id GLOB ?)
+               AND t.started_at_ms>=? AND t.started_at_ms>?`)
+          .get(lookupId,lookupId + ':*',until,since).start : null;
+      return captureHealth({sessionId,streams,checkpoints,events,since,until,now,throughWatchEnd,nextRunAt});
     },
 
     // ---- runtime evidence writers (the gVisor forwarder)
