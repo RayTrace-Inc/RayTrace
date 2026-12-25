@@ -54,6 +54,17 @@ class WorkspaceFileOwnershipTests(unittest.TestCase):
         self.assertEqual(len(chowns), 1)
         self.assertIn(f"{self.workspace}/pkg/calc.py 1000 1000", chowns[0])
 
+    def test_reseed_replaces_read_only_inode_and_cleans_staging(self):
+        self.rt.write_workspace_file("calc.py", "first")
+        target = self.workspace / "calc.py"
+        target.chmod(0o444)
+        with target.open() as old:
+            self.rt.write_workspace_file("calc.py", "second")
+            self.assertEqual(old.read(), "first")
+        self.assertEqual(target.read_text(), "second")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+        self.assertTrue(all(not Path(path).exists() for path in self.transport.writes))
+
     def test_seeded_file_is_mode_644(self):
         target = self.workspace / "calc.py"
         target.touch()
@@ -72,11 +83,13 @@ class WorkspaceFileOwnershipTests(unittest.TestCase):
         (self.workspace / "link").symlink_to(self.outside / "token")
         with self.assertRaisesRegex(RuntimeError, "ownership"):
             self.rt.write_workspace_file("link", "x")
+        self.assertEqual((self.outside / "token").read_text(), "t")
 
     def test_refuses_symlinked_parent(self):
         (self.workspace / "dir").symlink_to(self.outside)
         with self.assertRaisesRegex(RuntimeError, "ownership"):
             self.rt.write_workspace_file("dir/file", "x")
+        self.assertFalse((self.outside / "file").exists())
 
     def test_refuses_symlinked_workspace(self):
         self.workspace.rmdir()
