@@ -110,6 +110,10 @@ optional process start identity on `ExecEvent` and `ProcessExit`:
 - When `source` is not `"gvisor_seccheck"` and no explicit `start_time_source` /
   `start_time_clock` is present, those fields are recorded as `"unknown"`.
 
+Verification returns `None` for a match, `Discrepancy` for a contradiction,
+or `UnknownClaim` when the recording cannot establish the result. Missing
+identities and conflicting markers cannot establish a contradiction.
+
 ## Tests
 
 ```bash

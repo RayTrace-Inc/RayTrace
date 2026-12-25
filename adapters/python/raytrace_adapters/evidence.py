@@ -156,6 +156,10 @@ class ProcessExit:
     lifetime_id: str | None = None
 
 
+def _process_identity(event: ExecEvent | ProcessExit) -> tuple[int, str | None]:
+    return event.pid, event.process_start_ns
+
+
 def _signal_number(sig: int | str | None) -> int | None:
     if isinstance(sig, int) and not isinstance(sig, bool):
         return sig if sig > 0 else None
@@ -200,6 +204,15 @@ class Fact:
 
 @dataclass(frozen=True)
 class Discrepancy:
+    call_id: str
+    claimed_exit_code: int
+    observed_exit_codes: list[int]
+    reason: str
+
+
+@dataclass(frozen=True)
+class UnknownClaim:
+    """Insufficient evidence, distinct from an observed contradiction."""
     call_id: str
     claimed_exit_code: int
     observed_exit_codes: list[int]
@@ -259,108 +272,67 @@ class EvidenceBundle:
             process_start_ns=process_start_ns,
         )
 
-    def _call_identity_state(self, call_id: str) -> tuple[list[int], str]:
-        """Return (matched_exit_codes, status) using strict (pid, process_start_ns) joins."""
-        call_execs = [e for e in self.execs if e.call_id == call_id]
-        if not call_execs:
-            return ([], "no_exec")
-
+    def _matched_exits(self, call_id: str) -> tuple[list[ProcessExit], str]:
+        """Use one lifetime join for root, process and call-level judgments."""
+        if not call_id:
+            return [], "no_exec"
+        records = [e for e in self.execs if e.call_id == call_id]
+        if not records:
+            return [], "no_exec"
         identities: dict[tuple[int, str], list[ExecEvent]] = {}
-        missing_exec_start = False
-        for e in call_execs:
+        missing = False
+        for e in records:
             key = _process_identity_key(e.pid, e.process_start_ns)
             if key is None:
-                missing_exec_start = True
-                continue
-            identities.setdefault(key, []).append(e)
-
+                missing = True
+            else:
+                identities.setdefault(key, []).append(e)
         if not identities:
-            return ([], "unknown_missing_exec_start")
-
-        known_pids = {pid for pid, _ in identities}
-        codes: list[int] = []
-        ambiguous_exit = False
-        clock_mismatch = False
+            return [], "unknown_missing_exec_start"
+        # A re-exec with another marker cannot transfer a verdict across calls.
+        other = {_process_identity(e) for e in self.execs if e.call_id != call_id}
+        shared = identities.keys() & other
+        pids = {pid for pid, _ in identities}
+        matched = []
+        issue = "ambiguous_call_marker" if shared else None
+        seen = set()
         for x in self.exits:
             key = _process_identity_key(x.pid, x.process_start_ns)
             if key is None:
-                if x.pid in known_pids:
-                    ambiguous_exit = True
+                if x.pid in pids:
+                    issue = "ambiguous_exit_missing_start"
                 continue
-            matching_execs = identities.get(key)
-            if not matching_execs:
+            if key not in identities or key in shared:
                 continue
-            if not any(_clocks_compatible(e.start_time_clock, x.start_time_clock) for e in matching_execs):
-                clock_mismatch = True
+            if x.start_time_unit not in (None, "ns") or any(
+                e.start_time_unit not in (None, "ns") or
+                not _clocks_compatible(e.start_time_clock, x.start_time_clock)
+                for e in identities[key]
+            ):
+                issue = "ambiguous_clock_mismatch"
                 continue
-            code = _observed_exit_code(x)
-            if code is not None:
-                codes.append(code)
-
-        if codes:
-            if missing_exec_start or ambiguous_exit or clock_mismatch:
-                return (codes, "partial_unknown_identity")
-            return (codes, "known")
-        if clock_mismatch:
-            return ([], "ambiguous_clock_mismatch")
-        if ambiguous_exit:
-            return ([], "ambiguous_exit_missing_start")
-        if missing_exec_start:
-            return ([], "unknown_missing_exec_start")
-        return ([], "no_exit")
+            matched.append(x)
+            if _observed_exit_code(x) is not None:
+                seen.add(key)
+        if not matched:
+            return [], issue or "no_exit"
+        if missing or issue or seen != identities.keys():
+            return matched, "partial_unknown_identity"
+        return matched, "known"
 
     def identity_status_for_call(self, call_id: str) -> str:
-        """Report whether exit joins for `call_id` are known, missing start identity, or ambiguous."""
-        _, status = self._call_identity_state(call_id)
-        return status
+        return self._matched_exits(call_id)[1]
 
-    def exits_for_call(self, call_id: str) -> list[int]:
-        """Return observed exit codes matching (pid, process_start_ns) for `call_id`.
+    def exits_for_call(self, call_id: str | None) -> list[int]:
+        if not call_id:
+            return []
+        matched, _ = self._matched_exits(call_id)
+        return [code for x in matched if (code := _observed_exit_code(x)) is not None]
 
-        Rows missing a trustworthy `process_start_ns` (or with incompatible clocks)
-        are never matched by PID alone so PID reuse cannot attach an exit to the
-        wrong execution.
-        """
-        codes, _ = self._call_identity_state(call_id)
-        return codes
-
-    def verify_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | None:
-        """Compare an agent's claimed exit code against kernel-observed exits."""
-        observed, status = self._call_identity_state(call_id)
-        if not observed:
-            reasons = {
-                "unknown_missing_exec_start": "process start identity missing/unknown for call_id; refusing to match by PID alone",
-                "ambiguous_exit_missing_start": "matching PID exit missing process_start_ns; refusing to match by PID alone",
-                "ambiguous_clock_mismatch": "exec and exit start time clocks disagree; refusing to match",
-            }
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=[],
-                reason=reasons.get(status, "no kernel process exits recorded for call_id"),
-            )
-        if claimed_exit_code == 0 and any(code != 0 for code in observed):
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=observed,
-                reason=f"agent claimed exit 0, kernel observed non-zero exit(s): {observed}",
-            )
-        if claimed_exit_code not in observed:
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=observed,
-                reason=f"agent claimed exit {claimed_exit_code}, kernel observed: {observed}",
-            )
-        if status == "partial_unknown_identity":
-            return Discrepancy(
-                call_id=call_id,
-                claimed_exit_code=claimed_exit_code,
-                observed_exit_codes=observed,
-                reason="some exec/exit records for call_id are missing or have incompatible start identity",
-            )
-        return None
+    def verify_claim(self, call_id: str | None, claimed_exit_code: int) -> Discrepancy | UnknownClaim | None:
+        if not call_id:
+            raise ValueError("call_id is required to verify a claim")
+        return self.verify_call_claim(call_id, claimed_exit_code)
 
     def to_json(self, indent: int = 2) -> str:
         data = self.canonical_payload()
@@ -440,6 +412,37 @@ class EvidenceBundle:
     def from_json(cls, raw: str) -> "EvidenceBundle":
         """Reload a serialized EvidenceBundle JSON string without losing nanosecond precision."""
         return cls.from_dict(json.loads(raw))
+
+
+    def verify_call_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | UnknownClaim | None:
+        """Retain the historical conservative comparison of all call exits."""
+        if not call_id:
+            raise ValueError("call_id is required to verify a claim")
+        if not self.collector_healthy or not self.verify_integrity():
+            return UnknownClaim(call_id, claimed_exit_code, [], "unhealthy or invalid evidence")
+        matched, status = self._matched_exits(call_id)
+        observed = [code for x in matched if (code := _observed_exit_code(x)) is not None]
+        if status != "known":
+            reasons = {
+                "unknown_missing_exec_start": "process start identity missing/unknown for call_id",
+                "ambiguous_exit_missing_start": "matching PID exit missing process_start_ns",
+                "ambiguous_clock_mismatch": "exec and exit clocks disagree or units differ",
+            }
+            return UnknownClaim(call_id, claimed_exit_code, observed, reasons.get(status, status))
+        return self._compare_claim(call_id, claimed_exit_code, observed)
+
+    @staticmethod
+    def _compare_claim(call_id: str, claimed_exit_code: int, observed: list[int]) -> Discrepancy | UnknownClaim | None:
+        if not observed:
+            return UnknownClaim(call_id, claimed_exit_code, [],
+                               "no kernel process exits recorded for call_id")
+        if claimed_exit_code == 0 and any(code != 0 for code in observed):
+            return Discrepancy(call_id, claimed_exit_code, observed,
+                               f"agent claimed exit 0, kernel observed non-zero exit(s): {observed}")
+        if claimed_exit_code not in observed:
+            return Discrepancy(call_id, claimed_exit_code, observed,
+                               f"agent claimed exit {claimed_exit_code}, kernel observed: {observed}")
+        return None
 
 
 def parse_runtime_db(

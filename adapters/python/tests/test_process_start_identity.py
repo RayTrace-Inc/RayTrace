@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from raytrace_adapters import EvidenceBundle, parse_runtime_db
+from raytrace_adapters import EvidenceBundle, UnknownClaim, Discrepancy, parse_runtime_db
 
 
 def _build_db(path: Path, container_id: str, events: list[tuple[str, dict]]) -> None:
@@ -110,7 +110,7 @@ class TestProcessStartIdentity(unittest.TestCase):
                 self.assertEqual(bundle.identity_status_for_call("call_a"), "known")
                 self.assertIsNone(bundle.verify_claim("call_a", claimed_exit_code=0))
                 self.assertEqual(bundle.exits_for_call("call_b"), [7])
-                self.assertIsNotNone(bundle.verify_claim("call_b", claimed_exit_code=0))
+                self.assertIsInstance(bundle.verify_claim("call_b", claimed_exit_code=0), Discrepancy)
                 expected_lid = f"{provider}:sbx-{provider}:sess-1:rt-id:42:1794866886430553658"
                 self.assertEqual(bundle.execs[0].lifetime_id, expected_lid)
                 self.assertEqual(bundle.exits[0].lifetime_id, expected_lid)
@@ -293,7 +293,7 @@ class TestProcessStartIdentity(unittest.TestCase):
                 self.assertEqual(bundle.exits_for_call(cid), [])
                 self.assertEqual(bundle.identity_status_for_call(cid), "unknown_missing_exec_start")
                 disc = bundle.verify_claim(cid, claimed_exit_code=0)
-                self.assertIsNotNone(disc)
+                self.assertIsInstance(disc, UnknownClaim)
                 assert disc is not None
                 self.assertIn("missing/unknown", disc.reason)
         self.assertIsNone(bundle.execs[0].process_start_ns)
@@ -395,7 +395,7 @@ class TestProcessStartIdentity(unittest.TestCase):
         self.assertIn("clocks disagree", bundle.verify_claim("call_clock", 0).reason)
         self.assertEqual(bundle.exits_for_call("call_partial"), [0])
         self.assertEqual(bundle.identity_status_for_call("call_partial"), "partial_unknown_identity")
-        self.assertIsNotNone(bundle.verify_claim("call_partial", 0))
+        self.assertIsInstance(bundle.verify_claim("call_partial", 0), UnknownClaim)
 
     def test_concurrent_commands_and_export_reload_precision(self) -> None:
         s1 = "1794866886430553658"
