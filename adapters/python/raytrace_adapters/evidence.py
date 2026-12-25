@@ -8,7 +8,7 @@ import re
 import signal as _signal
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 _START_NS_RE = re.compile(r"^[1-9][0-9]*$")
 _OPTIONAL_EXEC_EXIT_FIELDS = (
@@ -219,6 +219,28 @@ class UnknownClaim:
     reason: str
 
 
+@dataclass(frozen=True)
+class ExitAssessment:
+    call_id: str
+    launcher_exit_code: int | None
+    root_pid: int | None
+    root_exit_code: int | None
+    root_reason: str
+    child_exits: tuple[ProcessExit, ...]
+    unclassified_exits: tuple[ProcessExit, ...]
+
+    @property
+    def root_status(self) -> Literal["succeeded", "failed", "unknown"]:
+        if self.root_exit_code is None:
+            return "unknown"
+        return "succeeded" if self.root_exit_code == 0 else "failed"
+
+    @property
+    def failed_children(self) -> tuple[ProcessExit, ...]:
+        return tuple(event for event in self.child_exits
+                     if _observed_exit_code(event) not in (None, 0))
+
+
 @dataclass
 class EvidenceBundle:
     provider: str
@@ -332,8 +354,11 @@ class EvidenceBundle:
         return [code for x in matched if (code := _observed_exit_code(x)) is not None]
 
     def verify_claim(self, call_id: str | None, claimed_exit_code: int) -> Discrepancy | UnknownClaim | None:
+        """Prefer a recorded root. Never substitute a child for an unresolved root."""
         if not call_id:
             raise ValueError("call_id is required to verify a claim")
+        if any(e.call_id == call_id and e.ppid == 0 for e in self.execs):
+            return self.verify_root_claim(call_id, claimed_exit_code)
         return self.verify_call_claim(call_id, claimed_exit_code)
 
     def to_json(self, indent: int = 2) -> str:
@@ -416,6 +441,72 @@ class EvidenceBundle:
         return cls.from_dict(json.loads(raw))
 
 
+    def assess_exits(self, call_id: str, launcher_exit_code: int | None = None) -> ExitAssessment:
+        """Assess a recorded runsc root separately from its observed descendants.
+
+        A root needs an explicit namespace-boundary parent (ppid 0), a unique
+        process identity and a recorded exit. The launcher receipt is independent.
+        Older recordings without an identity or a root remain unknown.
+        """
+        if not call_id:
+            raise ValueError("call_id is required to assess exits")
+        call_execs = [event for event in self.execs if event.call_id == call_id]
+        identities = {_process_identity(event) for event in call_execs
+                      if event.pid > 0 and event.process_start_ns is not None}
+        # A PID/start-time pair is a process, even across re-exec. If another
+        # call marker is seen on it, attribution is ambiguous for both calls.
+        identities -= {_process_identity(event) for event in self.execs
+                       if event.call_id and event.call_id != call_id}
+        matched, _ = self._matched_exits(call_id)
+        observed = tuple(matched)
+        roots = {_process_identity(event) for event in call_execs if event.ppid == 0}
+        root_pid = None
+        root_code = None
+        children: tuple[ProcessExit, ...] = ()
+        unclassified = observed
+        reason = "missing or ambiguous recorded root identity"
+        if len(roots) == 1 and roots <= identities:
+            root = next(iter(roots))
+            root_pid = root[0]
+            root_events = [event for event in observed if _process_identity(event) == root]
+            codes = {_observed_exit_code(event) for event in root_events}
+            if not self.collector_healthy or not self.verify_integrity():
+                reason = "collector unhealthy or bundle integrity invalid"
+            elif len(codes) == 1 and None not in codes:
+                root_code = next(iter(codes))
+                reason = "kernel exit matched to recorded root pid and process start"
+            else:
+                reason = "missing or inconsistent recorded root exit"
+            # Walk only unambiguous parent PIDs within the same call. A detached
+            # or unrecorded path stays unclassified rather than becoming a child.
+            pid_identities = {}
+            for event in self.execs:
+                identity = _process_identity(event)
+                pid_identities.setdefault(identity[0], set()).add(identity)
+            descendants = {root}
+            while True:
+                added = {_process_identity(event) for event in call_execs
+                         if _process_identity(event) in identities
+                         and event.ppid in pid_identities
+                         and len(pid_identities[event.ppid]) == 1
+                         and next(iter(pid_identities[event.ppid])) in descendants}
+                if added <= descendants:
+                    break
+                descendants.update(added)
+            children = tuple(event for event in observed
+                             if _process_identity(event) in descendants - {root})
+            unclassified = tuple(event for event in observed
+                                 if _process_identity(event) not in descendants)
+        return ExitAssessment(call_id, launcher_exit_code, root_pid, root_code,
+                              reason, children, unclassified)
+
+    def verify_root_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | UnknownClaim | None:
+        """Verify the recorded root, returning UnknownClaim for unavailable evidence."""
+        assessment = self.assess_exits(call_id)
+        if assessment.root_exit_code is None:
+            return UnknownClaim(call_id, claimed_exit_code, [], assessment.root_reason)
+        return self._compare_claim(call_id, claimed_exit_code, [assessment.root_exit_code])
+
     def verify_call_claim(self, call_id: str, claimed_exit_code: int) -> Discrepancy | UnknownClaim | None:
         """Retain the historical conservative comparison of all call exits."""
         if not call_id:
@@ -431,6 +522,26 @@ class EvidenceBundle:
                 "ambiguous_clock_mismatch": "exec and exit clocks disagree or units differ",
             }
             return UnknownClaim(call_id, claimed_exit_code, observed, reasons.get(status, status))
+        return self._compare_claim(call_id, claimed_exit_code, observed)
+
+    def verify_process_claim(self, call_id: str, pid: int, claimed_exit_code: int) -> Discrepancy | UnknownClaim | None:
+        """Verify a specific process only when its recorded identity is unambiguous."""
+        if not call_id:
+            raise ValueError("call_id is required to verify a claim")
+        identities = {_process_identity(event) for event in self.execs
+                      if event.call_id == call_id and event.pid == pid
+                      and event.process_start_ns is not None}
+        other = {_process_identity(event) for event in self.execs if event.call_id and event.call_id != call_id}
+        observed = []
+        if len(identities) == 1 and not identities & other and self.collector_healthy and self.verify_integrity():
+            matched, _ = self._matched_exits(call_id)
+            codes = {_observed_exit_code(event) for event in matched
+                     if _process_identity(event) in identities}
+            if len(codes) == 1 and None not in codes:
+                observed = [next(iter(codes))]
+        if not observed:
+            return UnknownClaim(call_id, claimed_exit_code, [],
+                               "no unambiguous kernel process exit recorded for pid")
         return self._compare_claim(call_id, claimed_exit_code, observed)
 
     @staticmethod

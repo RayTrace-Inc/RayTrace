@@ -110,9 +110,40 @@ optional process start identity on `ExecEvent` and `ProcessExit`:
 - When `source` is not `"gvisor_seccheck"` and no explicit `start_time_source` /
   `start_time_clock` is present, those fields are recorded as `"unknown"`.
 
-Verification returns `None` for a match, `Discrepancy` for a contradiction,
-or `UnknownClaim` when the recording cannot establish the result. Missing
-identities and conflicting markers cannot establish a contradiction.
+## Root and child exit claims
+
+`assess_exits(call_id, launcher_exit_code=receipt.exit_code)` distinguishes the
+launcher receipt, a kernel-observed root exit, child exits and unclassified
+exits. The root must have a unique recorded namespace-boundary parent (`ppid=0`)
+and a matching PID and process-start timestamp. A receipt by itself does not
+verify a root; missing, conflicting or older evidence gives `root_status="unknown"`.
+`failed_children` retains nonzero or signal-terminated child exits, including
+failures handled by a successful shell. An exit code alone cannot prove that a
+task or file outcome is correct.
+
+```python
+receipt = rt.exec("exec /bin/sh -c 'git status >/dev/null 2>&1 || true'")
+bundle = rt.collect_evidence()
+assessment = bundle.assess_exits(receipt.call_id, receipt.exit_code)
+print(assessment.root_status, assessment.failed_children)
+# Explicit root claims require a verified root; missing evidence returns UnknownClaim.
+print(bundle.verify_root_claim(receipt.call_id, 0))
+```
+
+When a boundary exec is present, `verify_claim(call_id, code)` checks only
+the root. A successful wrapper can have failed children. Inspect
+`assessment.failed_children` or use `verify_process_claim` for a specific test.
+Without a boundary exec, the default uses `verify_call_claim` across matched
+exits. Use `verify_root_claim` to require a root. Verification returns `None`
+for a match, `Discrepancy` for a contradiction, or `UnknownClaim` when the
+evidence cannot establish the result. Legacy bundles remain readable.
+For a managed session, use individual tool IDs as described above. Ordinary
+launches without a recorded boundary exec may have no verifiable root; explicitly
+re-executing the shell is one way to record it.
+
+New bundles include `process_start_ns` when the collector provides it; that
+field is included in the integrity hash. Existing records without it retain
+their original canonical representation and hash. `exits_for_call()` returns only exits with matching lifetimes.
 
 ## Tests
 
