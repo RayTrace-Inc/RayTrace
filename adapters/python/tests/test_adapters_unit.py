@@ -37,6 +37,7 @@ def _make_sample_db(path: Path, container_id: str) -> None:
                 "argv": ["python3", "-c", "import sys; sys.exit(3)"],
                 "markers": {"RAYTRACE_CALL_ID": "call_05", "RAYTRACE_SESSION": "sess1"},
                 "timestamp_ns": "1000",
+                "process_start_ns": "900",
             },
         ),
         (
@@ -48,6 +49,7 @@ def _make_sample_db(path: Path, container_id: str) -> None:
                 "exit_code": 3,
                 "signal": None,
                 "timestamp_ns": "2000",
+                "process_start_ns": "900",
             },
         ),
     ]
@@ -116,9 +118,9 @@ class TestRayTraceAdapters(unittest.TestCase):
         bundle = EvidenceBundle(provider="modal_vm", sandbox_id="sb-test", session_id="session",
                                 container_id="container", assurance_level="L2", collector_healthy=True,
                                 event_counts={},
-                                execs=[ExecEvent(5, 1, "first", "session", "/bin/sh", []),
+                                execs=[ExecEvent(5, 1, "first", "session", "/bin/sh", [], process_start_ns="123"),
                                        ExecEvent(6, 1, None, "session", "/bin/sh", [])],
-                                exits=[ProcessExit(5, "sh", 3, None), ProcessExit(6, "sh", 9, None)],
+                                exits=[ProcessExit(5, "sh", 3, None, process_start_ns="123"), ProcessExit(6, "sh", 9, None)],
                                 facts=[fact])
         self.assertEqual(bundle.exits_for_call(None), [])
         with self.assertRaisesRegex(ValueError, "call_id is required"):
@@ -197,6 +199,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "argv": ["sh", "-c", "sleep 60"],
                             "markers": {"RAYTRACE_CALL_ID": "call_sig", "RAYTRACE_SESSION": "sess1"},
                             "timestamp_ns": "1000",
+                            "process_start_ns": "950",
                         }
                     ),
                 ),
@@ -216,6 +219,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "exit_code": None,
                             "signal": 9,
                             "timestamp_ns": "2000",
+                            "process_start_ns": "950",
                         }
                     ),
                 ),
@@ -235,6 +239,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "argv": ["sh", "-c", "sleep 60"],
                             "markers": {"RAYTRACE_CALL_ID": "call_sig_name", "RAYTRACE_SESSION": "sess1"},
                             "timestamp_ns": "2500",
+                            "process_start_ns": "2450",
                         }
                     ),
                 ),
@@ -253,6 +258,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "exit_code": None,
                             "signal": "SIGTERM",
                             "timestamp_ns": "3000",
+                            "process_start_ns": "2450",
                         }
                     ),
                 ),
