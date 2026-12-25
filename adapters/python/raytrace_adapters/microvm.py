@@ -1168,11 +1168,15 @@ PY
         if res.exit_code != 0:
             raise RuntimeError(f"Failed snapshotting runtime.db: {res.stderr}")
         db_bytes = self.transport.read_bytes(snap_path)
-        with tempfile.NamedTemporaryFile(suffix=".db", delete=True) as tmp:
-            tmp.write(db_bytes)
-            tmp.flush()
+        # Close the temporary file before passing its path to sqlite3.connect()
+        # so Windows does not fail with an exclusive file-lock error.
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+                tmp_path = tmp.name
+                tmp.write(db_bytes)
             return parse_runtime_db(
-                tmp.name,
+                tmp_path,
                 provider=self.transport.provider,
                 sandbox_id=self.transport.sandbox_id,
                 session_id=self.session_id,
@@ -1180,6 +1184,12 @@ PY
                 assurance_level=self.assurance_level,
                 collector_healthy=healthy,
             )
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except FileNotFoundError:
+                    pass
 
     def post_evidence(self, bundle: EvidenceBundle, ingest_url: str, token: str) -> dict:
         """Ship a signed EvidenceBundle off-sandbox to a RayTrace ingest endpoint."""
