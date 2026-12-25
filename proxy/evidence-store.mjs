@@ -1067,7 +1067,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         ORDER BY c.external_call_id, p.first_seen_ms, p.pid`).all(...exchangeIds)
         .map((row) => ({ parent_call_id: row.parent_call_id, id: row.event_id, tier: TIER[row.confidence] ?? 'corroborated',
           pid: row.pid, ppid: row.observed_ppid, start_time_ns: row.start_time_ns, argv: fromJson(row.attributed_argv_json ?? row.argv_json) ?? [],
-          ...processOutcome(row), started_at: toIso(row.first_seen_ms), ended_at: toIso(row.exited_at_ms) }));
+          ...processOutcome(row), exit_code: row.exit_code, exit_signal: row.exit_signal,
+          started_at: toIso(row.first_seen_ms), ended_at: toIso(row.exited_at_ms) }));
     },
 
     /** Which call each of a sandbox's processes belongs to, for annotating

@@ -345,6 +345,7 @@ export async function readTraces(db, {
       descendantsByCall.get(row.parent_call_id).push({
         id: row.id, tier: row.tier, pid: row.pid, ppid: row.ppid, start_time_ns: row.start_time_ns ?? null, argv: row.argv,
         status: row.status ?? null, error: row.error ?? null,
+        exit_code: row.exit_code ?? null, exit_signal: row.exit_signal ?? null,
         started_at: row.started_at ?? null, ended_at: row.ended_at ?? null,
       });
     }

@@ -77,6 +77,6 @@ The `trace` object contains:
 | `file_claims`, `test_claims` | Extracted file-edit and test-run claims, with their `exchange_id` and `output_index` when available. |
 | `egress_policy` | Summary of the [egress policy](egress-policy.md) that judged the run: `mode`, `default`, `enforced` (always `false`), `rules` (rule count), `destinations`, `violations` (count) and `denied` (denied destinations). Omitted when no egress policy applies. |
 | `egress_policy_error` | The error message when an egress policy file exists but cannot be parsed, so the run was judged by no policy. Omitted otherwise. |
-| `call_verifications` | Recorded verification information for tool calls. |
+| `call_verifications` | Recorded verification information for tool calls. `descendants` lists the processes that ran underneath a call, each with its own `status`, `exit_code` and `exit_signal`, so a failure hidden by a pipe or wrapper script stays visible. A process that exited has an `exit_code`; one killed by a signal has an `exit_signal` and a `null` `exit_code`; both are `null` while it is still running or when its exit was not recorded. |
 
 The arrays are empty when their source data is unavailable. Individual event and request fields may be omitted if they were not recorded; consumers should tolerate additional fields and missing optional data.

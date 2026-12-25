@@ -160,6 +160,8 @@ export type Descendant = {
   argv: string[];
   status: string | null;
   error: string | null;
+  exit_code?: number | null;
+  exit_signal?: number | null;
   started_at: string | null;
   ended_at: string | null;
 };
