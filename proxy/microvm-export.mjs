@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
@@ -11,6 +12,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const EVIDENCE_FACT_KINDS = ['network', 'dns']; // what evidence.db keeps; runtime.db has every kind
 const FACT_KINDS = [...EVIDENCE_FACT_KINDS, 'file', 'summary', 'identity', 'package'];
 const SAME_PAGE_LIMIT = 3;
+// For progress that cannot be used again: what the caller can still do.
+const RECOVER = 'what the VM holds is in the downloaded runtime.db; a fresh sandbox starts clean';
 
 /** Why a page could not be used: `unavailable`, `malformed`, `repeated`, `behind` or `store`. */
 class SourceFailure extends Error {
@@ -146,7 +149,8 @@ function watchEvents({ fetchImpl, containerId, clock }) {
  * that ends the list. A fact that grows is given a new row id, so a fixed last
  * id would miss one that moved past it; at the end of the list every fact has
  * been read under its old id or its new one. Never reports completion when
- * that end cannot be shown.
+ * that end cannot be shown. With a `sourceId` (the collector's) each page's
+ * cursor is saved with it, and the next export goes on from there.
  */
 export async function drainSandboxFacts({
   db,
@@ -154,6 +158,7 @@ export async function drainSandboxFacts({
   fetchImpl = fetch,
   containerId,
   sessionId = null,
+  sourceId = null,
   engine = null, // whether the recorder said its fact engine ran; null when nothing said
   maxFactPages = 500,
   pageLimit = 1000,
@@ -162,15 +167,15 @@ export async function drainSandboxFacts({
   const limit = Math.min(1000, pageLimit);
   const url = `${viewerBase}/facts?container=${encodeURIComponent(containerId)}`;
   const repeats = repeatCounter('id');
-  const out = { pages: 0, read: 0, written: 0, alreadyStored: 0, readByKind: {}, cursor: 0, latest: null };
+  const out = { pages: 0, read: 0, written: 0, alreadyStored: 0, readByKind: {}, startCursor: 0, cursor: 0, latest: null };
   const end = (state, reason = null, detail = null) => ({ ...out, state, complete: state === 'complete', reason, detail });
 
   // The resolver writes dns facts to the same table, so rows alone do not show an engine.
   const finished = () => (engine === true ? end('complete')
     : end('unknown', 'facts_engine_unverified', 'no recorder stream says the fact engine ran'));
 
-  const readPage = async () => {
-    const { ok, status, body } = await readJson(fetchImpl, `${url}&after=${out.cursor}&limit=${limit}`, {}, clock.requestMs());
+  const readPage = async (after) => {
+    const { ok, status, body } = await readJson(fetchImpl, `${url}&after=${after}&limit=${limit}`, {}, clock.requestMs());
     if (!ok) throw new SourceFailure('unavailable', `HTTP ${status}`);
     checkRows(body?.facts, 'id', { nextAfter: body?.next_after, limit, containerId, rowContainer: containerId });
     if (!isRowId(body.latest)) throw malformed('page has no latest fact id');
@@ -179,11 +184,16 @@ export async function drainSandboxFacts({
     if (unnamed) throw malformed(`fact ${unnamed.id} has no usable fact_id`);
     return body;
   };
+  /** Stores a page and its cursor; returns the row that shows a replaced source, if any. */
   const store = (facts) => {
+    if (!facts.length) return null;
     const kept = sandboxFactPage({ facts }).facts;
     let written = 0;
-    try { written = kept.length ? db.recordActivityFacts({ containerId, projectId: sessionId, facts: kept }) : 0; }
-    catch (error) { throw new SourceFailure('store', error?.message ?? 'facts not stored'); }
+    let reset = null;
+    try {
+      ({ written, reset } = db.recordActivityFactsPage({ containerId, projectId: sessionId, sourceId, rows: facts, facts: kept, cursor: facts.at(-1).id }));
+    } catch (error) { throw new SourceFailure('store', error?.message ?? 'facts not stored'); }
+    if (reset !== null) return reset;
     out.written += written;
     out.alreadyStored += kept.length - written;
     out.read += facts.length;
@@ -191,24 +201,53 @@ export async function drainSandboxFacts({
       const known = FACT_KINDS.includes(kind) ? kind : 'unknown';
       out.readByKind[known] = (out.readByKind[known] ?? 0) + 1;
     }
+    return null;
   };
+
+  // The fact at a saved cursor, until the source has been asked for it again.
+  let unproven = null;
+  if (sourceId) {
+    const saved = db.readCheckpoint(containerId, `facts:${sourceId}`);
+    if (saved.corrupt) return end('incomplete', 'facts_checkpoint_corrupt', `the saved fact cursor is unusable; ${RECOVER}`);
+    out.startCursor = out.cursor = saved.cursor;
+    unproven = saved.cursor > 0 ? saved.factId : null;
+  }
 
   for (;;) {
     if (clock.expired()) return end('incomplete', 'facts_deadline_exceeded', `stopped at row ${out.cursor}`);
     if (out.pages >= maxFactPages) return end('incomplete', 'facts_page_cap_reached', `hit maxFactPages=${maxFactPages} at cursor ${out.cursor}`);
     let failure;
     try {
-      const page = await readPage();
+      // Resuming starts one row early. A fact gone from there has grown or been
+      // removed; another fact under its id means another database.
+      const proving = unproven !== null;
+      const page = await readPage(proving ? out.cursor - 1 : out.cursor);
       out.latest = page.latest;
       const known = page.container_latest;
-      if (page.latest < out.cursor || known < out.cursor) {
-        return end('incomplete', 'facts_source_reset', `source ends at ${known ?? page.latest}, before cursor ${out.cursor}`);
+      // `latest` is the highest id ever given, so clean-up never lowers it: with it
+      // at or past the cursor, an emptied container is retention, and what it
+      // removed may include facts never read.
+      if (out.cursor > 0 && page.latest >= out.cursor && known === 0 && !page.facts.length) {
+        return end('unknown', 'facts_removed_by_retention', `no facts of this container are left after cursor ${out.cursor}`);
       }
-      const count = repeats(page.facts, out.cursor);
+      if (page.latest < out.cursor || known < out.cursor) {
+        return end('incomplete', 'facts_source_reset', `source ends at ${known ?? page.latest}, before cursor ${out.cursor}; ${RECOVER}`);
+      }
+      if (proving) {
+        const there = page.facts.find((fact) => fact.id === out.cursor);
+        if (there && there.fact_id !== unproven) {
+          return end('incomplete', 'facts_source_reset', `row ${out.cursor} holds a different fact; ${RECOVER}`);
+        }
+        unproven = null;
+        // A page of that one row alone says nothing about progress.
+        if (page.next_after !== null && page.facts.every((fact) => fact.id <= out.cursor)) continue;
+      }
+      const count = repeats(proving ? page.facts.filter((fact) => fact.id > out.cursor) : page.facts, out.cursor);
       if (count >= SAME_PAGE_LIMIT) return end('incomplete', 'facts_cursor_stalled', `cursor stuck at ${out.cursor}`);
       if (count) throw new SourceFailure('repeated', `page repeated at cursor ${out.cursor}`);
       const fresh = page.facts.filter((fact) => fact.id > out.cursor);
-      store(fresh);
+      const reset = store(fresh);
+      if (reset !== null) return end('incomplete', 'facts_source_reset', `row ${reset} holds a different fact; ${RECOVER}`);
       out.pages += 1;
       out.cursor = fresh.at(-1)?.id ?? out.cursor;
       if (page.next_after === null) {
@@ -276,6 +315,8 @@ export async function exportSandboxEvidence({
   const saved = { cursor: 0, startCursor: null, latest: 0, current: false };
   const incompleteReasons = [];
   let captureSeq = 1;
+  // Its own stream: a later export's problems must not look already stored.
+  const exportId = `${containerId}:${randomUUID()}`;
 
   const recordExportIssue = (reason, detail) => {
     if (!incompleteReasons.includes(reason)) incompleteReasons.push(reason);
@@ -285,7 +326,7 @@ export async function exportSandboxEvidence({
       raw: {
         kind: 'collection_error',
         source_instance_id: 'microvm-export',
-        source_connection_id: containerId,
+        source_connection_id: exportId,
         event_id: captureSeq++,
         recorded_at_ms: Date.now(),
         reason,
@@ -314,7 +355,11 @@ export async function exportSandboxEvidence({
     }],
     recordCapture: (row) => db.recordCaptureEvent(row),
     loadCheckpoint: (container, source) => {
-      const cursor = db.captureCheckpoint(container, source);
+      const { cursor, corrupt } = db.readCheckpoint(container, source);
+      if (corrupt) {
+        saved.corrupt = true;
+        throw new Error('the saved event cursor is unusable');
+      }
       saved.cursor = cursor;
       saved.startCursor ??= cursor;
       return cursor;
@@ -374,8 +419,9 @@ export async function exportSandboxEvidence({
       const before = saved.cursor;
       saved.current = false;
       await fwd.poll();
+      if (saved.corrupt) return eventsEnd('events_checkpoint_corrupt', `the saved event cursor is unusable; ${RECOVER}`);
       if (seen.boundary !== null && saved.startCursor > seen.boundary) {
-        return eventsEnd('events_source_reset', `source ends at ${seen.boundary}, before the saved cursor ${saved.startCursor}`);
+        return eventsEnd('events_source_reset', `source ends at ${seen.boundary}, before the saved cursor ${saved.startCursor}; ${RECOVER}`);
       }
       if (seen.boundary !== null && saved.current && saved.cursor >= seen.boundary) {
         return seen.recorded ? eventsEnd() : eventsEnd('events_source_missing', 'no events, and no recorder stream for this container');
@@ -400,7 +446,7 @@ export async function exportSandboxEvidence({
   // After the events: the engine draws facts from them, a moment later.
   const factClock = sourceClock(limits);
   const facts = await drainSandboxFacts({
-    db, viewerBase, fetchImpl, containerId, sessionId: projectId, engine: seen.engine, maxFactPages, pageLimit, clock: factClock,
+    db, viewerBase, fetchImpl, containerId, sessionId: projectId, sourceId: seen.sourceId, engine: seen.engine, maxFactPages, pageLimit, clock: factClock,
   });
   const factsElapsedMs = factClock.elapsedMs();
   if (!facts.complete) recordExportIssue(facts.reason, facts.detail);
@@ -988,7 +1034,7 @@ export async function exportSandboxEvidence({
         detail: facts.detail,
         source_id: seen.sourceId,
         boundary: { basis: 'end_of_list', id: facts.complete ? facts.cursor : null },
-        progress: { start_cursor: 0, cursor: facts.cursor, pages: facts.pages, read: facts.read,
+        progress: { start_cursor: facts.startCursor, cursor: facts.cursor, pages: facts.pages, read: facts.read,
           stored: facts.written, already_stored: facts.alreadyStored },
         read_by_kind: facts.readByKind,
         stored_in: Object.fromEntries(FACT_KINDS.map((kind) => [kind, EVIDENCE_FACT_KINDS.includes(kind) ? 'evidence_db' : 'runtime_db'])),

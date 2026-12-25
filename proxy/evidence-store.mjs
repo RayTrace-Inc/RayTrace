@@ -683,6 +683,26 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     return id;
   }
 
+  /** Keeps the network and dns facts not yet stored; runs inside a transaction. */
+  function writeFacts(sandboxId, facts) {
+    let written = 0;
+    for (const fact of facts) {
+      if (!fact || typeof fact.fact_id !== 'string' || !['network', 'dns'].includes(fact.kind)) continue;
+      const rowId = Number(fact.id);
+      // A page re-read after a proxy restart carries facts already kept.
+      if (!Number.isInteger(rowId) || rowId < 0 || selectEventId.get(`facts:${sandboxId}`, rowId)) continue;
+      recordEvent({ sandboxId, raw: {
+        kind: 'activity_fact', fact_row_id: rowId, fact_id: fact.fact_id, fact_kind: fact.kind,
+        call_id: typeof fact.call_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(fact.call_id) ? fact.call_id : null,
+        // Stamped from the fact's own time: a read orders connections and
+        // lookups without the proxy clock.
+        timestamp_ns: nsText(fact.last_ns) ?? nsText(fact.first_ns) ?? undefined, fact,
+      } });
+      written += 1;
+    }
+    return written;
+  }
+
   function findProcess(sandboxId, pid, startNs) { return selectProcess.get(sandboxId, pid, startNs); }
 
   // Fill the index for captures that predate it (or a missed hook update).
@@ -716,6 +736,16 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     captureCheckpoint(containerId, sourceId) {
       return q('SELECT cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId, sourceId)?.cursor ?? 0;
     },
+    /** A saved cursor, and whether it can be used. An unusable one is reported, never repaired. */
+    readCheckpoint(containerId, sourceId) {
+      const row = q('SELECT cursor,body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId, sourceId);
+      if (!row) return { cursor: 0, factId: null, corrupt: false };
+      const body = fromJson(row.body_json);
+      // A fact cursor past 0 is only usable with the fact seen there, to check the source by.
+      const corrupt = !Number.isSafeInteger(row.cursor) || row.cursor < 0 || !body || typeof body !== 'object' || Array.isArray(body)
+        || (sourceId.startsWith('facts:') && row.cursor > 0 && !(typeof body.fact_id === 'string' && body.fact_id));
+      return { cursor: corrupt ? null : row.cursor, factId: !corrupt && typeof body.fact_id === 'string' ? body.fact_id : null, corrupt };
+    },
     saveCaptureProgress({containerId, projectId, sourceId, cursor, coverage}) {
       transaction(() => {
         ensureSandbox(containerId, projectId);
@@ -737,7 +767,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const streams=[], checkpoints=[], events=[];
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
-        checkpoints.push(...q('SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=?').all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
+        checkpoints.push(...q("SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id NOT LIKE 'facts:%'").all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
         events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','hook_state_reset')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
       // Query persisted turns even when the export selects just one trace.
@@ -1639,24 +1669,29 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
      * comes again with a new row id, and the reader keeps the newest. */
     recordActivityFacts({ containerId, projectId = null, facts = [] } = {}) {
       if (!containerId || !Array.isArray(facts) || !facts.length) return 0;
+      return transaction(() => writeFacts(ensureSandbox(containerId, projectId), facts));
+    },
+
+    /** One page of an export: its facts and the cursor past them, in one
+     * transaction. `rows` is every fact the page held, `facts` those to keep.
+     * A row id already holding a different fact, kept or not, means the source
+     * database was replaced: nothing is kept and `reset` names the row. The
+     * fact at the cursor is noted, to be looked for again on resume. */
+    recordActivityFactsPage({ containerId, projectId = null, sourceId = null, rows = [], facts = [], cursor }) {
       return transaction(() => {
         const sandboxId = ensureSandbox(containerId, projectId);
-        let written = 0;
-        for (const fact of facts) {
-          if (!fact || typeof fact.fact_id !== 'string' || !['network', 'dns'].includes(fact.kind)) continue;
-          const rowId = Number(fact.id);
-          // A page re-read after a proxy restart carries facts already kept.
-          if (!Number.isInteger(rowId) || rowId < 0 || selectEventId.get(`facts:${sandboxId}`, rowId)) continue;
-          recordEvent({ sandboxId, raw: {
-            kind: 'activity_fact', fact_row_id: rowId, fact_id: fact.fact_id, fact_kind: fact.kind,
-            call_id: typeof fact.call_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(fact.call_id) ? fact.call_id : null,
-            // Stamped from the fact's own time: a read orders connections and
-            // lookups without the proxy clock.
-            timestamp_ns: nsText(fact.last_ns) ?? nsText(fact.first_ns) ?? undefined, fact,
-          } });
-          written += 1;
+        const held = q("SELECT json_extract(payload_json,'$.fact_id') AS id FROM runtime_events WHERE stream_id=? AND stream_sequence=?");
+        for (const fact of rows) {
+          const row = held.get(`facts:${sandboxId}`, fact.id);
+          if (row && row.id !== redactor.redactValue({ fact_id: fact.fact_id }).value.fact_id) return { written: 0, reset: fact.id };
         }
-        return written;
+        const written = writeFacts(sandboxId, facts);
+        if (sourceId) q(`INSERT INTO runtime_capture_checkpoints VALUES(?,?,?,?) ON CONFLICT(sandbox_id,source_id)
+          DO UPDATE SET cursor=MAX(cursor,excluded.cursor),
+          body_json=CASE WHEN excluded.cursor>=cursor THEN excluded.body_json ELSE body_json END`)
+          .run(containerId, `facts:${sourceId}`, cursor,
+            JSON.stringify({ checked_at_ms: Date.now(), fact_id: rows.find((fact) => fact.id === cursor)?.fact_id }));
+        return { written, reset: null };
       });
     },
 
