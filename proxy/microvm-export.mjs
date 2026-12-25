@@ -43,7 +43,9 @@ async function readJson(fetchImpl, url, init, ms) {
     timer = setTimeout(() => {
       reject(new SourceFailure('unavailable', `no answer within ${Math.round(ms)} ms`));
       controller.abort();
-    }, ms);
+    // Node truncates fractional delays. Rounding down a source-limited
+    // request can misclassify its deadline as an ordinary fetch failure.
+    }, Math.ceil(ms));
   });
   const answer = async () => {
     const response = await fetchImpl(url, { ...init, signal: controller.signal });
