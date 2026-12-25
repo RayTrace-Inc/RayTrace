@@ -434,6 +434,24 @@ test('a source checkpoint failure does not reject the background poll and retrie
  try{await forwarder.discover();await assert.doesNotReject(forwarder.poll());fail=false;await forwarder.poll();assert.equal(saved,1);}finally{forwarder.stop();}
 });
 
+test('an event page without its events is an outage: the cursor stays where it was', async () => {
+  const saved = [];
+  let broken = true;
+  const coverage = { source_instance_id: 'boot', streams: [], latest: 50 };
+  const fetchImpl = async (url) => ({ ok: true, json: async () => (url.endsWith('/api/projects') ? [{ id: SESSION, container_id: CONTAINER }]
+    : url.includes('/coverage?') ? coverage : broken ? { next_after: null, coverage } : { events: [], next_after: null, coverage }) });
+  const forwarder = startGvisorForwarder({ ingest: async () => new Map(), finish: () => {}, fetchImpl, log: () => {}, saveProgress: async (row) => { saved.push(row); }, pollMs: 60_000, discoverMs: 60_000 });
+  try {
+    await forwarder.discover();
+    await forwarder.poll();
+    assert.equal(forwarder.sandboxes.get(CONTAINER).tracker.cursor, 0);
+    assert.equal(saved[0].coverage.unavailable, true);
+    broken = false;
+    await forwarder.poll();
+    assert.equal(saved[1].cursor, 50, 'a well-formed page still acknowledges rows outside the process feed');
+  } finally { forwarder.stop(); }
+});
+
 test('the hook announcing a file tool call is not a process of that call', () => {
   const announce = { ...exec(7, 300, 299, ['true', 'raytrace-tool', 'begin', 'Read', 'src/app.js']), executable: '/usr/bin/true', markers: { RAYTRACE_CALL_ID: 'toolu_1' } };
   assert.equal(toExecutionEvent(announce), null);

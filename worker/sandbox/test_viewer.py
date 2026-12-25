@@ -116,3 +116,52 @@ class PaginationTests(unittest.TestCase):
             self.assertEqual([(e['event_id'], e['kind']) for e in next_page['events']], [(2, 'process_exit')])
             reader.close()
             writer.close()
+
+
+class CoverageOfTheSourceTests(unittest.TestCase):
+    """What a reader needs to tell "all of it" from "cannot say" (#873)."""
+
+    def facts(self, *rows):
+        db = sqlite3.connect(':memory:')
+        db.execute('CREATE TABLE facts(id INTEGER PRIMARY KEY AUTOINCREMENT, container_id TEXT, body TEXT)')
+        for container in rows:
+            db.execute('INSERT INTO facts(container_id, body) VALUES(?,?)', (container, json.dumps({'kind': 'file'})))
+        db.commit()
+        self.addCleanup(db.close)
+        return db
+
+    def test_a_fact_page_gives_the_containers_own_last_id(self):
+        db = self.facts('box', 'box', 'other')
+        page = viewer.fact_page(db, {'container': ['box'], 'after': ['0']})
+        self.assertEqual([fact['id'] for fact in page['facts']], [1, 2])
+        self.assertEqual((page['container_latest'], page['latest']), (2, 3))
+        self.assertIs(page['available'], True)
+        empty = viewer.fact_page(db, {'container': ['new'], 'after': ['0']})
+        self.assertEqual((empty['facts'], empty['container_latest'], empty['available']), ([], 0, True))
+        self.assertEqual(viewer.fact_page(db, {'after': ['0']})['container_latest'], 3, 'without a container: over all')
+
+    def test_no_facts_table_is_said_and_any_other_failure_is_raised(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        self.assertEqual(viewer.fact_page(db, {'after': ['0']}),
+                         {'facts': [], 'next_after': None, 'latest': 0, 'container_latest': 0, 'available': False})
+        self.assertFalse(db.in_transaction)
+        locked = mock.Mock(in_transaction=False)
+        locked.execute.side_effect = sqlite3.OperationalError('database is locked')
+        with self.assertRaises(sqlite3.OperationalError):
+            viewer.fact_page(locked, {'after': ['0']})
+
+    def test_coverage_does_not_pass_a_locked_database_off_as_an_old_collector(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('CREATE TABLE runtime_events(id INTEGER PRIMARY KEY,container_id TEXT,received_ms INTEGER,kind TEXT,body TEXT)')
+        old = viewer.coverage_page(db, {'container': ['box']})
+        self.assertNotIn('source_instance_id', old, 'an old collector stays readable, with unknown health')
+        locked = mock.Mock()
+        def execute(sql, *args):
+            if 'collector_state' in sql:
+                raise sqlite3.OperationalError('database is locked')
+            return db.execute(sql, *args)
+        locked.execute.side_effect = execute
+        with self.assertRaises(sqlite3.OperationalError):
+            viewer.coverage_page(locked, {'container': ['box']})

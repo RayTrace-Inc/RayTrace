@@ -61,13 +61,22 @@ function makeViewerFetch({
         facts: slice,
         next_after: more ? lastId : null,
         latest: totalFacts,
+        container_latest: totalFacts,
+        available: true,
+      });
+    }
+    if (parsed.pathname === '/coverage') {
+      return makeJsonResponse({
+        source_instance_id: 'boot-1',
+        latest: stallBehindLatest ? Math.max(maxEventId, 50) : maxEventId,
+        streams: [{ id: 'conn-1', collector_id: 'boot-1', started_ms: 1, heartbeat_ms: 2, ended_ms: null, capabilities: { processes: true, files: true, network: true } }],
       });
     }
     if (parsed.pathname === '/events') {
       eventPollCount += 1;
       const after = Number(parsed.searchParams.get('after') || 0);
       const now = Date.now();
-      const baseStream = { id: 'conn-1', collector_id: 'boot-1', started_ms: now - 5000, heartbeat_ms: now, ended_ms: null, clock_measured: true };
+      const baseStream = { id: 'conn-1', collector_id: 'boot-1', started_ms: now - 5000, heartbeat_ms: now, ended_ms: null, clock_measured: true, capabilities: { processes: true, files: true, network: true } };
 
       if (stallBehindLatest) {
         if (after === 0 && flatEvents.length) {
@@ -181,6 +190,8 @@ test('interrupted /facts pagination discloses incomplete collection in export st
       db,
       viewerBase: 'http://viewer.local',
       fetchImpl: makeViewerFetch({ totalFacts: 2500, failFactsAtAfter: 2000 }),
+      noProgressMs: 20,
+      pollDelayMs: 1,
       containerId: CONTAINER,
       projectId: PROJECT,
     });
@@ -235,8 +246,7 @@ test('exportSandboxEvidence drains 12+ event pages across delayed final events a
       fetchImpl: makeViewerFetch({ totalFacts: 10, eventPages: pages, delayFinalEventPolls: 4 }),
       containerId: CONTAINER,
       projectId: PROJECT,
-      maxStagnantPolls: 3,
-      maxBehindStagnantPolls: 8,
+      pollDelayMs: 1,
     });
     assert.equal(status.complete, true, 'delayed final event page must be captured instead of stopping after 3 stagnant polls');
     assert.equal(status.events.complete, true);
@@ -258,7 +268,8 @@ test('exportSandboxEvidence drains 12+ event pages across delayed final events a
       fetchImpl: makeViewerFetch({ totalFacts: 0, eventPages: [[pages[0][0]]], stallBehindLatest: true }),
       containerId: CONTAINER,
       projectId: PROJECT,
-      maxBehindStagnantPolls: 4,
+      noProgressMs: 20,
+      pollDelayMs: 1,
     });
     assert.equal(status.complete, false);
     assert.equal(status.events.complete, false);
@@ -289,7 +300,7 @@ test('hook_state_reset events persist into evidence.db and surface in captureHea
         checked_at_ms: now,
         latest: 10,
         forwarded_through_ms: now,
-        streams: [{ id: 'conn-1', collector_id: 'boot-1', started_ms: now - 5000, heartbeat_ms: now, ended_ms: null, clock_measured: true }],
+        streams: [{ id: 'conn-1', collector_id: 'boot-1', started_ms: now - 5000, heartbeat_ms: now, ended_ms: null, clock_measured: true, capabilities: { processes: true, files: true, network: true } }],
       },
     });
     assert.equal(db.captureHealth(PROJECT, { since: now - 4000, until: now, now }).history, 'no_known_gaps');
@@ -470,7 +481,7 @@ test('split export preserves growing assistant exchange under the same requestId
     });
     assert.equal(first.complete, false, 'unlinked tool result during active tail must not report complete=true');
     assert.ok(first.incomplete_reasons.includes('missing_tool_results'));
-    assert.equal(first.coverage_version, 2);
+    assert.equal(first.coverage_version, 3);
     assert.equal(first.coverage.tool_results.expected, 1);
     assert.equal(first.coverage.tool_results.linked, 0);
 

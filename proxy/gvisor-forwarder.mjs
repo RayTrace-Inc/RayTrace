@@ -453,7 +453,11 @@ export function startGvisorForwarder({
       }
       const url = `${viewerBase}/events?container=${containerId}&after=${tracker.cursor}&limit=500&processes=1`;
       let page;
-      try { page = await getJson(url, viewerHeaders()); } catch (error) {
+      try {
+        page = await getJson(url, viewerHeaders());
+        // Without its events a page says nothing, least of all that there are no more.
+        if (!Array.isArray(page?.events)) throw new Error('event page has no events');
+      } catch (error) {
         await saveProgress({containerId,projectId:sessionId,sourceId,cursor:tracker.cursor,
           coverage:{...coverage,streams:[],unavailable:true,checked_at_ms:Date.now()}});
         if (!viewerDown) { viewerDown = true; log(`[raytace][gvisor] evidence viewer not reachable at ${viewerBase} (${error.message})`); }

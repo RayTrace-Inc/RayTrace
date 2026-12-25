@@ -55,7 +55,7 @@ finally:
 
 ```python
 import modal
-from raytrace_adapters import wrap_modal
+from raytrace_adapters import IncompleteEvidenceError, wrap_modal
 
 app = modal.App.lookup("raytrace-demo", create_if_missing=True)
 img = modal.Image.debian_slim().apt_install("curl", "git", "ca-certificates")
@@ -66,9 +66,55 @@ try:
     rt.enable_dashboard_capture(sandbox_name="modal-demo")
     rt.run_claude("Fix the failing tests and run unittest to verify.")
     rt.pull_evidence_db("./out/modal-evidence")
+except IncompleteEvidenceError as error:
+    print("Evidence is incomplete:", error.status.get("incomplete_reasons"))
+    print("Saved files:", *error.files.values())
+    raise SystemExit(1)
 finally:
     sbx.terminate()
 ```
+
+## Exporting evidence
+
+**"Complete" means the download got everything that was recorded. It does not mean the recorder saw
+everything that happened.** Anything the recorder missed is missing from a complete export too. Known losses
+are in `recorder_gaps`.
+
+`pull_evidence_db()` reads two sources from the VM: process events and file/network facts. It returns
+only when both were read to their end. Otherwise it saves what it has and raises `IncompleteEvidenceError`:
+
+```python
+from raytrace_adapters import IncompleteEvidenceError
+
+try:
+    files = rt.pull_evidence_db("./out/evidence", collect_timeout_seconds=120)
+except IncompleteEvidenceError as error:
+    files = error.files
+    for name, source in error.status.get("sources", {}).items():
+        print(name, source["state"], source["reason"], source["progress"])
+```
+
+`collect_timeout_seconds` (default 60) is the limit for each source. The status is also kept in
+`rt.last_export_status`. Each entry in `sources` has:
+
+- `state`: `complete`; `incomplete` (the end was not reached); or `unknown` (the end cannot be shown, for
+  example `events_source_missing` when there are no events and no recorder reported this container, or
+  `facts_source_missing` when no fact engine ran in the VM).
+- `reason` and `detail`: why it is not complete, such as `facts_deadline_exceeded`.
+- `boundary`: where it ends. Process events end at the last one present when the export began. Facts end at
+  the end of their list, because a fact that changes moves to a new row.
+- `progress`: the cursor, and the pages and rows read by this export.
+- `recorder_gaps` (process events): losses the recorder itself reported.
+
+Calling it again continues process events from the saved cursor and reads facts from the start. Neither is
+stored twice.
+
+- **File facts are only in `runtime.db`.** `evidence.db` keeps network and DNS facts; `read_by_kind` and
+  `stored_in` give the counts and the place. The export is incomplete if the `runtime.db` copy ends before
+  either boundary.
+- **Old facts are removed in the VM** after 14 days, or beyond the newest 50,000 per container. Facts removed
+  before an export are not reported as missing, so export long runs in time.
+- A workload that keeps changing the same facts may never reach the end of the list. Stop it before exporting.
 
 ## Claude session and tool IDs
 
