@@ -181,6 +181,7 @@ test('divergence() and descendants() give the dashboard its proposed-vs-observed
   const children = store.descendants(['e1']);
   assert.deepEqual(children.map((c) => c.argv.join(' ')), ['sh -c node scripts/prepare.js', 'node scripts/prepare.js', 'rm -f notes/todo.md']);
   assert.deepEqual(children.map((c) => c.status), ['running', 'running', 'completed']);
+  assert.deepEqual(children.map((c) => [c.exit_code, c.exit_signal]), [[null, null], [null, null], [0, null]], 'a process still running has no exit code');
   assert.ok(children.every((c) => c.parent_call_id === 'call_1'));
 }));
 
