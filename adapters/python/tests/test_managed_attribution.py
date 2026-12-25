@@ -8,7 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
@@ -58,7 +58,10 @@ class ManagedAttribution(unittest.TestCase):
         env = self.launch_env()
         self.assertEqual(env["RAYTRACE_SESSION"], "session-1")
         self.assertNotIn("RAYTRACE_CALL_ID", env)
-        self.rt.exec("tool", session_only=True, call_id="tool-2")
+        # Explicitly tagged shell builtins need the normal re-exec path (#991).
+        with patch.object(self.rt, "_exec", wraps=self.rt._exec) as launch:
+            self.rt.exec("exit 7", session_only=True, call_id="tool-2")
+            self.assertFalse(launch.call_args.kwargs["session_only"])
         self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "tool-2")
         self.rt.exec("next")
         self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "call_03")

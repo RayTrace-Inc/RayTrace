@@ -345,12 +345,12 @@ PY
         if self._dashboard_enabled and self._claude_runs == 0:
             self._exec_before_claude = True
         return self._exec(command, call_id=call_id, cwd=cwd, env=env, user=user, timeout=timeout,
-                          session_only=session_only, explicit_marker=bool(call_id))
+                          session_only=session_only and not call_id)
 
     def _exec(
         self, command: str, *, call_id: str | None, env: dict[str, str] | None,
         user: str | None, timeout: int, session_only: bool, cwd: str | None = None,
-        launch_id: str | None = None, explicit_marker: bool = False,
+        launch_id: str | None = None,
     ) -> ExecResult:
         if not self._bootstrapped:
             self.start()
@@ -367,7 +367,7 @@ PY
             "PATH": "/opt/node22/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         }
         # The long-lived harness carries only a session. Its hooks supply per-tool IDs.
-        if not session_only or explicit_marker:
+        if not session_only:
             env_map["RAYTRACE_CALL_ID"] = cid
         if launch_id:
             env_map["RAYTRACE_LAUNCH_ID"] = launch_id
