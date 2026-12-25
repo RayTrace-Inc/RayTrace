@@ -110,7 +110,8 @@ export type FileFact = Fact & {
   intent?: 'read' | 'write' | 'delete' | 'rename' | 'permissions';
   to?: string;
   basis?: { syscall?: string | null; errno?: string; path_from?: 'argv' | 'argv_folder' | 'argv_text'; watcher?: string[];
-    before?: Photo | null; after?: Photo | null; note?: string; candidates?: { pid: number; process: string | null }[] };
+    before?: Photo | null; after?: Photo | null; note?: string;
+    candidates?: { pid: number; process: string | null; call_id?: string | null; syscall?: string | null }[] };
 };
 export type NetworkFact = Fact & {
   ip: string; port: number;

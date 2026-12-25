@@ -1441,16 +1441,22 @@ class Engine(threading.Thread):
                     link = self.linked(box, path, after, cause['at_ns'])
                     if link:
                         found, via = [(link['who'], link['syscall'])], link['path']
-            who, call = found[0] if found else ({}, None)
-            who = self.called(box, who, path, cause['at_ns'])
+            candidates = [(self.called(box, actor, path, cause['at_ns']), syscall)
+                          for actor, syscall in found] if found else []
+            who, call = candidates[0] if candidates else ({}, None)
+            if len({actor.get('call_id') for actor, _ in candidates}) > 1:
+                # A settled snapshot cannot prove which of these calls changed the file.
+                who, call = {}, None
             certainty = 'unattributed' if not found else 'confirmed' if len(found) == 1 else 'one_of'
             basis = {'syscall': call, 'watcher': sorted(cause['events']), 'before': before, 'after': after, 'resolution': 'lexical'}
             if note:
                 basis['note'] = note
             if via:
                 basis.update(resolution='link', via=via, note='opened under another name that is a link to this file')
-            if len(found) > 1:
-                basis['candidates'] = [{'pid': other['pid'], 'process': other['name']} for other, _ in found[:5]]
+            if len(candidates) > 1:
+                basis['candidates'] = [{'pid': other.get('pid'), 'process': other.get('name'),
+                                        'call_id': other.get('call_id'), 'syscall': syscall}
+                                       for other, syscall in candidates[:5]]
             fact = self.fact(box, 'file', (path, effect, certainty), who,
                              {'path': path, 'guard': guard, 'effect': effect, 'certainty': certainty, 'basis': basis}, cause['at_ns'])
             fact['basis']['after'] = after

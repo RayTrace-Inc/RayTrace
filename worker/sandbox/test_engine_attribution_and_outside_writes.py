@@ -28,6 +28,31 @@ def _make_engine():
 
 
 class TestEngineAttributionAndOutsideWrites(unittest.TestCase):
+    def test_overlapping_writers_do_not_claim_one_call_id(self):
+        eng = _make_engine()
+        with tempfile.TemporaryDirectory() as ws:
+            target = Path(ws) / 'shared.txt'
+            target.write_text('before')
+            box = rt_engine.Sandbox('a' * 64)
+            box.workspace = ws
+            box.guarded = {'shared.txt': 'project'}
+            box.photos['shared.txt'] = rt_engine.photo(ws, 'shared.txt')
+            for pid, call_id in ((201, 'first'), (202, 'second')):
+                box.processes[pid] = {'start_ns': str(pid), 'ppid': 1, 'name': 'python3',
+                                      'argv': ['python3', 'edit.py'], 'call_id': call_id, 'own': False}
+                eng.opened(box, {'pid': pid, 'ppid': 1, 'sysno': 56,
+                                 'pathname': '/workspace/shared.txt',
+                                 'flags': 1 | rt_engine.O_TRUNC, 'errno': 0,
+                                 'timestamp_ns': str(time.time_ns())})
+            target.write_text('after')
+            eng.noticed(box, 'shared.txt', ['modify', 'close_write'])
+            eng.look(box, 'shared.txt')
+        fact, = (f for f in eng.facts.values() if f['kind'] == 'file')
+        self.assertEqual(fact['certainty'], 'one_of')
+        self.assertIsNone(fact['call_id'])
+        self.assertIsNone(fact['basis']['syscall'])
+        self.assertEqual({c['call_id'] for c in fact['basis']['candidates']}, {'first', 'second'})
+
     def test_overlapping_file_tool_windows_stay_ambiguous_and_open_windows_cap(self):
         ms = 1_000_000
         t0 = 1_700_000_000_000 * ms
