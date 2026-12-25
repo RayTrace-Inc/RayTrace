@@ -102,3 +102,11 @@ python3 adapters/python/tests/live_verify_claude_repo.py e2b modal
 # Live Modal VM run producing a local dashboard-ready evidence.db
 python3 adapters/python/tests/run_modal_for_dashboard.py --out ./tmp/modal-evidence
 ```
+
+### Seeding workspace files
+
+`write_workspace_file` replaces the destination with a file owned by UID/GID
+1000 and mode 0644. The workload user can edit it. Other guest users can read
+it, so keep secrets out of seeded files. Parent directories retain their own
+permissions. Use the host helper to replace a seed again, since an unprivileged
+container root may lack permission to write the workload user's file directly.

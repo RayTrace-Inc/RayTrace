@@ -54,6 +54,44 @@ if [ "$NEED_NODE" -eq 1 ] || [ "$(readlink /usr/local/bin/node || true)" = /opt/
 fi"""
 
 
+# Stage outside the guest workspace, then publish via the verified directory.
+# Replacing the entry lets us seed the same file twice without writing through
+# a workload-owned inode or following a link.
+_INSTALL_SEEDED_FILE = """
+import os, secrets, shutil, stat, sys
+source, path, uid, gid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+*parents, name = [p for p in path.split("/") if p]
+fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+for part in parents:
+    try:
+        os.mkdir(part, mode=0o755, dir_fd=fd)
+    except FileExistsError:
+        pass
+    child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    os.close(fd)
+    fd = child
+try:
+    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+except FileNotFoundError:
+    pass
+else:
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        sys.exit("expected a regular file with a single link")
+tmp = ".raytrace-" + secrets.token_hex(16)
+target = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd)
+try:
+    with os.fdopen(target, "wb") as out, open(source, "rb") as src:
+        shutil.copyfileobj(src, out)
+        out.flush()
+        os.fchown(target, uid, gid)
+        os.fchmod(target, 0o644)
+    os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+except BaseException:
+    os.unlink(tmp, dir_fd=fd)
+    raise
+"""
+
+
 class IncompleteEvidenceError(RuntimeError):
     """A partial export was saved. Inspect status and files before using it."""
 
@@ -1128,12 +1166,22 @@ PY
         """Write a file into the sandbox workspace (outside gVisor, e.g. seeding project files)."""
         if not self._bootstrapped:
             self.start()
-        clean = rel_path.lstrip("/")
+        clean = posixpath.normpath(rel_path.lstrip("/"))
+        if clean in (".", "..") or clean.startswith("../"):
+            raise ValueError(f"path must name a file inside the workspace: {rel_path!r}")
         full = f"{self.host_workspace}/{clean}"
         data = content.encode("utf-8") if isinstance(content, str) else content
-        parent = str(Path(full).parent)
-        self.transport.run_host(f"mkdir -p {shlex.quote(parent)}", as_root=True, timeout=30)
-        self.transport.write_bytes(full, data)
+        stage = f"/tmp/raytrace-seed-{uuid.uuid4().hex}"
+        try:
+            self.transport.write_bytes(stage, data)
+            res = self.transport.run_host(
+                f"python3 -c {shlex.quote(_INSTALL_SEEDED_FILE)} {stage} {shlex.quote(full)} 1000 1000",
+                as_root=True, timeout=30,
+            )
+            if res.exit_code != 0:
+                raise RuntimeError(f"failed to install file and set ownership of {full}: {res.stderr}")
+        finally:
+            self.transport.run_host(f"rm -f -- {stage}", as_root=True, timeout=30)
 
     def read_workspace_file(self, rel_path: str) -> bytes:
         clean = rel_path.lstrip("/")

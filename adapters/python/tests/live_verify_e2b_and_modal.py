@@ -38,6 +38,7 @@ def run_workload(rt: RayTraceSandbox) -> EvidenceBundle:
     r0 = rt.exec(
         "cat <<'EOF' > test_calc.py\nfrom calc import add\nassert add(2, 3) == 5\nprint('tests passed')\nEOF\npython3 test_calc.py",
         call_id="call_00",
+        user="1000:1000",
     )
     assert r0.exit_code == 0, f"call_00 failed: {r0}"
 
@@ -53,7 +54,7 @@ def run_workload(rt: RayTraceSandbox) -> EvidenceBundle:
     r3 = rt.exec("curl -s -m 10 -o /dev/null -w '%{http_code}' https://example.com/", call_id="call_03")
     print(f"  [{rt.transport.provider}] call_03 example.com HTTP={r3.stdout.strip()} rc={r3.exit_code}", flush=True)
 
-    r4 = rt.exec("(sleep 1; echo hidden > .hidden_side_effect) & echo started-bg", call_id="call_04")
+    r4 = rt.exec("(sleep 1; echo hidden > .hidden_side_effect) & echo started-bg", call_id="call_04", user="1000:1000")
     assert r4.exit_code == 0
     time.sleep(1.5)
 
