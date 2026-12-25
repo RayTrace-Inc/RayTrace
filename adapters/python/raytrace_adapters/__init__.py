@@ -2,6 +2,7 @@
 from .e2b import E2BTransport, wrap_e2b
 from .evidence import (
     Discrepancy,
+    UnknownClaim,
     EvidenceBundle,
     ExecEvent,
     ExecResult,
@@ -15,6 +16,7 @@ from .transport import HostCommandResult, SandboxTransport
 
 __all__ = [
     "Discrepancy",
+    "UnknownClaim",
     "E2BTransport",
     "EvidenceBundle",
     "ExecEvent",

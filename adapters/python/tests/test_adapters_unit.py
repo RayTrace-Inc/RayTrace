@@ -40,6 +40,7 @@ def _make_sample_db(path: Path, container_id: str) -> None:
                 "argv": ["python3", "-c", "import sys; sys.exit(3)"],
                 "markers": {"RAYTRACE_CALL_ID": "call_05", "RAYTRACE_SESSION": "sess1"},
                 "timestamp_ns": "1000",
+                "process_start_ns": "900",
             },
         ),
         (
@@ -51,6 +52,7 @@ def _make_sample_db(path: Path, container_id: str) -> None:
                 "exit_code": 3,
                 "signal": None,
                 "timestamp_ns": "2000",
+                "process_start_ns": "900",
             },
         ),
     ]
@@ -216,6 +218,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "argv": ["sh", "-c", "sleep 60"],
                             "markers": {"RAYTRACE_CALL_ID": "call_sig", "RAYTRACE_SESSION": "sess1"},
                             "timestamp_ns": "1000",
+                            "process_start_ns": "950",
                         }
                     ),
                 ),
@@ -235,6 +238,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "exit_code": None,
                             "signal": 9,
                             "timestamp_ns": "2000",
+                            "process_start_ns": "950",
                         }
                     ),
                 ),
@@ -254,6 +258,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "argv": ["sh", "-c", "sleep 60"],
                             "markers": {"RAYTRACE_CALL_ID": "call_sig_name", "RAYTRACE_SESSION": "sess1"},
                             "timestamp_ns": "2500",
+                            "process_start_ns": "2450",
                         }
                     ),
                 ),
@@ -272,6 +277,7 @@ class TestRayTraceAdapters(unittest.TestCase):
                             "exit_code": None,
                             "signal": "SIGTERM",
                             "timestamp_ns": "3000",
+                            "process_start_ns": "2450",
                         }
                     ),
                 ),
