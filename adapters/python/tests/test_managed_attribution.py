@@ -1,5 +1,6 @@
 """Regression tests for the adapter/recorder boundary. No cloud credentials needed."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shlex
 import subprocess
@@ -7,7 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
@@ -48,6 +49,33 @@ class ManagedAttribution(unittest.TestCase):
         for label in ("claude_run", None):
             result = self.rt.exec("true", call_id=label)
             self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], result.call_id)
+
+    def test_session_only_launch_has_no_inherited_tool_marker(self):
+        self.rt.exec("first", call_id="first", env={"RAYTRACE_CALL_ID": "spoof"})
+        self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "first")
+        self.rt.exec("agent", session_only=True, env={"RAYTRACE_CALL_ID": "stale",
+                                                      "RAYTRACE_SESSION": "other"})
+        env = self.launch_env()
+        self.assertEqual(env["RAYTRACE_SESSION"], "session-1")
+        self.assertNotIn("RAYTRACE_CALL_ID", env)
+        # Explicitly tagged shell builtins need the normal re-exec path (#991).
+        with patch.object(self.rt, "_exec", wraps=self.rt._exec) as launch:
+            self.rt.exec("exit 7", session_only=True, call_id="tool-2")
+            self.assertFalse(launch.call_args.kwargs["session_only"])
+        self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "tool-2")
+        self.rt.exec("next")
+        self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "call_03")
+
+    def test_identical_concurrent_tools_keep_distinct_explicit_markers(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda marker: self.rt.exec("printf same", call_id=marker),
+                                    ("tool-A", "tool-B")))
+        self.assertEqual({result.call_id for result in results}, {"tool-A", "tool-B"})
+        commands = [call.args[0] for call in self.host.run_host.call_args_list]
+        self.assertEqual(len(commands), 2)
+        self.assertTrue(all("--env RAYTRACE_SESSION=session-1" in command for command in commands))
+        self.assertEqual(sum("--env RAYTRACE_CALL_ID=tool-A" in command for command in commands), 1)
+        self.assertEqual(sum("--env RAYTRACE_CALL_ID=tool-B" in command for command in commands), 1)
 
     def test_managed_file_tools_match_their_own_ids(self):
         result = self.rt.run_claude("edit", record_dashboard=True)
