@@ -24,7 +24,14 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
     // The next run owns its first millisecond. Agent finish belongs to the run.
     const last=end===next ? end-1 : end;
     if(Number.isFinite(from) && from<=to && endedAt!==null && last>to) {
-      const result=captureHealth({...interval,since:to+1,until:last});
+      // The close that ends this watch marks its boundary: no problem inside it.
+      // Known by its connection, since its time and the stream's end are converted
+      // to this clock separately and can differ. A close with a reason was written
+      // for a stopped collector, so its end is only assumed: it always counts.
+      const closing=stop<next ? active.filter(s=>s.ended_ms===stop) : [];
+      const endsWatch=e=>e.kind==='collector_disconnected' && closing.some(s=>s.id===e.source_connection_id && s.collector_id===e.source_instance_id);
+      const inside=scoped.flatMap(e=>!endsWatch(e) ? [e] : e.reason ? [{...e,recorded_at_ms:stop}] : []);
+      const result=captureHealth({...interval,events:inside,since:to+1,until:last});
       watch.history=result.history;
       watch.issues=result.issues;
     }
