@@ -123,6 +123,7 @@ SCHEMA = '''
   CREATE TABLE IF NOT EXISTS facts (id INTEGER PRIMARY KEY AUTOINCREMENT, fact_id TEXT NOT NULL UNIQUE,
     container_id TEXT NOT NULL, kind TEXT NOT NULL, at_ns TEXT NOT NULL, received_ms INTEGER NOT NULL, body TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS facts_container ON facts(container_id, id);
+  CREATE TABLE IF NOT EXISTS facts_retention (container_id TEXT PRIMARY KEY, removed_through_id INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS dns_cache (client TEXT NOT NULL, ip TEXT NOT NULL, name TEXT NOT NULL, seen_ns INTEGER NOT NULL,
     PRIMARY KEY (client, ip));
   -- Each process's connection to the sandbox network's resolver: dns_forwarder.py
@@ -1005,10 +1006,31 @@ class Engine(threading.Thread):
         for fact_id in [fact_id for fact_id, fact in self.facts.items() if fact['touched'] < idle]:
             del self.facts[fact_id]
 
+    def _record_removed_facts(self, container, max_id):
+        """Remember the highest fact row id removed by retention for a container."""
+        if max_id is None:
+            return
+        self.db.execute(
+            'INSERT INTO facts_retention(container_id, removed_through_id) VALUES (?, ?) '
+            'ON CONFLICT(container_id) DO UPDATE SET removed_through_id = MAX(removed_through_id, excluded.removed_through_id)',
+            (container, max_id),
+        )
+
     def sweep(self):
         """Retention on this host: facts are kept two weeks, and no sandbox keeps more than its newest 50,000."""
-        self.db.execute('DELETE FROM facts WHERE received_ms < ?', (int(time.time() * 1000) - RETAIN_DAYS * 86_400_000,))
+        cutoff_ms = int(time.time() * 1000) - RETAIN_DAYS * 86_400_000
+        for container, max_id in self.db.execute(
+            'SELECT container_id, MAX(id) FROM facts WHERE received_ms < ? GROUP BY container_id',
+            (cutoff_ms,),
+        ).fetchall():
+            self._record_removed_facts(container, max_id)
+        self.db.execute('DELETE FROM facts WHERE received_ms < ?', (cutoff_ms,))
         for (container,) in self.db.execute('SELECT container_id FROM facts GROUP BY container_id HAVING count(*) > ?', (RETAIN_ROWS,)).fetchall():
+            max_id = self.db.execute(
+                'SELECT MAX(id) FROM facts WHERE container_id = ? AND id NOT IN (SELECT id FROM facts WHERE container_id = ? ORDER BY id DESC LIMIT ?)',
+                (container, container, RETAIN_ROWS),
+            ).fetchone()[0]
+            self._record_removed_facts(container, max_id)
             self.db.execute('DELETE FROM facts WHERE container_id = ? AND id NOT IN (SELECT id FROM facts WHERE container_id = ? ORDER BY id DESC LIMIT ?)',
                             (container, container, RETAIN_ROWS))
         self.db.execute('DELETE FROM dns_cache WHERE seen_ns < ?', (time.time_ns() - 86_400_000_000_000,))

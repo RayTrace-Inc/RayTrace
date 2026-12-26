@@ -30,7 +30,7 @@ const fact = (id, kind = 'dns', extra = {}) => ({
 const stream = (capabilities) => ({ id: 'conn-1', collector_id: 'boot-1', container_id: CONTAINER, started_ms: 1, heartbeat_ms: 2, ended_ms: null, capabilities });
 
 /** viewer.py's three endpoints over arrays. A hook may answer a request instead: it gets the cursor and the request's number. */
-function viewer({ events = [], facts = [], onEvents, onFacts, onCoverage, files = true, gaps = 0, hostLatest, streams, sourceId = 'boot-1' } = {}) {
+function viewer({ events = [], facts = [], onEvents, onFacts, onCoverage, files = true, gaps = 0, hostLatest, removedThrough = 0, streams, sourceId = 'boot-1' } = {}) {
   const asked = { events: [], facts: [], coverage: 0 };
   const last = (rows, key) => rows.at(-1)?.[key] ?? 0;
   const coverage = () => ({ source_instance_id: sourceId, latest: last(events, 'event_id'), gaps,
@@ -58,7 +58,7 @@ function viewer({ events = [], facts = [], onEvents, onFacts, onCoverage, files 
     const own = await onFacts?.(after, asked.facts.length);
     if (own) return own;
     const { taken, next_after } = page(facts, 'id', after, limit);
-    return json({ facts: taken, next_after, latest: hostLatest ?? last(facts, 'id'), container_latest: last(facts, 'id'), available: true });
+    return json({ facts: taken, next_after, latest: hostLatest ?? last(facts, 'id'), container_latest: last(facts, 'id'), removed_through: removedThrough, available: true });
   };
   return { fetchImpl, asked, coverage };
 }
@@ -641,4 +641,38 @@ test('a slower export does not leave its fact beside a later cursor', LIMIT, () 
   save(5);
   save(3);
   assert.deepEqual(t.db.readCheckpoint(CONTAINER, 'facts:boot-1'), { cursor: 5, factId: 'dns-5', corrupt: false });
+}));
+
+test('partial retention removing unread facts between exports reports unknown', LIMIT, () => withReopen(async (t) => {
+  const initial = Array.from({ length: 5 }, (_, i) => fact(i + 1));
+  const afterSweep = Array.from({ length: 5 }, (_, i) => fact(i + 16));
+  const first = await t.run(viewer({ facts: initial }), { pageLimit: 5 });
+  assert.equal(first.complete, true);
+  assert.equal(first.facts.cursor, 5);
+
+  // Retention removed facts 1..15 (6..15 were never read), leaving 16..20.
+  const second = await t.run(viewer({ facts: afterSweep, removedThrough: 15 }), { pageLimit: 5 });
+  assert.equal(second.complete, false);
+  assert.equal(second.sources.filesystem_facts.state, 'unknown');
+  assert.equal(second.facts.reason, 'facts_removed_by_retention');
+  assert.equal(second.facts.cursor, 20);
+}));
+
+test('first export reports unknown when retention removed facts before it ran', LIMIT, () => withReopen(async (t) => {
+  const remaining = [fact(11), fact(12)];
+  const status = await t.run(viewer({ facts: remaining, removedThrough: 10 }));
+  assert.equal(status.complete, false);
+  assert.equal(status.sources.filesystem_facts.state, 'unknown');
+  assert.equal(status.facts.reason, 'facts_removed_by_retention');
+}));
+
+test('retention removing only already-exported facts stays complete', LIMIT, () => withReopen(async (t) => {
+  const initial = Array.from({ length: 15 }, (_, i) => fact(i + 1));
+  assert.equal((await t.run(viewer({ facts: initial }), { pageLimit: 20 })).complete, true);
+
+  const nextFacts = [fact(16)];
+  const second = await t.run(viewer({ facts: nextFacts, removedThrough: 15 }), { pageLimit: 20 });
+  assert.equal(second.complete, true);
+  assert.equal(second.sources.filesystem_facts.state, 'complete');
+  assert.equal(second.facts.reason, null);
 }));

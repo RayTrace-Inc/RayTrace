@@ -141,8 +141,18 @@ def fact_page(db, query):
         facts = [{**json.loads(body), 'id': identifier} for identifier, body in rows[:limit]]
         latest = db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'facts'").fetchone()
         last = db.execute('SELECT COALESCE(MAX(id), 0) FROM facts' + (' WHERE container_id = ?' if container else ''), (container,) if container else ()).fetchone()[0]
+        try:
+            if container:
+                row = db.execute('SELECT removed_through_id FROM facts_retention WHERE container_id = ?', (container,)).fetchone()
+                removed_through = row[0] if row else 0
+            else:
+                removed_through = db.execute('SELECT COALESCE(MAX(removed_through_id), 0) FROM facts_retention').fetchone()[0]
+        except sqlite3.OperationalError as error:
+            if not not_there(error):
+                raise
+            removed_through = 0
         return {'facts': facts, 'next_after': facts[-1]['id'] if len(rows) > limit else None, 'latest': latest[0] if latest else 0,
-                'container_latest': last, 'available': True}
+                'container_latest': last, 'removed_through': removed_through, 'available': True}
     except sqlite3.OperationalError as error:
         if not not_there(error):
             raise

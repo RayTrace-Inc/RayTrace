@@ -169,10 +169,16 @@ export async function drainSandboxFacts({
   const repeats = repeatCounter('id');
   const out = { pages: 0, read: 0, written: 0, alreadyStored: 0, readByKind: {}, startCursor: 0, cursor: 0, latest: null };
   const end = (state, reason = null, detail = null) => ({ ...out, state, complete: state === 'complete', reason, detail });
+  let removedThrough = 0;
 
   // The resolver writes dns facts to the same table, so rows alone do not show an engine.
-  const finished = () => (engine === true ? end('complete')
-    : end('unknown', 'facts_engine_unverified', 'no recorder stream says the fact engine ran'));
+  const finished = () => {
+    if (engine !== true) return end('unknown', 'facts_engine_unverified', 'no recorder stream says the fact engine ran');
+    if (removedThrough > out.startCursor) {
+      return end('unknown', 'facts_removed_by_retention', `retention removed facts through row ${removedThrough} past start cursor ${out.startCursor}`);
+    }
+    return end('complete');
+  };
 
   const readPage = async (after) => {
     const { ok, status, body } = await readJson(fetchImpl, `${url}&after=${after}&limit=${limit}`, {}, clock.requestMs());
@@ -180,6 +186,7 @@ export async function drainSandboxFacts({
     checkRows(body?.facts, 'id', { nextAfter: body?.next_after, limit, containerId, rowContainer: containerId });
     if (!isRowId(body.latest)) throw malformed('page has no latest fact id');
     if (body.container_latest !== undefined && !isRowId(body.container_latest)) throw malformed('container_latest is not an id');
+    if (body.removed_through !== undefined && !isRowId(body.removed_through)) throw malformed('removed_through is not an id');
     const unnamed = body.facts.find((fact) => typeof fact.fact_id !== 'string' || !fact.fact_id || fact.fact_id.length > 64);
     if (unnamed) throw malformed(`fact ${unnamed.id} has no usable fact_id`);
     return body;
@@ -223,6 +230,7 @@ export async function drainSandboxFacts({
       const proving = unproven !== null;
       const page = await readPage(proving ? out.cursor - 1 : out.cursor);
       out.latest = page.latest;
+      removedThrough = Math.max(removedThrough, page.removed_through ?? 0);
       const known = page.container_latest;
       // `latest` is the highest id ever given, so clean-up never lowers it: with it
       // at or past the cursor, an emptied container is retention, and what it
