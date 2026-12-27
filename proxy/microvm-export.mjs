@@ -169,13 +169,14 @@ export async function drainSandboxFacts({
   const repeats = repeatCounter('id');
   const out = { pages: 0, read: 0, written: 0, alreadyStored: 0, readByKind: {}, startCursor: 0, cursor: 0, latest: null };
   const end = (state, reason = null, detail = null) => ({ ...out, state, complete: state === 'complete', reason, detail });
-  let removedThrough = 0;
+  let retentionGap = sourceId ? db.readFactRetentionGap(containerId, sourceId) : null;
 
   // The resolver writes dns facts to the same table, so rows alone do not show an engine.
   const finished = () => {
     if (engine !== true) return end('unknown', 'facts_engine_unverified', 'no recorder stream says the fact engine ran');
-    if (removedThrough > out.startCursor) {
-      return end('unknown', 'facts_removed_by_retention', `retention removed facts through row ${removedThrough} past start cursor ${out.startCursor}`);
+    if (retentionGap) {
+      return end('unknown', 'facts_removed_by_retention',
+        `retention removed facts through row ${retentionGap.removed_through} past cursor ${retentionGap.after_cursor}`);
     }
     return end('complete');
   };
@@ -192,13 +193,15 @@ export async function drainSandboxFacts({
     return body;
   };
   /** Stores a page and its cursor; returns the row that shows a replaced source, if any. */
-  const store = (facts) => {
+  const store = (facts, pageGap = null) => {
     if (!facts.length) return null;
     const kept = sandboxFactPage({ facts }).facts;
     let written = 0;
     let reset = null;
     try {
-      ({ written, reset } = db.recordActivityFactsPage({ containerId, projectId: sessionId, sourceId, rows: facts, facts: kept, cursor: facts.at(-1).id }));
+      ({ written, reset } = db.recordActivityFactsPage({
+        containerId, projectId: sessionId, sourceId, rows: facts, facts: kept, cursor: facts.at(-1).id, retentionGap: pageGap,
+      }));
     } catch (error) { throw new SourceFailure('store', error?.message ?? 'facts not stored'); }
     if (reset !== null) return reset;
     out.written += written;
@@ -230,13 +233,26 @@ export async function drainSandboxFacts({
       const proving = unproven !== null;
       const page = await readPage(proving ? out.cursor - 1 : out.cursor);
       out.latest = page.latest;
-      removedThrough = Math.max(removedThrough, page.removed_through ?? 0);
       const known = page.container_latest;
+      const committedBeforePage = out.cursor;
+      if (page.removed_through !== undefined && page.removed_through > committedBeforePage && !retentionGap) {
+        retentionGap = { removed_through: page.removed_through, after_cursor: committedBeforePage };
+      }
       // `latest` is the highest id ever given, so clean-up never lowers it: with it
       // at or past the cursor, an emptied container is retention, and what it
-      // removed may include facts never read.
+      // removed may include facts never read. When `removed_through` is provided,
+      // only an unread gap (or an earlier persisted gap) makes coverage unknown.
       if (out.cursor > 0 && page.latest >= out.cursor && known === 0 && !page.facts.length) {
-        return end('unknown', 'facts_removed_by_retention', `no facts of this container are left after cursor ${out.cursor}`);
+        if (page.removed_through === undefined || retentionGap) {
+          if (retentionGap && sourceId) {
+            db.recordFactRetentionGap({
+              containerId, projectId: sessionId, sourceId,
+              removedThrough: retentionGap.removed_through, afterCursor: retentionGap.after_cursor,
+            });
+          }
+          return end('unknown', 'facts_removed_by_retention', `no facts of this container are left after cursor ${out.cursor}`);
+        }
+        return finished();
       }
       if (page.latest < out.cursor || known < out.cursor) {
         return end('incomplete', 'facts_source_reset', `source ends at ${known ?? page.latest}, before cursor ${out.cursor}; ${RECOVER}`);
@@ -254,8 +270,14 @@ export async function drainSandboxFacts({
       if (count >= SAME_PAGE_LIMIT) return end('incomplete', 'facts_cursor_stalled', `cursor stuck at ${out.cursor}`);
       if (count) throw new SourceFailure('repeated', `page repeated at cursor ${out.cursor}`);
       const fresh = page.facts.filter((fact) => fact.id > out.cursor);
-      const reset = store(fresh);
+      const reset = store(fresh, retentionGap);
       if (reset !== null) return end('incomplete', 'facts_source_reset', `row ${reset} holds a different fact; ${RECOVER}`);
+      if (!fresh.length && retentionGap && sourceId) {
+        db.recordFactRetentionGap({
+          containerId, projectId: sessionId, sourceId,
+          removedThrough: retentionGap.removed_through, afterCursor: retentionGap.after_cursor,
+        });
+      }
       out.pages += 1;
       out.cursor = fresh.at(-1)?.id ?? out.cursor;
       if (page.next_after === null) {

@@ -746,6 +746,28 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         || (sourceId.startsWith('facts:') && row.cursor > 0 && !(typeof body.fact_id === 'string' && body.fact_id));
       return { cursor: corrupt ? null : row.cursor, factId: !corrupt && typeof body.fact_id === 'string' ? body.fact_id : null, corrupt };
     },
+    readFactRetentionGap(containerId, sourceId) {
+      const row = q('SELECT body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId, `facts:${sourceId}`);
+      const body = row ? fromJson(row.body_json) : null;
+      const gap = body && typeof body === 'object' && !Array.isArray(body) ? body.retention_gap : null;
+      return gap && typeof gap === 'object' ? gap : null;
+    },
+    recordFactRetentionGap({ containerId, projectId = null, sourceId, removedThrough, afterCursor }) {
+      if (!sourceId) return;
+      transaction(() => {
+        ensureSandbox(containerId, projectId);
+        const key = `facts:${sourceId}`;
+        const row = q('SELECT cursor,body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId, key);
+        const prevBody = (row ? fromJson(row.body_json) : null) ?? {};
+        const nextBody = {
+          ...(typeof prevBody === 'object' && !Array.isArray(prevBody) ? prevBody : {}),
+          checked_at_ms: Date.now(),
+          retention_gap: prevBody?.retention_gap ?? { removed_through: removedThrough, after_cursor: afterCursor },
+        };
+        q(`INSERT INTO runtime_capture_checkpoints VALUES(?,?,?,?) ON CONFLICT(sandbox_id,source_id)
+          DO UPDATE SET body_json=excluded.body_json`).run(containerId, key, row?.cursor ?? 0, JSON.stringify(nextBody));
+      });
+    },
     saveCaptureProgress({containerId, projectId, sourceId, cursor, coverage}) {
       transaction(() => {
         ensureSandbox(containerId, projectId);
@@ -1677,7 +1699,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
      * A row id already holding a different fact, kept or not, means the source
      * database was replaced: nothing is kept and `reset` names the row. The
      * fact at the cursor is noted, to be looked for again on resume. */
-    recordActivityFactsPage({ containerId, projectId = null, sourceId = null, rows = [], facts = [], cursor }) {
+    recordActivityFactsPage({ containerId, projectId = null, sourceId = null, rows = [], facts = [], cursor, retentionGap = null }) {
       return transaction(() => {
         const sandboxId = ensureSandbox(containerId, projectId);
         const held = q("SELECT json_extract(payload_json,'$.fact_id') AS id FROM runtime_events WHERE stream_id=? AND stream_sequence=?");
@@ -1686,11 +1708,18 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
           if (row && row.id !== redactor.redactValue({ fact_id: fact.fact_id }).value.fact_id) return { written: 0, reset: fact.id };
         }
         const written = writeFacts(sandboxId, facts);
-        if (sourceId) q(`INSERT INTO runtime_capture_checkpoints VALUES(?,?,?,?) ON CONFLICT(sandbox_id,source_id)
-          DO UPDATE SET cursor=MAX(cursor,excluded.cursor),
-          body_json=CASE WHEN excluded.cursor>=cursor THEN excluded.body_json ELSE body_json END`)
-          .run(containerId, `facts:${sourceId}`, cursor,
-            JSON.stringify({ checked_at_ms: Date.now(), fact_id: rows.find((fact) => fact.id === cursor)?.fact_id }));
+        if (sourceId) {
+          const key = `facts:${sourceId}`;
+          const prev = q('SELECT body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId, key);
+          const prevBody = prev ? fromJson(prev.body_json) : null;
+          const preservedGap = (prevBody && typeof prevBody === 'object' && !Array.isArray(prevBody) ? prevBody.retention_gap : null) ?? retentionGap;
+          const body = { checked_at_ms: Date.now(), fact_id: rows.find((fact) => fact.id === cursor)?.fact_id };
+          if (preservedGap) body.retention_gap = preservedGap;
+          q(`INSERT INTO runtime_capture_checkpoints VALUES(?,?,?,?) ON CONFLICT(sandbox_id,source_id)
+            DO UPDATE SET cursor=MAX(cursor,excluded.cursor),
+            body_json=CASE WHEN excluded.cursor>=cursor THEN excluded.body_json ELSE body_json END`)
+            .run(containerId, key, cursor, JSON.stringify(body));
+        }
         return { written, reset: null };
       });
     },

@@ -30,7 +30,7 @@ const fact = (id, kind = 'dns', extra = {}) => ({
 const stream = (capabilities) => ({ id: 'conn-1', collector_id: 'boot-1', container_id: CONTAINER, started_ms: 1, heartbeat_ms: 2, ended_ms: null, capabilities });
 
 /** viewer.py's three endpoints over arrays. A hook may answer a request instead: it gets the cursor and the request's number. */
-function viewer({ events = [], facts = [], onEvents, onFacts, onCoverage, files = true, gaps = 0, hostLatest, removedThrough = 0, streams, sourceId = 'boot-1' } = {}) {
+function viewer({ events = [], facts = [], onEvents, onFacts, onCoverage, files = true, gaps = 0, hostLatest, removedThrough, streams, sourceId = 'boot-1' } = {}) {
   const asked = { events: [], facts: [], coverage: 0 };
   const last = (rows, key) => rows.at(-1)?.[key] ?? 0;
   const coverage = () => ({ source_instance_id: sourceId, latest: last(events, 'event_id'), gaps,
@@ -58,7 +58,9 @@ function viewer({ events = [], facts = [], onEvents, onFacts, onCoverage, files 
     const own = await onFacts?.(after, asked.facts.length);
     if (own) return own;
     const { taken, next_after } = page(facts, 'id', after, limit);
-    return json({ facts: taken, next_after, latest: hostLatest ?? last(facts, 'id'), container_latest: last(facts, 'id'), removed_through: removedThrough, available: true });
+    const payload = { facts: taken, next_after, latest: hostLatest ?? last(facts, 'id'), container_latest: last(facts, 'id'), available: true };
+    if (removedThrough !== undefined) payload.removed_through = removedThrough;
+    return json(payload);
   };
   return { fetchImpl, asked, coverage };
 }
@@ -675,4 +677,51 @@ test('retention removing only already-exported facts stays complete', LIMIT, () 
   assert.equal(second.complete, true);
   assert.equal(second.sources.filesystem_facts.state, 'complete');
   assert.equal(second.facts.reason, null);
+}));
+
+test('a retry after reopen still reports unknown when unread facts were removed', LIMIT, () => withReopen(async (t) => {
+  const remaining = [fact(11), fact(12)];
+  const first = await t.run(viewer({ facts: remaining, removedThrough: 10 }));
+  assert.equal(first.complete, false);
+  assert.equal(first.sources.filesystem_facts.state, 'unknown');
+  assert.equal(first.facts.reason, 'facts_removed_by_retention');
+  assert.equal(first.facts.cursor, 12);
+
+  t.reopen();
+  const retry = await t.run(viewer({ facts: remaining, removedThrough: 10 }));
+  assert.equal(retry.complete, false);
+  assert.equal(retry.sources.filesystem_facts.state, 'unknown');
+  assert.equal(retry.facts.reason, 'facts_removed_by_retention');
+  assert.equal(retry.facts.cursor, 12);
+}));
+
+test('an empty container whose removed facts were already exported stays complete', LIMIT, () => withReopen(async (t) => {
+  const first = await t.run(viewer({ facts: [fact(1)] }));
+  assert.equal(first.complete, true);
+  assert.equal(first.facts.cursor, 1);
+
+  const second = await t.run(viewer({ facts: [], hostLatest: 1, removedThrough: 1 }));
+  assert.equal(second.complete, true);
+  assert.equal(second.sources.filesystem_facts.state, 'complete');
+  assert.equal(second.facts.reason, null);
+}));
+
+test('cleanup between pages of already-committed rows stays complete', LIMIT, () => withReopen(async (t) => {
+  let pageCalls = 0;
+  const status = await t.run(viewer({
+    facts: [fact(1), fact(2)],
+    onFacts: (after) => {
+      pageCalls += 1;
+      if (pageCalls === 1) {
+        assert.equal(after, 0);
+        return json({ facts: [fact(1)], next_after: 1, latest: 2, container_latest: 2, removed_through: 0, available: true });
+      }
+      assert.equal(after, 1);
+      return json({ facts: [fact(2)], next_after: null, latest: 2, container_latest: 2, removed_through: 1, available: true });
+    },
+  }), { pageLimit: 1 });
+  assert.equal(status.complete, true);
+  assert.equal(status.sources.filesystem_facts.state, 'complete');
+  assert.equal(status.facts.reason, null);
+  assert.equal(status.facts.cursor, 2);
 }));
