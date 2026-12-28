@@ -706,6 +706,19 @@ test('an empty container whose removed facts were already exported stays complet
   assert.equal(second.facts.reason, null);
 }));
 
+test('an empty container with removed_through below the cursor reports unknown', LIMIT, () => withReopen(async (t) => {
+  const first = await t.run(viewer({ facts: [fact(5)] }));
+  assert.equal(first.complete, true);
+  assert.equal(first.facts.cursor, 5);
+
+  // viewer.py returns removed_through: 0 when nothing was recorded in facts_retention
+  // (e.g., rows removed by an older engine before the watermark table existed).
+  const second = await t.run(viewer({ facts: [], hostLatest: 10, removedThrough: 0 }));
+  assert.equal(second.complete, false);
+  assert.equal(second.sources.filesystem_facts.state, 'unknown');
+  assert.equal(second.facts.reason, 'facts_removed_by_retention');
+}));
+
 test('cleanup between pages of already-committed rows stays complete', LIMIT, () => withReopen(async (t) => {
   let pageCalls = 0;
   const status = await t.run(viewer({

@@ -240,10 +240,11 @@ export async function drainSandboxFacts({
       }
       // `latest` is the highest id ever given, so clean-up never lowers it: with it
       // at or past the cursor, an emptied container is retention, and what it
-      // removed may include facts never read. When `removed_through` is provided,
-      // only an unread gap (or an earlier persisted gap) makes coverage unknown.
+      // removed may include facts never read. Only treat it as complete when
+      // `removed_through` proves all removed rows were at or before the cursor
+      // (and no unread retention gap was already recorded).
       if (out.cursor > 0 && page.latest >= out.cursor && known === 0 && !page.facts.length) {
-        if (page.removed_through === undefined || retentionGap) {
+        if (page.removed_through === undefined || page.removed_through < out.cursor || retentionGap) {
           if (retentionGap && sourceId) {
             db.recordFactRetentionGap({
               containerId, projectId: sessionId, sourceId,
