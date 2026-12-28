@@ -53,6 +53,62 @@ const SUBAGENT_BROKER = `${BROKER}/subagent`;
 const SUBAGENT_EVENTS = new Set(['Stop', 'SubagentStop', 'SessionEnd']);
 const SUBAGENT_FILE = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/;
 const MAX_SUBAGENTS = 50;
+const STOP_POLL_MS = 25;
+const STOP_WAIT_MS = (() => {
+  const raw = Number(process.env.RAYTRACE_STOP_WAIT_MS);
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, 5000) : 1000;
+})();
+const TAIL_BYTES = 64 * 1024;
+
+function sleepMs(ms) {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Whether a final hook's drained transcript looks like it may still be waiting
+ * on Claude Code to flush its final reply (ends in an unterminated/unparseable
+ * line or a user `tool_result` entry). Plain user prompts and already-flushed
+ * `end_turn` replies return false immediately with zero delay. */
+function needsFinalReplyWait(file, endOffset) {
+  if (!endOffset || endOffset <= 0) return false;
+  let fd = null;
+  try {
+    fd = openSync(file, 'r');
+    const readFrom = Math.max(0, endOffset - TAIL_BYTES);
+    const buffer = Buffer.alloc(endOffset - readFrom);
+    const got = readSync(fd, buffer, 0, buffer.length, readFrom);
+    if (got <= 0) return false;
+    const chunk = buffer.subarray(0, got);
+    if (chunk[chunk.length - 1] !== 0x0a) return true; // unterminated partial line
+    const text = chunk.toString('utf8').trimEnd();
+    const lastNl = text.lastIndexOf('\n');
+    const lastLine = lastNl >= 0 ? text.slice(lastNl + 1) : text;
+    if (!lastLine) return false;
+    const entry = JSON.parse(lastLine);
+    if (entry?.type === 'user' && Array.isArray(entry?.message?.content)) {
+      return entry.message.content.some((block) => block?.type === 'tool_result');
+    }
+    return false;
+  } catch {
+    return true;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+/** Reads complete newline-terminated lines from `offset` (up to `CHUNK` bytes).
+ * Never emits an unterminated trailing line so a half-written reply cannot be
+ * recorded as final. */
+function readCompleteLines(fd, offset, endOffset) {
+  const available = endOffset - offset;
+  if (available <= 0) return { text: '', hasPartialTail: false };
+  const buffer = Buffer.alloc(Math.min(available, CHUNK));
+  const got = readSync(fd, buffer, 0, buffer.length, offset);
+  const slice = buffer.subarray(0, got);
+  const lastNl = slice.lastIndexOf(0x0a);
+  if (lastNl < 0) return { text: '', hasPartialTail: got > 0 };
+  const text = slice.subarray(0, lastNl + 1).toString('utf8');
+  return { text, hasPartialTail: offset + lastNl + 1 < endOffset };
+}
 
 /** Up to CHUNK bytes of `fd` from `offset`, cut before `endOffset` and never inside a
  * UTF-8 codepoint: decoding half a character would change its bytes and the offset. */
@@ -739,6 +795,67 @@ try {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     writeFileSync(stateFile, String(offset));
     if (!more || !text) break; // an incomplete UTF-8 tail waits for the next hook
+  }
+
+  // On final hooks (Stop / SubagentStop / SessionEnd), Claude Code can flush
+  // the final reply line slightly after the hook reads the initial file size.
+  // Wait briefly (bounded by STOP_WAIT_MS and CHUNK bytes) only when the file
+  // ends on a `tool_result` or an incomplete line, and send complete lines only.
+  if (SUBAGENT_EVENTS.has(input.hook_event_name) && STOP_WAIT_MS > 0 && conflicts < 8 && needsFinalReplyWait(transcript, offset)) {
+    const deadline = Date.now() + STOP_WAIT_MS;
+    const stopByteLimit = offset + CHUNK;
+    while (Date.now() < deadline && offset < stopByteLimit) {
+      let fd = null;
+      let size = offset;
+      try {
+        fd = openSync(transcript, 'r');
+        size = fstatSync(fd).size;
+      } catch (error) {
+        if (error.code !== 'ENOENT') break;
+      }
+      try {
+        if (fd !== null && size > offset) {
+          const cappedEnd = Math.min(size, stopByteLimit);
+          const { text, hasPartialTail } = readCompleteLines(fd, offset, cappedEnd);
+          if (text) {
+            const launchId = /^rtlaunch-[a-f0-9]{32}$/.test(process.env.RAYTRACE_LAUNCH_ID ?? '') ? process.env.RAYTRACE_LAUNCH_ID : null;
+            const requestBody = JSON.stringify({
+              session_id: session,
+              hook_event_name: input.hook_event_name,
+              offset,
+              text,
+              more: hasPartialTail,
+              ...(launchId ? { launch_id: launchId } : {}),
+              ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}),
+            });
+            if (Buffer.byteLength(requestBody) <= 4 * 1024 * 1024) {
+              const response = await fetch(BROKER, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+                body: requestBody,
+                signal: AbortSignal.timeout(4000),
+              });
+              const body = await response.json().catch(() => ({}));
+              if (response.ok && body.size === offset + Buffer.byteLength(text)) {
+                offset = body.size;
+                mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+                writeFileSync(stateFile, String(offset));
+                if (!hasPartialTail && !needsFinalReplyWait(transcript, offset)) break;
+              } else {
+                break;
+              }
+            } else {
+              break;
+            }
+          }
+        }
+      } finally {
+        if (fd !== null) closeSync(fd);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      sleepMs(Math.min(STOP_POLL_MS, remaining));
+    }
   }
 } catch { /* RayTrace or the manager not running: stay silent */ }
 

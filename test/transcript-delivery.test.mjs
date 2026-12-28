@@ -242,3 +242,36 @@ test('subagents are sent only when a turn or subagent ends, and not to a RayTrac
     assert.equal(f.received('aaa111'), '');
   } finally { f.close(); }
 });
+
+test('Stop hook delivers a final reply flushed right after the initial read (#1015)', () => {
+  const fixture = setup('local');
+  try {
+    const early = JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:00Z', message: { role: 'user', content: 'Start server' } }) + '\n'
+      + JSON.stringify({ type: 'assistant', sessionId: session, timestamp: '2026-10-28T00:00:01Z', requestId: 'r1', message: { id: 'm1', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm start' } }] } }) + '\n'
+      + JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:02Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }) + '\n';
+    const reply = JSON.stringify({ type: 'assistant', sessionId: session, timestamp: '2026-10-28T00:00:03Z', requestId: 'r2', message: { id: 'm2', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'It is running.' }] } }) + '\n';
+    writeFileSync(fixture.transcript, early);
+    fixture.mode({ grow: reply });
+    fixture.run();
+    assert.equal(fixture.received(), early + reply);
+    assert.equal(fixture.offset(), Buffer.byteLength(early + reply));
+    assert.equal(fixture.calls().at(-1).note.more, false);
+  } finally { fixture.close(); }
+});
+
+test('Stop hook ignores an unterminated trailing line and stops within the wait limit (#1015)', () => {
+  const fixture = setup('local');
+  try {
+    const early = JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:00Z', message: { role: 'user', content: 'Start server' } }) + '\n'
+      + JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:02Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }) + '\n';
+    const partial = '{"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"half';
+    writeFileSync(fixture.transcript, early);
+    fixture.mode({ grow: partial });
+    const start = Date.now();
+    fixture.run();
+    const elapsed = Date.now() - start;
+    assert.equal(fixture.received(), early);
+    assert.equal(fixture.offset(), Buffer.byteLength(early));
+    assert.ok(elapsed < 4000, `expected bounded Stop wait, got ${elapsed}ms`);
+  } finally { fixture.close(); }
+});
