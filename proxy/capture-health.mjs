@@ -28,9 +28,11 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
       // Known by its connection, since its time and the stream's end are converted
       // to this clock separately and can differ. A close with a reason was written
       // for a stopped collector, so its end is only assumed: it always counts.
+      // A close that lost open processes also always counts so missing exits
+      // never appear as a clean watch.
       const closing=stop<next ? active.filter(s=>s.ended_ms===stop) : [];
       const endsWatch=e=>e.kind==='collector_disconnected' && closing.some(s=>s.id===e.source_connection_id && s.collector_id===e.source_instance_id);
-      const inside=scoped.flatMap(e=>!endsWatch(e) ? [e] : e.reason ? [{...e,recorded_at_ms:stop}] : []);
+      const inside=scoped.flatMap(e=>!endsWatch(e) ? [e] : (e.reason || e.lost_processes>0) ? [{...e,recorded_at_ms:stop}] : []);
       const result=captureHealth({...interval,events:inside,since:to+1,until:last});
       watch.history=result.history;
       watch.issues=result.issues;
@@ -52,7 +54,10 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
   const markers=scoped.filter(e=>inWindow(e,from,to));
-  base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
+  base.issues=markers.map(e=>{
+    const lost=e.kind==='collector_disconnected' && e.lost_processes>0;
+    return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};
+  });
   if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
   else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
