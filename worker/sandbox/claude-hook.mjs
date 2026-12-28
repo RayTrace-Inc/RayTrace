@@ -51,6 +51,7 @@ const CHUNK = 512 * 1024; // even worst-case JSON escaping stays under 4 MiB
 // sent on their own path: a RayTrace without it answers 404 and never mixes them in.
 const SUBAGENT_BROKER = `${BROKER}/subagent`;
 const SUBAGENT_EVENTS = new Set(['Stop', 'SubagentStop', 'SessionEnd']);
+const FINAL_TURN_EVENTS = new Set(['Stop', 'SessionEnd']);
 const SUBAGENT_FILE = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/;
 const MAX_SUBAGENTS = 50;
 const STOP_POLL_MS = 25;
@@ -92,7 +93,7 @@ function needsFinalReplyWait(file, endOffset) {
       const hasText = Array.isArray(entry?.message?.content)
         && entry.message.content.some((block) => block?.type === 'text');
       if (!hasText) return true;
-      return stopReason === null || stopReason === 'tool_use';
+      return stopReason === 'tool_use';
     }
     return false;
   } catch {
@@ -808,7 +809,7 @@ try {
   // the final reply line slightly after the hook reads the initial file size.
   // Wait briefly (bounded by STOP_WAIT_MS and CHUNK bytes) only when the file
   // ends on a `tool_result` or an incomplete line, and send complete lines only.
-  if (SUBAGENT_EVENTS.has(input.hook_event_name) && STOP_WAIT_MS > 0 && conflicts < 8 && needsFinalReplyWait(transcript, offset)) {
+  if (FINAL_TURN_EVENTS.has(input.hook_event_name) && STOP_WAIT_MS > 0 && conflicts < 8 && needsFinalReplyWait(transcript, offset)) {
     const deadline = Date.now() + STOP_WAIT_MS;
     const stopByteLimit = offset + CHUNK;
     while (Date.now() < deadline && offset < stopByteLimit) {

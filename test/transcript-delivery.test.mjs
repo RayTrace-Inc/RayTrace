@@ -49,9 +49,9 @@ globalThis.fetch=async (url,init)=>{
  return answer(200,{size:bytes.length});
 };`);
   writeFileSync(join(dir,'mode.json'),'{}');
-  return {dir,state,transcript,run() {
+  return {dir,state,transcript,run(event = 'Stop') {
     const result=spawnSync(process.execPath,['--import',pathToFileURL(preloader).href,hook],{
-      input:JSON.stringify({session_id:session,transcript_path:transcript,hook_event_name:'Stop'}),
+      input:JSON.stringify({session_id:session,transcript_path:transcript,hook_event_name:event}),
       encoding:'utf8',timeout:15000,maxBuffer:1024*1024,
     });
     assert.equal(result.error,undefined);assert.equal(result.status,0,result.stderr);
@@ -294,4 +294,35 @@ test('Stop hook waits when only a thinking assistant line is present and deliver
     assert.equal(fixture.offset(), Buffer.byteLength(thinking + text));
     assert.equal(fixture.calls().at(-1).note.more, false);
   } finally { fixture.close(); }
+});
+
+test('SubagentStop finishing while the main agent is mid-tool does not emit final_reply_missing (#1019)', () => {
+  const fixture = setup('local');
+  try {
+    const midTool = JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:00Z', message: { role: 'user', content: 'Run check' } }) + '\n'
+      + JSON.stringify({ type: 'assistant', sessionId: session, timestamp: '2026-10-28T00:00:01Z', requestId: 'r1', message: { id: 'm1', role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } }) + '\n';
+    writeFileSync(fixture.transcript, midTool);
+    fixture.run('SubagentStop');
+    assert.equal(fixture.received(), midTool);
+    const events = fixture.calls().flatMap((c) => c.note.events ?? []);
+    assert.equal(events.some((e) => e.kind === 'final_reply_missing'), false);
+  } finally { fixture.close(); }
+});
+
+test('Stop hook does not flag a normal final text reply saved with no stop_reason (#1019)', () => {
+  for (const stopReason of [null, undefined]) {
+    const fixture = setup('local');
+    try {
+      const msg = { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] };
+      if (stopReason !== undefined) msg.stop_reason = stopReason;
+      const raw = JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:00Z', message: { role: 'user', content: 'Do it' } }) + '\n'
+        + JSON.stringify({ type: 'assistant', sessionId: session, timestamp: '2026-10-28T00:00:01Z', requestId: 'r1', message: msg }) + '\n';
+      writeFileSync(fixture.transcript, raw);
+      fixture.run('Stop');
+      assert.equal(fixture.received(), raw);
+      const events = fixture.calls().flatMap((c) => c.note.events ?? []);
+      assert.equal(events.some((e) => e.kind === 'final_reply_missing'), false);
+      assert.equal(fixture.calls().length, 1);
+    } finally { fixture.close(); }
+  }
 });
