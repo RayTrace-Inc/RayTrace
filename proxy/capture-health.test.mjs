@@ -138,3 +138,33 @@ test('a close is only passed over by the watch it ends',()=>{
  // Not read past the end yet: still unknown, for that reason alone.
  assert.deepEqual(watchOf([closeAt(1000)],{checkpoints:[{...checkpoint,forwarded_through_ms:990}]}),{endedAt:1000,issues:[],history:'unknown'});
 });
+test('a closing disconnect that lost open processes leaves watch unknown without changing run health',()=>{
+ for(const [where,at] of [['at',1000],['just before',999],['just after',1001]]) {
+  const health=sample({streams:[stopped],throughWatchEnd:true,events:[closeAt(at,{lost_processes:1})]});
+  assert.equal(health.run.history,'no_known_gaps',where);
+  assert.equal(health.history,'no_known_gaps',where);
+  assert.equal(health.watch.history,'unknown',where);
+  assert.deepEqual(health.watch.issues,[{reason:'process_exit_lost',eventId:'close',at:1000,dropped:null,lostProcesses:1}],where);
+ }
+ // Closing with zero lost processes stays clean.
+ assert.deepEqual(watchOf([closeAt(1000,{lost_processes:0})]),{endedAt:1000,issues:[],history:'no_known_gaps'});
+ // A process lost in an earlier stream also keeps the watch unknown with process_exit_lost.
+ const earlier={...stream,id:'earlier',ended_ms:900,heartbeat_ms:900};
+ const watch=watchOf([closeAt(900,{event_id:'early',source_connection_id:'earlier',lost_processes:2}),closeAt(1000)],{streams:[earlier,stopped]});
+ assert.equal(watch.history,'unknown');
+ assert.deepEqual(watch.issues,[{reason:'process_exit_lost',eventId:'early',at:900,dropped:null,lostProcesses:2}]);
+});
+test('loseOpenProcesses records lost process count so watch health reports process_exit_lost',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'recording-health-lost-'));const file=join(dir,'evidence.db');const db=openEvidenceStore(file);
+ try {
+  const ended={...stream,ended_ms:1000};
+  db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[ended]}});
+  db.recordProcessStart({containerId:'box',projectId:sessionId,raw:{event_id:1,kind:'exec_succeeded',pid:42,process_start_ns:'100',timestamp_ns:'100',source_instance_id:'boot',source_connection_id:'conn'}});
+  const lost=db.loseOpenProcesses({containerId:'box',reason:'collector disconnected',raw:{event_id:2,kind:'collector_disconnected',recorded_at_ms:1000,source_instance_id:'boot',source_connection_id:'conn'}});
+  assert.equal(lost,1);
+  const health=db.captureHealth(sessionId,{since:200,until:800,now:1100,throughWatchEnd:true});
+  assert.equal(health.run.history,'no_known_gaps');
+  assert.equal(health.watch.history,'unknown');
+  assert.deepEqual(health.watch.issues,[{reason:'process_exit_lost',eventId:2,at:1000,dropped:null,lostProcesses:1}]);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
