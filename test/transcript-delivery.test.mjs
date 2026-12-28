@@ -275,3 +275,18 @@ test('Stop hook ignores an unterminated trailing line and stops within the wait 
     assert.ok(elapsed < 4000, `expected bounded Stop wait, got ${elapsed}ms`);
   } finally { fixture.close(); }
 });
+
+test('Stop hook waits when only a thinking assistant line is present and delivers the following text line (#1015)', () => {
+  const fixture = setup('local');
+  try {
+    const thinking = JSON.stringify({ type: 'user', sessionId: session, timestamp: '2026-10-28T00:00:00Z', message: { role: 'user', content: 'Explain this' } }) + '\n'
+      + JSON.stringify({ type: 'assistant', sessionId: session, timestamp: '2026-10-28T00:00:01Z', requestId: 'r1', message: { id: 'm1', role: 'assistant', stop_reason: null, content: [{ type: 'thinking', thinking: 'Checking...' }] } }) + '\n';
+    const text = JSON.stringify({ type: 'assistant', sessionId: session, timestamp: '2026-10-28T00:00:02Z', requestId: 'r1', message: { id: 'm1', role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Here is the answer.' }] } }) + '\n';
+    writeFileSync(fixture.transcript, thinking);
+    fixture.mode({ grow: text });
+    fixture.run();
+    assert.equal(fixture.received(), thinking + text);
+    assert.equal(fixture.offset(), Buffer.byteLength(thinking + text));
+    assert.equal(fixture.calls().at(-1).note.more, false);
+  } finally { fixture.close(); }
+});

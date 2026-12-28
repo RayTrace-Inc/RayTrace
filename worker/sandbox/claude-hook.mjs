@@ -87,6 +87,12 @@ function needsFinalReplyWait(file, endOffset) {
     if (entry?.type === 'user' && Array.isArray(entry?.message?.content)) {
       return entry.message.content.some((block) => block?.type === 'tool_result');
     }
+    if (entry?.type === 'assistant') {
+      const stopReason = entry?.message?.stop_reason;
+      const hasText = Array.isArray(entry?.message?.content)
+        && entry.message.content.some((block) => block?.type === 'text');
+      return stopReason !== 'end_turn' || !hasText;
+    }
     return false;
   } catch {
     return true;
