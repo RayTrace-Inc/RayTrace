@@ -168,3 +168,38 @@ class CoverageOfTheSourceTests(unittest.TestCase):
         locked.execute.side_effect = execute
         with self.assertRaises(sqlite3.OperationalError):
             viewer.coverage_page(locked, {'container': ['box']})
+
+    def test_fact_page_reports_removed_through_and_sweep_records_both_retention_rules(self):
+        import time
+        import engine
+
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript(engine.SCHEMA)
+        eng = object.__new__(engine.Engine)
+        eng.db = db
+
+        now_ms = int(time.time() * 1000)
+        old_ms = now_ms - (engine.RETAIN_DAYS + 1) * 86_400_000
+        # Age rule: two old facts for 'box', one fresh fact for 'box', and one old fact for 'other'.
+        db.execute("INSERT INTO facts(fact_id, container_id, kind, at_ns, received_ms, body) VALUES ('f1', 'box', 'file', '1', ?, '{}')", (old_ms,))
+        db.execute("INSERT INTO facts(fact_id, container_id, kind, at_ns, received_ms, body) VALUES ('f2', 'box', 'file', '2', ?, '{}')", (old_ms,))
+        db.execute("INSERT INTO facts(fact_id, container_id, kind, at_ns, received_ms, body) VALUES ('f3', 'box', 'file', '3', ?, '{}')", (now_ms,))
+        db.execute("INSERT INTO facts(fact_id, container_id, kind, at_ns, received_ms, body) VALUES ('f4', 'other', 'file', '4', ?, '{}')", (old_ms,))
+        db.commit()
+
+        eng.sweep()
+        box_page = viewer.fact_page(db, {'container': ['box'], 'after': ['0']})
+        self.assertEqual(box_page['removed_through'], 2)
+        self.assertEqual(box_page['container_latest'], 3)
+        self.assertEqual(viewer.fact_page(db, {'container': ['other'], 'after': ['0']})['removed_through'], 4)
+
+        # Row-count rule: keep only the newest RETAIN_ROWS per container and advance removed_through.
+        db.execute("INSERT INTO facts(fact_id, container_id, kind, at_ns, received_ms, body) VALUES ('f5', 'box', 'file', '5', ?, '{}')", (now_ms,))
+        db.execute("INSERT INTO facts(fact_id, container_id, kind, at_ns, received_ms, body) VALUES ('f6', 'box', 'file', '6', ?, '{}')", (now_ms,))
+        db.commit()
+        with mock.patch.object(engine, 'RETAIN_ROWS', 2):
+            eng.sweep()
+        box_after = viewer.fact_page(db, {'container': ['box'], 'after': ['0']})
+        self.assertEqual(box_after['removed_through'], 3)
+        self.assertEqual([f['id'] for f in box_after['facts']], [5, 6])

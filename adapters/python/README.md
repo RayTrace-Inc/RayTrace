@@ -122,10 +122,10 @@ it starts clean.
 - **File facts are only in `runtime.db`.** `evidence.db` keeps network and DNS facts; `read_by_kind` and
   `stored_in` give the counts and the place. The export is incomplete if the `runtime.db` copy ends before
   either boundary.
-- **Old facts are removed in the VM** after 14 days, or beyond the newest 50,000 per container. Facts removed
-  before an export are not reported as missing, so export long runs in time. If all of a container's facts are
-  removed between two exports, the second reports `facts_removed_by_retention` with state `unknown`: facts it
-  never read may be among them, and they are not in `runtime.db` either.
+- **Old facts are removed in the VM** after 14 days, or beyond the newest 50,000 per container. If
+  retention removed unread facts of this container — either before the first export or between two exports
+  — the export reports `facts_removed_by_retention` with state `unknown`: those facts are gone from both
+  the export and `runtime.db`. Removing only facts already exported does not affect completeness.
 - A workload that keeps changing the same facts may never reach the end of the list. Stop it before exporting.
 
 ## Claude session and tool IDs
