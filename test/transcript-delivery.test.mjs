@@ -273,6 +273,11 @@ test('Stop hook ignores an unterminated trailing line and stops within the wait 
     assert.equal(fixture.received(), early);
     assert.equal(fixture.offset(), Buffer.byteLength(early));
     assert.ok(elapsed < 4000, `expected bounded Stop wait, got ${elapsed}ms`);
+    const lastCall = fixture.calls().at(-1);
+    assert.equal(lastCall.note.more, true);
+    assert.equal(lastCall.note.events?.[0]?.kind, 'final_reply_missing');
+    assert.equal(lastCall.note.events?.[0]?.reason, 'partial_line');
+    assert.equal(lastCall.note.events?.[0]?.server_offset, Buffer.byteLength(early));
   } finally { fixture.close(); }
 });
 

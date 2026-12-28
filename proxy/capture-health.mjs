@@ -2,7 +2,7 @@ import { isSandboxSessionId } from './sandbox-session.mjs';
 /** Recording health describes selected events, never certifies completeness. */
 export const sourceStreamId = (sandbox, raw) => raw?.source_instance_id && raw?.source_connection_id
   ? `gvisor:${sandbox}:${raw.source_instance_id}:${raw.source_connection_id}` : `gvisor:${sandbox}`;
-const GAP_KINDS = ['collection_gap','collection_error','hook_state_reset'];
+const GAP_KINDS = ['collection_gap','collection_error','hook_state_reset','final_reply_missing'];
 const inWindow = (e, from, to) => Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to;
 export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false,nextRunAt=null}) {
   const applicable = isSandboxSessionId(sessionId);
@@ -52,7 +52,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
   const markers=scoped.filter(e=>inWindow(e,from,to));
-  base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
+  base.issues=markers.map(e=>({reason:e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})}));
   if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
   else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);

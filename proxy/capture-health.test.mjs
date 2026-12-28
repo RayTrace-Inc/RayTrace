@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {captureHealth,sourceStreamId} from './capture-health.mjs';
 import {openEvidenceStore} from './evidence-store.mjs';
+import {recordHookEvents} from './hook-events.mjs';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -137,4 +138,19 @@ test('a close is only passed over by the watch it ends',()=>{
  assert.equal(sample({streams:[{...stopped,ended_ms:700,heartbeat_ms:700}],throughWatchEnd:true,events:[closeAt(700)]}).run.history,'unknown');
  // Not read past the end yet: still unknown, for that reason alone.
  assert.deepEqual(watchOf([closeAt(1000)],{checkpoints:[{...checkpoint,forwarded_through_ms:990}]}),{endedAt:1000,issues:[],history:'unknown'});
+});
+test('final_reply_missing events persist idempotently and surface in captureHealth',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'recording-health-final-'));const file=join(dir,'evidence.db');const db=openEvidenceStore(file);
+ try {
+  const ended={...stream,ended_ms:1000};
+  db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[ended]}});
+  const event={kind:'final_reply_missing',reason:'partial_line',server_offset:42,recorded_at_ms:700};
+  assert.equal(recordHookEvents(db,{sandboxId:'box',agentSessionId:'sess-1',events:[event]}),1);
+  assert.equal(recordHookEvents(db,{sandboxId:'box',agentSessionId:'sess-1',events:[event]}),1);
+  const rows=db.db.prepare("SELECT event_kind FROM runtime_events WHERE event_kind='final_reply_missing'").all();
+  assert.equal(rows.length,1);
+  const health=db.captureHealth(sessionId,{since:200,until:800,now:1100});
+  assert.equal(health.history,'gaps_detected');
+  assert.deepEqual(health.issues,[{reason:'final_reply_missing',eventId:42,at:700,dropped:null,detail:'partial_line',serverOffset:42}]);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });

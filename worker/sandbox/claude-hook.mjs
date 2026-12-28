@@ -91,7 +91,8 @@ function needsFinalReplyWait(file, endOffset) {
       const stopReason = entry?.message?.stop_reason;
       const hasText = Array.isArray(entry?.message?.content)
         && entry.message.content.some((block) => block?.type === 'text');
-      return stopReason !== 'end_turn' || !hasText;
+      if (!hasText) return true;
+      return stopReason === null || stopReason === 'tool_use';
     }
     return false;
   } catch {
@@ -861,6 +862,51 @@ try {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       sleepMs(Math.min(STOP_POLL_MS, remaining));
+    }
+
+    // If the final hook still cannot read a complete final reply after the
+    // bounded wait, disclose that explicitly so captureHealth does not report
+    // the recording as gap-free.
+    if (needsFinalReplyWait(transcript, offset)) {
+      let reason = 'final_reply_not_flushed';
+      let hasPartialTail = false;
+      try {
+        const fd = openSync(transcript, 'r');
+        try {
+          const size = fstatSync(fd).size;
+          if (size > offset) {
+            const last = Buffer.alloc(1);
+            if (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) {
+              reason = 'partial_line';
+              hasPartialTail = true;
+            }
+          }
+        } finally {
+          closeSync(fd);
+        }
+      } catch { /* keep default reason */ }
+      const launchId = /^rtlaunch-[a-f0-9]{32}$/.test(process.env.RAYTRACE_LAUNCH_ID ?? '') ? process.env.RAYTRACE_LAUNCH_ID : null;
+      await fetch(BROKER, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+        body: JSON.stringify({
+          session_id: session,
+          hook_event_name: input.hook_event_name,
+          offset,
+          text: '',
+          more: hasPartialTail,
+          events: [{
+            id: `final-reply-missing-${session}-${offset}`,
+            kind: 'final_reply_missing',
+            reason,
+            server_offset: offset,
+            recorded_at_ms: Date.now(),
+          }],
+          ...(launchId ? { launch_id: launchId } : {}),
+          ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}),
+        }),
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => {});
     }
   }
 } catch { /* RayTrace or the manager not running: stay silent */ }
