@@ -886,8 +886,13 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       if (!containerId) return 0;
       const changes = transaction(() => {
         const sandboxId = ensureSandbox(containerId);
-        if (raw) recordEvent({ sandboxId, raw });
         const lost = Number(loseProcesses.run(String(reason || 'unknown'), sandboxId).changes);
+        if (raw) {
+          const event = lost > 0 && raw.kind === 'collector_disconnected'
+            ? { ...raw, lost_processes: lost }
+            : raw;
+          recordEvent({ sandboxId, raw: event });
+        }
         if (ended) endSandboxStmt.run(Date.now(), Date.now(), sandboxId);
         return lost;
       });

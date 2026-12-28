@@ -1122,8 +1122,10 @@ PY
     ) -> ExecResult:
         """Run a real Claude Code prompt inside the recorded gVisor container as non-root uid 1000.
 
-        With dashboard capture enabled, call_id labels the returned receipt only.
-        Individual tools own runtime call IDs. Without hooks, retain launch attribution.
+        Without an explicit call_id, the Claude root carries only the session ID.
+        The returned default call_id is a receipt, not process identity. An explicit
+        call_id marks the root even when dashboard capture is enabled; individual
+        tools can still supply their own runtime call IDs.
         Capture never expands caller permissions: bypass requires explicit per-invocation
         opt-in and never persists across subsequent calls.
         """
@@ -1187,7 +1189,7 @@ PY
         try:
             res = self._exec(
                 cmd,
-                session_only=self._dashboard_enabled,
+                session_only=not bool(call_id),
                 call_id=call_id or "claude_run",
                 env=env,
                 user="1000:1000",

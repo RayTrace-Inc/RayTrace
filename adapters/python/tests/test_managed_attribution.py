@@ -38,17 +38,29 @@ class ManagedAttribution(unittest.TestCase):
         })
         self.assertEqual((result.call_id, result.exit_code, result.stderr), ("my-run", 7, "failed"))
         env = self.launch_env()
-        self.assertNotIn("RAYTRACE_CALL_ID", env)
+        self.assertEqual(env["RAYTRACE_CALL_ID"], "my-run")
         self.assertEqual(env["RAYTRACE_SESSION"], "session-1")
         self.assertEqual(env["EXTRA"], "a b")
 
-    def test_ordinary_commands_and_unmanaged_claude_keep_markers(self):
+    def test_ordinary_commands_and_explicit_claude_keep_markers(self):
         self.rt.run_claude("edit", call_id="unmanaged")
         self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "unmanaged")
         self.rt.enable_dashboard_capture()
         for label in ("claude_run", None):
             result = self.rt.exec("true", call_id=label)
             self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], result.call_id)
+
+    def test_default_claude_root_is_session_only_with_or_without_dashboard(self):
+        self.rt.run_claude("edit", call_id="previous-launch")
+        self.assertEqual(self.launch_env()["RAYTRACE_CALL_ID"], "previous-launch")
+        for record_dashboard in (False, True):
+            with self.subTest(record_dashboard=record_dashboard):
+                result = self.rt.run_claude("edit", record_dashboard=record_dashboard,
+                                            env={"RAYTRACE_CALL_ID": "stale"})
+                self.assertEqual(result.call_id, "claude_run")
+                env = self.launch_env()
+                self.assertEqual(env["RAYTRACE_SESSION"], "session-1")
+                self.assertNotIn("RAYTRACE_CALL_ID", env)
 
     def test_session_only_launch_has_no_inherited_tool_marker(self):
         self.rt.exec("first", call_id="first", env={"RAYTRACE_CALL_ID": "spoof"})
