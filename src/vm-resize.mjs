@@ -22,7 +22,7 @@ export function resizeState(home) {
     if (error.code === 'ENOENT') return null;
     throw new Error(`Cannot read ${fileIn(home)}, the record of an unfinished change to the RayTrace VM: ${error.message}`, { cause: error });
   }
-  return { ...record, active: alive(record.pid) && Date.now() - record.at < LONGEST_MS };
+  return { ...record, active: !record.failed && alive(record.pid) && Date.now() - record.at < LONGEST_MS };
 }
 
 function write(home, record) {
@@ -48,3 +48,19 @@ export function noteResize(home, details) {
 }
 
 export const endResize = (home) => rmSync(fileIn(home), { force: true });
+
+/** Whether the VM's settings are what they were before the resize, as far as it got to change them. */
+export function settingsAreBack({ configFile, config } = {}) {
+  if (!config) return true;
+  try { return readFileSync(configFile, 'utf8') === config; } catch { return false; }
+}
+
+/** Ends a resize that failed. While the former settings are not back, the record
+ * is all there is to restore them from: it stays, for the next command to use. */
+export function failResize(home) {
+  try {
+    const { active, ...record } = resizeState(home) ?? {};
+    if (settingsAreBack(record)) endResize(home);
+    else renameSync(write(home, { ...record, failed: true }), fileIn(home));
+  } catch { /* the record stays as it is, and is free once this process ends */ }
+}

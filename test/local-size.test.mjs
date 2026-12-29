@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, largestSize, localSize, lowDisk, sizeFlags, vmFlags, vmFor } from '../src/local-size.mjs';
+import { beginResize, failResize, noteResize, resizeState } from '../src/vm-resize.mjs';
 import { skipFakeLimactl } from './helpers.mjs';
 
 const mac = { cpus: 8, memoryMib: 16384 };
@@ -132,12 +133,14 @@ if (['stop', 'edit', 'start'].includes(args[0])) {
   if (args[0] === 'edit' && s.fail.edit) broke('edit refused');
   if (args.includes('--cpus')) fs.writeFileSync(settings, JSON.stringify({ cpus: value('--cpus'), gib: value('--memory') }));
   // A VM that will not start: at the larger size only, or at any.
-  if (args[0] === 'start' && (s.fail.start === 'always' || (s.fail.start && size.gib > 4))) { if (s.fail.halfUp) s.vm.status = 'Running'; broke('VZ would not start'); }
+  if (args[0] === 'start' && (s.fail.start === 'always' || (s.fail.start && size.gib > 4))) { if (s.fail.halfUp) s.vm = { status: s.fail.halfUp, hung: true }; broke('VZ would not start'); }
+  if (args.includes('--force') && s.fail.force) broke('cannot stop it');
   if (args[0] === 'stop') for (const c of s.containers) c.status = 'exited';
-  if (args[0] !== 'edit') s.vm.status = args[0] === 'stop' ? 'Stopped' : 'Running';
+  if (args[0] !== 'edit') s.vm = { status: args[0] === 'stop' ? 'Stopped' : 'Running' };
   done();
 }
 const at = args.indexOf('/opt/raytace/projects.py');
+if (at < 0 && s.vm.hung) broke('ssh: connection refused');
 if (at < 0) done();
 const rest = args.slice(at + 1);
 if (rest[0] === 'list') done(JSON.stringify(s.containers));
@@ -199,6 +202,8 @@ console.log(JSON.stringify(asked));`);
     /** The record of a resize, as another command left or holds it. */
     leave: (record) => writeFile(join(data, 'vm-resize.json'), JSON.stringify({ at: Date.now(), configFile: settings, ...record })),
     unfinished: () => access(join(data, 'vm-resize.json')).then(() => true, () => false),
+    /** What fails from here on. */
+    failing: async (fail) => { const s = JSON.parse(await readFile(state, 'utf8')); await writeFile(state, JSON.stringify({ ...s, fail })); },
     vm: async () => ({ status: JSON.parse(await readFile(state, 'utf8')).vm.status, ...JSON.parse(await readFile(settings, 'utf8')) }),
     calls: async () => JSON.parse(await readFile(state, 'utf8')).calls,
     boxes: async () => Object.values(JSON.parse(await readFile(join(data, 'sandboxes.json'), 'utf8'))),
@@ -230,7 +235,7 @@ test('a size that needs a larger VM is refused while sandboxes run, unless --res
 
 test('a VM that cannot be made larger gets its size back, and says what was stopped', { skip: skipFakeLimactl || tooSmall }, async (t) => {
   for (const [fail, start] of [[{ edit: true }, ['stop', 'edit', 'start']], [{ start: true }, ['stop', 'edit', 'start', 'start']],
-    [{ start: true, halfUp: true }, ['stop', 'edit', 'start', 'stop', 'start']]]) {
+    [{ start: true, halfUp: 'Running' }, ['stop', 'edit', 'start', 'stop', 'start']]]) {
     const cli = await harness(t, { fail });
     const { code, out } = cli.run('create', '--local', '--name', 'big', '--memory', '3500m', '--resize-vm');
     assert.equal(code, 1, out);
@@ -263,6 +268,49 @@ test('when the former VM does not start either, nothing advises deleting it', { 
   // And an ordinary start that fails names what deleting the VM would cost.
   const started = cli.run('start', 'busy');
   assert.match(started.out, /Do not delete the VM[^]*last resort, this deletes the VM and every file in busy:/);
+});
+
+test('a failed resize keeps its record only while the settings differ, and never as one under way', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'raytrace-resize-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const configFile = join(home, 'lima.yaml');
+  await writeFile(configFile, 'larger');
+  beginResize(home);
+  noteResize(home, { configFile, config: 'former', stopped: ['busy'] });
+  assert.equal(resizeState(home).active, true);
+  failResize(home);
+  // This process lives on, as an editor's MCP server would.
+  const { active, config, stopped } = resizeState(home);
+  assert.deepEqual({ active, config, stopped }, { active: false, config: 'former', stopped: ['busy'] });
+  await writeFile(configFile, 'former');
+  failResize(home);
+  assert.equal(resizeState(home), null);
+});
+
+test('former settings that could not be put back are kept, and put back by a later command', { skip: skipFakeLimactl || tooSmall }, async (t) => {
+  // Lima may call a VM that did not come up either of these. Neither can be stopped, so nothing is written.
+  for (const halfUp of ['Broken', 'Running']) {
+    const fail = { start: true, halfUp, force: true };
+    const cli = await harness(t, { fail });
+    const { code, out } = cli.run('create', '--local', '--name', 'big', '--memory', '3500m', '--resize-vm');
+    assert.equal(code, 1, out);
+    assert.match(out, /former size could not be put back[^]*settings are saved, and the next command that uses the VM tries again/);
+    const { status, gib } = await cli.vm();
+    assert.ok(status === halfUp && gib > 4, `${status} ${gib}`);
+    assert.equal(await cli.unfinished(), true, halfUp);
+    // Still no luck: still kept, and not mistaken for a resize that is under way.
+    const again = cli.run('start', 'busy');
+    assert.equal(again.code, 1, again.out);
+    assert.match(again.out, /former size could not be put back/);
+    assert.equal(await cli.unfinished(), true, halfUp);
+    await cli.failing({});
+    const fixed = cli.run('start', 'busy');
+    cli.stopProxy();
+    assert.equal(fixed.code, 0, fixed.out);
+    assert.match(fixed.out, /did not finish\. The VM has its former size again\./, halfUp);
+    assert.equal((await cli.vm()).gib, 4);
+    assert.equal(await cli.unfinished(), false, halfUp);
+  }
 });
 
 test('a sandbox that starts while the question waits is asked about too', { skip: skipFakeLimactl }, async (t) => {

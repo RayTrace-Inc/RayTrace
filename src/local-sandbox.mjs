@@ -24,7 +24,7 @@ import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, lowDisk, sizeFlags, vmFlags, vmFor } from './local-size.mjs';
 import { maybeStarPrompt } from './star.mjs';
-import { beginResize, endResize, noteResize, resizeState } from './vm-resize.mjs';
+import { beginResize, endResize, failResize, noteResize, resizeState, settingsAreBack } from './vm-resize.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 import { connectScript, localRepo } from './github.mjs';
 import { formatSandboxSessionId } from '../proxy/sandbox-session.mjs';
@@ -347,13 +347,16 @@ export async function growVm(target, { resizeVm = false, confirm = null, interac
       for (const box of running) agreed.add(box.id);
     }
     if (!beginResize(paths.home)) throw new Error(BUSY);
+    let done = false;
     try {
       // The question can wait for minutes: all that follows is read again, now that nobody else can change it.
       const status = vmStatus();
       const now = status === 'Running' ? runningNow() : [];
       if (!resizeVm && now.some((box) => !agreed.has(box.id))) continue;
-      return await resize(target, status, now);
-    } finally { endResize(paths.home); }
+      await resize(target, status, now);
+      done = true;
+      return;
+    } finally { (done ? endResize : failResize)(paths.home); }
   }
 }
 
@@ -399,10 +402,13 @@ async function settleResize() {
   if (!left) return;
   if (left.active) throw new Error(BUSY);
   // Running: it came up, or was never stopped. Otherwise the size may be why it is down.
-  if (left.config && !['Running', null].includes(vmStatus())) {
+  // After a start that failed Lima can say Running too, so then the VM itself is asked.
+  const status = vmStatus();
+  const up = status === 'Running' && !(left.failed && inVm(['true'], { check: false }).status !== 0);
+  if (left.config && status && !up) {
     const outcome = await restoreVm(left.configFile, left.config, false);
     // The record is all there is to restore from: kept until it has been.
-    if (readFileSync(left.configFile, 'utf8') !== left.config) throw new Error(outcome);
+    if (!settingsAreBack(left)) throw new Error(outcome);
     say(`A command that was making the RayTrace VM larger did not finish. ${outcome}`);
   }
   if (left.stopped?.length) say(`It may have stopped: ${left.stopped.join(', ')}. Start one again with: raytrace sandbox start <name>`);
@@ -414,11 +420,17 @@ async function restoreVm(configFile, config, start) {
   try {
     // A start that hung can leave it half up, and Lima reads its settings only at the next start.
     if (vmStatus() !== 'Stopped') limactl(['stop', '--force', VM], { log: true });
-    writeFileSync(configFile, config);
+    // Moved into place whole: a write cut short would leave the VM without settings.
+    writeFileSync(`${configFile}.raytrace`, config);
+    renameSync(`${configFile}.raytrace`, configFile);
     if (!start) return 'The VM has its former size again.';
     await runLimaWithProgress(['start', '--tty=false', VM], { stepLabel: 'VM startup' });
     return 'The VM is running again with its former size.';
   } catch {
+    if (!settingsAreBack({ configFile, config })) {
+      return `The VM's former size could not be put back (log: ${VM_LOG}). The former settings are saved, and the next command that uses the VM tries again. `
+        + 'Do not delete the VM: the files of your local sandboxes are still in it.';
+    }
     return `The VM could not be started again with its former size either (log: ${VM_LOG}). `
       + 'Do not delete it: the files of your local sandboxes are still in it. `raytrace doctor` checks this machine.';
   }
