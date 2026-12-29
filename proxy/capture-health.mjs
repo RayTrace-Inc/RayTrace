@@ -37,8 +37,12 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
       // A close that lost open processes also always counts so missing exits
       // never appear as a clean watch.
       const closing=stop<next ? active.filter(s=>s.ended_ms===stop) : [];
-      const endsWatch=e=>e.kind==='collector_disconnected' && closing.some(s=>s.id===e.source_connection_id && s.collector_id===e.source_instance_id);
-      const inside=scoped.flatMap(e=>!endsWatch(e) ? [e] : (e.reason || e.lost_processes>0) ? [{...e,recorded_at_ms:stop}] : []);
+      const onClose=e=>closing.some(s=>s.id===e.source_connection_id && s.collector_id===e.source_instance_id);
+      const endsWatch=e=>e.kind==='collector_disconnected' && onClose(e);
+      // A sandbox that ran out of memory took every process with it: why this
+      // watch ended, and never a clean end.
+      const ranOut=e=>e.kind==='sandbox_out_of_memory' && onClose(e);
+      const inside=scoped.flatMap(e=>ranOut(e) ? [{...e,recorded_at_ms:stop}] : !endsWatch(e) ? [e] : (e.reason || e.lost_processes>0) ? [{...e,recorded_at_ms:stop}] : []);
       const result=captureHealth({...interval,events:inside,since:to+1,until:last});
       watch.history=result.history;
       watch.issues=result.issues;
@@ -62,7 +66,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   const markers=scoped.filter(e=>inWindow(e,from,to));
   base.issues=markers.map(e=>{
     const lost=e.kind==='collector_disconnected' && e.lost_processes>0;
-    return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};
+    return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='sandbox_out_of_memory'?{memoryLimitBytes:e.memory_limit_bytes??null,exhausted:e.exhausted??null}:{}),...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};
   });
   if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
   else {
@@ -73,7 +77,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
     const synced=covering.length && overlapping.every(s=>s.clock_measured && Number.isFinite(s.started_ms) &&
       Number(s.heartbeat_ms)>=Math.min(to,s.ended_ms??Infinity) &&
       checkpoints.some(c=>c.source_instance_id===s.collector_id && Number(c.forwarded_through_ms)>=Math.min(to,s.ended_ms??Infinity)));
-    if(synced && !markers.some(e=>e.kind==='collector_disconnected')) base.history='no_known_gaps';
+    if(synced && !markers.some(e=>e.kind==='collector_disconnected'||e.kind==='sandbox_out_of_memory')) base.history='no_known_gaps';
   }
   return base;
 }

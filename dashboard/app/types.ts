@@ -215,6 +215,8 @@ export type Trace = {
   promptRaw?:string;
   captureComplete?:boolean;
   captureHealth?:CaptureHealth;
+  /** What a sandboxed run ran in (proxy/run-environment.mjs); null when not recorded. */
+  environment?:Record<string,string|number|null>|null;
   sandboxId?: string;
   /** Set on a Playground fork's run: shown from the Playground, not in Prompts. */
   forkId?: string;
@@ -337,7 +339,7 @@ export type Fork = {
 export type CaptureHealth = {
   live:'reporting'|'catching_up'|'not_reporting'|'ended'|'unknown'|'not_applicable';
   history:'no_known_gaps'|'gaps_detected'|'unknown'|'not_applicable';
-  issues:{reason:string;eventId?:number;at:number;dropped?:number|null}[];
+  issues:{reason:string;eventId?:number;at:number;dropped?:number|null;memoryLimitBytes?:number|null;exhausted?:'sandbox'|'machine'|null}[];
   capabilities?:{processes:boolean;files:boolean;network:boolean}|null;
   lastHeartbeatAt:number|null;checkedAt:number;scope:string;
 };

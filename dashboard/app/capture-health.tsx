@@ -16,6 +16,11 @@ export function CaptureHealthStatus({ health }: { health?: CaptureHealth }) {
   const missingMetadata = live === 'unknown' && health?.lastHeartbeatAt == null && health?.capabilities == null;
   const history = historyLabels[health?.history ?? 'unknown'];
   const disconnect = health?.issues.find(issue => issue.reason === 'collector_disconnected');
+  const outOfMemory = health?.issues.find(issue => issue.reason === 'sandbox_out_of_memory');
+  const memoryGb = outOfMemory?.memoryLimitBytes ? `${Number((outOfMemory.memoryLimitBytes / 1024 ** 3).toFixed(1))} GB` : null;
+  // The machine all sandboxes share can run out while this one is within its limit.
+  const shared = outOfMemory?.exhausted === 'machine';
+  const memoryLimit = !memoryGb ? '' : shared ? ` This sandbox was within its own limit of ${memoryGb}.` : ` It could use ${memoryGb}.`;
   const warning = live === 'not_reporting' || health?.history === 'gaps_detected' || !!health?.issues.length;
   const tone = warning ? 'warning' : live === 'reporting' ? 'live' : 'quiet';
 
@@ -40,8 +45,9 @@ export function CaptureHealthStatus({ health }: { health?: CaptureHealth }) {
       </div></div>
     </div>
     <span className="rt-sr-only" role="status">Recording: {labels[live]}</span>
-    {disconnect && <p className="rt-capture-warning">Recorder disconnected at {new Date(disconnect.at).toLocaleTimeString()} during this run. Commands may be missing from the recording.</p>}
+    {outOfMemory && <p className="rt-capture-warning">{shared ? 'The machine that runs the sandboxes' : 'The sandbox'} ran out of memory at {new Date(outOfMemory.at).toLocaleTimeString()}, which ended everything running in the sandbox.{memoryLimit}</p>}
+    {disconnect && !outOfMemory && <p className="rt-capture-warning">Recorder disconnected at {new Date(disconnect.at).toLocaleTimeString()} during this run. Commands may be missing from the recording.</p>}
     {health?.capabilities && (!health.capabilities.files || !health.capabilities.network) && <p className="rt-capture-warning">File or network recording is unavailable for part of this capture.</p>}
-    {!!health?.issues.length && !disconnect && <p className="rt-capture-warning">{health.issues.length} recording issue{health.issues.length === 1 ? '' : 's'} reported. Expand recording details to inspect.</p>}
+    {!!health?.issues.length && !disconnect && !outOfMemory && <p className="rt-capture-warning">{health.issues.length} recording issue{health.issues.length === 1 ? '' : 's'} reported. Expand recording details to inspect.</p>}
   </div>;
 }

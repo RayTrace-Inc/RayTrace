@@ -714,6 +714,8 @@ export async function readTraces(db, {
     if(turnId && ['active','open','running'].includes(trace.status))trace.captureComplete=false;
     trace.captureHealth=await db.captureHealth?.(trace.sandboxId ?? trace.id,
     {since:Date.parse(trace.startedAt),until:Date.parse(trace.endedAt),throughWatchEnd:true});
+    const environment = await db.runEnvironment?.(trace.sandboxId ?? trace.id, { since: Date.parse(trace.startedAt), until: Date.parse(trace.endedAt) });
+    if (environment !== undefined) trace.environment = environment;
     trace.claimFlags = detectBuildInstallClaims(trace);
     // The policy over the whole run: its mode, what it reached, what it denied.
     const policy = egressResolved.get(trace);

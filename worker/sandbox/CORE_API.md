@@ -33,6 +33,7 @@ Unless noted, a function raises `ValueError` on bad input and
 - `Limits(cpus='2', memory='2g', pids=256, tmp='512m')`: what a sandbox may use.
   It validates strictly; `.args()` gives the `docker create` flags.
   `DEFAULT_LIMITS` holds today's values.
+- `limits_of(state)`: the `Limits` a sandbox was made with, from its `inspect()`, or `None`.
 - `image()`: the image used when the caller names none. In order:
   1. the active release's `image`;
   2. `/etc/raytace/image`;
@@ -83,7 +84,8 @@ Unless noted, a function raises `ValueError` on bad input and
   It then calls every function registered with `register_delete_cleanup(fn)`,
   as `fn(sid)`.
 - `listing()`: every managed container, as
-  `{id, container_id, status, created, persistent_volumes, has_env, size_bytes, fork_of, parent, release, image}`.
+  `{id, container_id, status, created, persistent_volumes, has_env, size_bytes, cpus, memory_bytes, out_of_memory, fork_of, parent, release, image}`.
+  `out_of_memory` is true for a stopped sandbox that ended because it used up its memory, until it is started again.
 - `remember(name)`: tells the fact engine which container is which sandbox.
 - `predates_collector(state)`.
 
@@ -109,6 +111,7 @@ Unless noted, a function raises `ValueError` on bad input and
   - `auth_mode`: `'fresh'` (empty `/home/node`) or `'owner_session'` (copies only `AUTH_ALLOWLIST`:
     `.claude/.credentials.json`, `.claude.json`, `.claude/settings.json`, `.raytace-codex/config.toml`).
   - `copy_sandbox_token`: separate internal opt-in copying `.raytace/sandbox-token` for Playground attribution (never part of `AUTH_ALLOWLIST`).
+  - `limits`: the parent's when none are given.
   - Carries over parent guardrails (`restricted`, `watched`, `blocked`) whenever `workspace_mode != 'empty'`,
     applied after host-supplied `files`/`delete` overrides.
   - Returns `{container_id, parent_id, child_id, has_env, auth_files, pause_ms}`.
@@ -176,7 +179,7 @@ It then checks:
 
 - **The core writes:**
   - `/etc/raytace/gvisor.json`, `resolv.conf`, `upstream-dns`, `bridge`,
-    `bridge-upstream`, `image` and `viewer-token`;
+    `bridge-upstream`, `image`, `viewer-token` and `one-owner`;
   - the `raytace-collector`, `raytace-viewer` and `raytace-dns` units;
   - `/var/lib/raytace/*`;
   - `--root`.

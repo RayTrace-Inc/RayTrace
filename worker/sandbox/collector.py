@@ -11,13 +11,17 @@ keeps what matters of it as a fact and counts the rest, and is never written.
 """
 import argparse
 import base64
+from datetime import datetime
 import ipaddress
 import json
 import os
+import platform
 import queue
+import re
 import socket
 import sqlite3
 import struct
+import subprocess
 import threading
 import time
 import uuid
@@ -325,6 +329,159 @@ def init_db(path):
     return db
 
 
+def started_ms(stamp):
+    """Docker's StartedAt (RFC 3339, UTC, nanoseconds) as epoch ms; 0 when unreadable."""
+    try:
+        return int(datetime.fromisoformat(str(stamp)[:19] + '+00:00').timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
+def exhausted(container, at):
+    """Whose memory ran out when the kernel ended this sandbox: 'sandbox', its own
+    limit; 'machine', the VM or host every sandbox shares, with this one still
+    within its limit; None when the kernel log does not say. Docker's OOMKilled
+    is true for both."""
+    try:
+        log = subprocess.run(['journalctl', '-k', '-o', 'cat', '--no-pager', '--since', f'@{at // 1000 - 60}'],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    ended = [line for line in log.splitlines() if line.startswith('oom-kill:') and re.search(rf',task_memcg=[^,]*{container}', line)]
+    if not ended:
+        return None
+    return 'machine' if ',global_oom,' in ended[-1] else 'sandbox' if 'CONSTRAINT_MEMCG' in ended[-1] else None
+
+
+def out_of_memory(container, at, wait=5.0):
+    """What a sandbox that was ended for want of memory was allowed, in bytes;
+    None when it ended any other way, or Docker cannot say. `at` is when
+    its stream closed (epoch ms).
+
+    Under gVisor the memory limit covers the whole sandbox, so going over it
+    ends every process at once and gVisor reports no exit for any of them: all
+    the recorder sees is its stream closing, as for a stop. An exit code of 137
+    does not tell them apart (a stop gives it too); Docker's OOMKilled does, but
+    only until the sandbox starts again, so it is read as the stream closes.
+    Docker can learn of the end a moment after the stream does, hence `wait`."""
+    if not re.fullmatch(r'[a-f0-9]{64}', container):
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            shown = subprocess.run(['docker', 'inspect', '--type=container', '--format', '{{json .State}}\n{{.HostConfig.Memory}}', container],
+                                   capture_output=True, text=True, timeout=5)
+            if shown.returncode:
+                return None   # removed, not stopped
+            state, limit = shown.stdout.strip().split('\n')
+            state = json.loads(state)
+            if not state.get('Running'):
+                return int(limit) if state.get('OOMKilled') else None
+            if started_ms(state.get('StartedAt')) >= at:
+                return None   # started again already, which cleared it
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.2)
+
+
+# Made by the CLI in its own VM: every sandbox here is one person's. How many run
+# side by side is recorded only then. On a host shared by several customers it
+# would tell each of them about the others.
+ONE_OWNER = '/etc/raytace/one-owner'
+MACHINES = {'aarch64': 'arm64', 'x86_64': 'amd64'}
+
+
+def answer(*command):
+    """What a command printed, or None when it failed."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def environment(container):
+    """What a sandbox really runs in, read back rather than taken from what was
+    asked for: its limits and image, and the machine it shares with the others.
+    None for whatever cannot be read."""
+    limits, image = {}, None
+    shown = answer('docker', 'inspect', '--type=container', '--format', '{{json .HostConfig}}\n{{.Image}}', container) \
+        if re.fullmatch(r'[a-f0-9]{64}', container) else None
+    if shown:
+        try:
+            config, image = shown.split('\n')
+            limits = json.loads(config)
+        except ValueError:
+            limits, image = {}, None
+    runtime = limits.get('Runtime')
+    gvisor = runtime == 'raytace-gvisor'
+    version = re.match(r'runsc version (\S+)', answer('/usr/local/bin/runsc', '--version') or '') if gvisor else None
+    try:
+        with open('/proc/meminfo') as file:
+            memory = int(re.search(r'^MemTotal:\s+(\d+) kB', file.read(), re.M)[1]) // 1024
+    except (OSError, TypeError):
+        memory = None
+    return {'sandbox_cpus': (limits.get('NanoCpus') or 0) / 1e9 or None,
+            'sandbox_memory_mib': (limits.get('Memory') or 0) // 1024 ** 2 or None,
+            'vm_cpus': os.cpu_count(), 'vm_memory_mib': memory,
+            'architecture': MACHINES.get(platform.machine(), platform.machine()),
+            'runtime': 'gvisor' if gvisor else runtime, 'runtime_version': version[1] if version else None,
+            'image_id': image}
+
+
+class Environments(threading.Thread):
+    """Records each sandbox's environment as it starts, and again for every
+    running one when another starts or ends: a run is slowed by what ran beside
+    it at any time, not only at its launch. On a thread of its own, one change
+    after another: Docker's answers must not hold up reading from gVisor."""
+    def __init__(self, writer):
+        super().__init__(daemon=True)
+        self.writer = writer
+        self.changes = queue.SimpleQueue()
+        self.live = {}      # connection -> (container, its environment)
+        self.ended = set()  # containers Docker may still call running for a moment
+
+    def started(self, connection, container):
+        self.changes.put((True, connection, container, int(time.time() * 1000)))
+
+    def stopped(self, connection, container):
+        self.changes.put((False, connection, container, int(time.time() * 1000)))
+
+    def together(self):
+        """How many sandboxes run now, or None when that is not known or not
+        ours to say. Docker also knows those whose recording was cut off."""
+        if not os.path.exists(ONE_OWNER):
+            return None
+        listed = answer('docker', 'ps', '--quiet', '--no-trunc', '--filter', 'label=io.raytace.project')
+        if listed is None:
+            return None
+        return len((set(listed.split()) - self.ended) | {container for container, _ in self.live.values()})
+
+    def change(self, started, connection, container, at):
+        if started:
+            self.ended.discard(container)
+            self.live[connection] = (container, environment(container))
+        else:
+            self.live.pop(connection, None)
+            if not any(container == other for other, _ in self.live.values()):
+                self.ended.add(container)
+        together = self.together()
+        for other, (box, facts) in self.live.items():
+            if other == connection or together is not None:
+                self.writer.put(other, {'kind': 'sandbox_environment', 'container_id': box, **facts,
+                                        'concurrent_sandboxes': together}, at)
+
+    def run(self):
+        while True:
+            change = self.changes.get()
+            try:
+                self.change(*change)
+            except Exception as error:   # evidence goes on without it
+                print(f'RayTrace collector: sandbox environment not recorded ({error})', flush=True)
+
+
 class Writer(threading.Thread):
     """Writes runtime_events a batch at a time: one commit for a quarter second
     of events, not one for each. A sandbox's thread only queues its row, so a
@@ -337,8 +494,8 @@ class Writer(threading.Thread):
         self.last_heartbeat = None
         self.capabilities = {'processes': True, 'files': False, 'network': False}
 
-    def put(self, connection, event):
-        now = int(time.time() * 1000)
+    def put(self, connection, event, at=None):
+        now = int(time.time() * 1000) if at is None else at
         event = {**event, 'source_instance_id': self.instance_id, 'source_connection_id': connection, 'received_ms': now}
         self.rows.put((connection, now, event.get('container_id', ''), event['kind'], json.dumps(event)))
 
@@ -438,6 +595,8 @@ def serve(endpoint, database):
     slots = threading.BoundedSemaphore(64)
     writer = Writer(database)
     writer.start()
+    environments = Environments(writer)
+    environments.start()
     engine = None
     if facts_engine:
         try:
@@ -477,6 +636,8 @@ def serve(endpoint, database):
                     raise ValueError('oversized event')
                 event = decode(packet)
                 if event['container_id']:
+                    if not container:
+                        environments.started(connection, event['container_id'])
                     container = event['container_id']
                 if event['dropped_count'] != previous_dropped:
                     gap = {'kind': 'collection_gap', 'container_id': event['container_id'],
@@ -497,10 +658,20 @@ def serve(endpoint, database):
             # the sandbox this connection carried (one per sandbox), so a
             # consumer can tell whose open processes will now never report an
             # exit; empty if no event ever arrived.
+            at = int(time.time() * 1000)
             gone = {'kind': 'collector_disconnected', 'container_id': container, 'coverage': 'not_certified'}
             record(gone)
             taken(gone)
             conn.close()
+            if container:
+                environments.stopped(connection, container)
+            # An event of its own, once Docker answers: holding the close back
+            # for it could put the close after a restarted sandbox's first
+            # events, and end processes that are still running. Timed as the close.
+            limit = out_of_memory(container, at)
+            if limit is not None:
+                writer.put(connection, {'kind': 'sandbox_out_of_memory', 'container_id': container, 'memory_limit_bytes': limit,
+                                        'exhausted': exhausted(container, at)}, at)
             slots.release()
     print('RayTrace collector ready: ' + endpoint, flush=True)
     try:

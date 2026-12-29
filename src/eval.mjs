@@ -138,6 +138,7 @@ export function buildEvalRecords(trace, effective) {
       timestamp: trace.startedAt ?? null,
       provider: trace.provider ?? null,
       model: trace.model ?? null,
+      environment: trace.environment ?? null,
       step_kind: isCall ? 'tool_call' : 'message',
       call: isCall ? {
         tool: call?.name ?? null,

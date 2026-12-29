@@ -38,6 +38,7 @@ import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
 import { loadEgressPolicy } from '../src/egress-policy.mjs';
 import { bridgePortOf } from '../src/config.mjs';
+import { resizeState } from '../src/vm-resize.mjs';
 import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
@@ -440,6 +441,7 @@ const sandboxTranscripts = join(dirname(store), 'claude-code');
 // Playground forks of those sessions (playground.mjs). The hook installed in
 // a fork is read fresh each time, so a fork runs the repo's current version.
 const playground = startPlayground({ db, transcriptsDir: sandboxTranscripts,
+  vmBusy: () => { try { return Boolean(resizeState(dataDir)?.active); } catch { return false; } },
   hookSource: () => readFileSync(new URL('../worker/sandbox/claude-hook.mjs', import.meta.url), 'utf8') });
 async function appendSandboxTranscript(sandbox, note) {
   if (!CLAUDE_SESSION_ID.test(note?.session_id ?? '') || !Number.isInteger(note.offset) || note.offset < 0

@@ -57,7 +57,7 @@ def event_page(db, query):
     elif before:
         clauses.append('id < ?'); params.append(before)
     if query.get('processes', [''])[0] == '1':
-        clauses.append("kind IN ('exec_succeeded','exec_failed','process_exit','collection_gap','collection_error','collector_connected','collector_disconnected')")
+        clauses.append("kind IN ('exec_succeeded','exec_failed','process_exit','collection_gap','collection_error','collector_connected','collector_disconnected','sandbox_environment','sandbox_out_of_memory')")
     where = ' WHERE ' + ' AND '.join(clauses) if clauses else ''
     order = 'ASC' if 'after' in query else 'DESC'
     # Hold a single SQLite read snapshot across the event select and

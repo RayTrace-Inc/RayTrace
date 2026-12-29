@@ -22,7 +22,9 @@ import { bridgePortOf, portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
+import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, sizeFlags, vmFlags, vmFor } from './local-size.mjs';
 import { maybeStarPrompt } from './star.mjs';
+import { beginResize, endResize, failResize, noteResize, resizeState, settingsAreBack } from './vm-resize.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 import { connectScript, localRepo } from './github.mjs';
 import { formatSandboxSessionId } from '../proxy/sandbox-session.mjs';
@@ -131,6 +133,30 @@ export function vmStatus() {
   return line ? line.split(' ')[1] : null;
 }
 
+/** The VM's cores and memory; lima.yaml's when Lima does not say. */
+function vmSize() {
+  const listed = limactl(['list', '--format', '{{.Name}} {{.CPUs}} {{.Memory}}']).stdout;
+  const [, cpus, bytes] = (listed.split('\n').find((row) => row.split(' ')[0] === VM) ?? '').split(' ').map(Number);
+  return cpus > 0 && bytes > 0 ? { cpus, memoryMib: Math.round(bytes / 1048576) } : DEFAULT_VM;
+}
+
+/** Where Lima keeps the VM's settings. */
+function vmConfigFile() {
+  const listed = limactl(['list', '--format', '{{.Name}} {{.Dir}}']).stdout;
+  const line = listed.split('\n').find((row) => row.startsWith(`${VM} `));
+  if (!line) throw new Error(`Lima does not say where the RayTrace VM "${VM}" is kept.`);
+  return join(line.slice(VM.length + 1).trim(), 'lima.yaml');
+}
+
+/** Says so when the running sandboxes could together outgrow the VM. Never fails what it follows. */
+function warnIfCrowded() {
+  try {
+    const running = JSON.parse(projects(['list']).stdout || '[]').filter((box) => box.status === 'running');
+    const warning = crowding(running.map((box) => box.memory_bytes), vmSize());
+    if (warning) say(`Note: ${warning}`);
+  } catch { /* the sandbox is up; this is only advice */ }
+}
+
 /** Every file setup.py installs from (the core/ package too), by path from SOURCE, sorted. */
 export function setupFiles(folder = SOURCE, prefix = '') {
   const found = [];
@@ -175,8 +201,14 @@ export function vmProgressStage(line) {
   return null;
 }
 
-/** Builds an actionable recovery error when VM setup or startup fails or hangs. */
-export function formatVmSetupError({ action = 'start', vmName = VM, status = null, logFile = VM_LOG, limactlCmd = 'limactl', detail = '', timedOut = false } = {}) {
+/** The names of this machine's local sandboxes, whose files are in the VM. */
+function sandboxesInVm() {
+  try { return Object.values(registry()).map((box) => box.name); } catch { return ['every local sandbox']; }
+}
+
+/** Builds an actionable recovery error when VM setup or startup fails or hangs.
+ * `sandboxes` are those deleting the VM would delete. */
+export function formatVmSetupError({ action = 'start', vmName = VM, status = null, logFile = VM_LOG, limactlCmd = 'limactl', detail = '', timedOut = false, sandboxes = [] } = {}) {
   const header = status === 'Broken'
     ? `The RayTrace VM "${vmName}" is in a broken state from an incomplete setup.`
     : timedOut
@@ -192,7 +224,15 @@ export function formatVmSetupError({ action = 'start', vmName = VM, status = nul
     '  2. Check host & VM status: raytrace doctor',
   );
   if (status && status !== 'Running') {
-    lines.push(`  3. Reset the half-created VM and retry: ${reset} && raytrace sandbox create --local`);
+    if (!sandboxes.length) lines.push(`  3. Reset the half-created VM and retry: ${reset} && raytrace sandbox create --local`);
+    else {
+      lines.push(
+        '  3. Fix the cause and run the command again. Do not delete the VM: your sandboxes and their files are in it.',
+        '',
+        `Only as a last resort, this deletes the VM and every file in ${sandboxes.join(', ')}:`,
+        `  ${reset}`,
+      );
+    }
   }
   return lines.join('\n');
 }
@@ -255,6 +295,7 @@ function runLimaWithProgress(args, { stepLabel, timeoutMs = VM_SETUP_TIMEOUT_MS,
         limactlCmd: binary,
         detail: tail(VM_LOG),
         timedOut,
+        sandboxes: sandboxesInVm(),
       })));
     };
 
@@ -263,8 +304,128 @@ function runLimaWithProgress(args, { stepLabel, timeoutMs = VM_SETUP_TIMEOUT_MS,
   });
 }
 
-/** The VM up, with gVisor, the collector and the sandbox image as this CLI ships them. */
-async function ensureVm() {
+/** The sandboxes and Playground replays running in the VM: id, and the name the user knows. */
+function runningNow() {
+  const boxes = registry();
+  return JSON.parse(projects(['list']).stdout || '[]').filter((box) => box.status === 'running')
+    .map((box) => ({ id: box.id,
+      name: boxes[box.id]?.name ?? (box.fork_of ? `a Playground replay of ${boxes[box.fork_of]?.name ?? 'a sandbox'}` : box.id) }));
+}
+
+const namesOf = (running) => running.map((box) => box.name).join(', ');
+
+/**
+ * Makes the existing VM as big as `target`, and starts it. Lima changes a VM only
+ * while it is stopped, which stops every sandbox in it, so with any running this
+ * needs a yes: --resize-vm, or the answer to a question. If the VM cannot be
+ * changed or does not start that big, it gets its former settings back.
+ * No other command uses the VM meanwhile (vm-resize.mjs).
+ */
+export async function growVm(target, { resizeVm = false, confirm = null, interactive = () => false } = {}) {
+  const agreed = new Set();
+  for (;;) {
+    const running = vmStatus() === 'Running' ? runningNow() : [];
+    if (!resizeVm && running.some((box) => !agreed.has(box.id))) {
+      const why = `This size needs a larger RayTrace VM (${describeSize(target)}). ${hostLeft(target).text} Changing it restarts the VM, which stops: ${namesOf(running)}. Their files are kept.`;
+      if (!confirm || !interactive()) throw new Error(`${why}\nNo sandbox was created. To go ahead, run the same command with --resize-vm.`);
+      if (agreed.size) say('Another sandbox has started since you were asked.');
+      if (!(await confirm(`${why} Continue?`, false))) throw new Error('Not created; the VM and its sandboxes are unchanged.');
+      for (const box of running) agreed.add(box.id);
+    }
+    if (!beginResize(paths.home)) throw new Error(BUSY);
+    let done = false;
+    try {
+      // The question can wait for minutes: all that follows is read again, now that nobody else can change it.
+      const status = vmStatus();
+      const now = status === 'Running' ? runningNow() : [];
+      if (!resizeVm && now.some((box) => !agreed.has(box.id))) continue;
+      await resize(target, status, now);
+      done = true;
+      return;
+    } finally { (done ? endResize : failResize)(paths.home); }
+  }
+}
+
+const BUSY = 'Another raytrace command is changing the size of the RayTrace VM, which restarts it. Run this again when that is done.';
+
+/** growVm's own work, once everything in the VM may be stopped. */
+async function resize(wanted, status, running) {
+  const before = vmSize();
+  // Another command may have made it larger in the meantime; it is never made smaller.
+  const target = { cpus: Math.max(before.cpus, wanted.cpus), memoryMib: Math.max(before.memoryMib, wanted.memoryMib) };
+  const left = hostLeft(target);
+  // Read while nothing has been touched: without it there is no way back.
+  const configFile = vmConfigFile();
+  const config = readFileSync(configFile, 'utf8');
+  const wasRunning = status === 'Running';
+  if (wasRunning && target.cpus === before.cpus && target.memoryMib === before.memoryMib) return;
+  noteResize(paths.home, { configFile, config, stopped: running.map((box) => box.name) });
+  say(`${wasRunning ? 'Restarting' : 'Starting'} the RayTrace VM with ${describeSize(target)}. ${left.text}`);
+  if (wasRunning) {
+    await runLimaWithProgress(['stop', VM], { stepLabel: 'VM stop' });
+    if (running.length) say(`Stopped with it: ${namesOf(running)}. Start one again with: raytrace sandbox start <name>`);
+  }
+  try {
+    limactl(['edit', '--tty=false', ...vmFlags(target), VM], { log: true });
+    await runLimaWithProgress(['start', '--tty=false', VM], { stepLabel: 'VM startup' });
+  } catch {
+    // Not the error's own text: it advises on a VM that will not start, and this one should again.
+    const reason = tail(VM_LOG, 6);
+    say(`The VM did not start with ${describeSize(target)}. Putting back ${describeSize(before)}...`);
+    const outcome = await restoreVm(configFile, config, wasRunning);
+    throw new Error(`The RayTrace VM could not be given ${describeSize(target)}:\n${reason}\n(full log: ${VM_LOG})\n\n`
+      + `No sandbox was created. ${outcome}`
+      + (running.length ? `\nThe attempt stopped: ${namesOf(running)}. What ran in them has ended; their files are kept. Start one again with: raytrace sandbox start <name>` : ''));
+  }
+}
+
+/**
+ * Before the VM is used: refuses while another command is changing its size, and
+ * puts right what a command that was killed doing so left behind.
+ */
+async function settleResize() {
+  const left = resizeState(paths.home);
+  if (!left) return;
+  if (left.active) throw new Error(BUSY);
+  // Running: it came up, or was never stopped. Otherwise the size may be why it is down.
+  // After a start that failed Lima can say Running too, so then the VM itself is asked.
+  const status = vmStatus();
+  const up = status === 'Running' && !(left.failed && inVm(['true'], { check: false }).status !== 0);
+  if (left.config && status && !up) {
+    const outcome = await restoreVm(left.configFile, left.config, false);
+    // The record is all there is to restore from: kept until it has been.
+    if (!settingsAreBack(left)) throw new Error(outcome);
+    say(`A command that was making the RayTrace VM larger did not finish. ${outcome}`);
+  }
+  if (left.stopped?.length) say(`It may have stopped: ${left.stopped.join(', ')}. Start one again with: raytrace sandbox start <name>`);
+  endResize(paths.home);
+}
+
+/** Gives the VM the settings it had, and starts it when it was running. Says how that went; never throws. */
+async function restoreVm(configFile, config, start) {
+  try {
+    // A start that hung can leave it half up, and Lima reads its settings only at the next start.
+    if (vmStatus() !== 'Stopped') limactl(['stop', '--force', VM], { log: true });
+    // Moved into place whole: a write cut short would leave the VM without settings.
+    writeFileSync(`${configFile}.raytrace`, config);
+    renameSync(`${configFile}.raytrace`, configFile);
+    if (!start) return 'The VM has its former size again.';
+    await runLimaWithProgress(['start', '--tty=false', VM], { stepLabel: 'VM startup' });
+    return 'The VM is running again with its former size.';
+  } catch {
+    if (!settingsAreBack({ configFile, config })) {
+      return `The VM's former size could not be put back (log: ${VM_LOG}). The former settings are saved, and the next command that uses the VM tries again. `
+        + 'Do not delete the VM: the files of your local sandboxes are still in it.';
+    }
+    return `The VM could not be started again with its former size either (log: ${VM_LOG}). `
+      + 'Do not delete it: the files of your local sandboxes are still in it. `raytrace doctor` checks this machine.';
+  }
+}
+
+/** The VM up, with gVisor, the collector and the sandbox image as this CLI ships
+ * them, and big enough for a sandbox of `size` when one is given. */
+async function ensureVm({ size = null, ...asking } = {}) {
+  await settleResize();
   const status = vmStatus();
   if (status === 'Broken') {
     throw new Error(formatVmSetupError({
@@ -273,11 +434,17 @@ async function ensureVm() {
       status,
       logFile: VM_LOG,
       limactlCmd: limactlBinary(),
+      sandboxes: sandboxesInVm(),
     }));
   }
-  if (!status) {
+  const target = size ? vmFor(size, status ? vmSize() : DEFAULT_VM) : null;
+  if (target && status) {
+    await growVm(target, asking);
+  } else if (!status) {
+    const left = hostLeft(target ?? DEFAULT_VM);
+    if (left.little) say(`Note: ${left.text}`);
     say(`Creating the RayTrace VM "${VM}" (first time only: downloads Ubuntu and sets up the VM, a few minutes; log: ${VM_LOG})...`);
-    await runLimaWithProgress(['start', '--name', VM, '--tty=false', join(SOURCE, 'lima.yaml')], { stepLabel: 'VM creation' });
+    await runLimaWithProgress(['start', '--name', VM, '--tty=false', ...(target ? vmFlags(target) : []), join(SOURCE, 'lima.yaml')], { stepLabel: 'VM creation' });
   } else if (status !== 'Running') {
     say(`Starting the RayTrace VM "${VM}" (status: ${status})...`);
     await runLimaWithProgress(['start', '--tty=false', VM], { stepLabel: 'VM startup' });
@@ -287,7 +454,9 @@ async function ensureVm() {
   if (installed !== version) await installInVm(version);
   // Through stdin: arguments are visible to every account in `ps`. Written each
   // time, so a new token or a rebuilt VM never leaves the viewer locked.
-  inVm(['sh', '-c', 'umask 077; cat > /etc/raytace/viewer-token'], { input: `${viewerTokenFor(ensureToken(paths.home))}\n` });
+  // one-owner: every sandbox in this VM is this person's, so the recorder may say
+  // how many ran at once (collector.py ONE_OWNER).
+  inVm(['sh', '-c', 'umask 077; : > /etc/raytace/one-owner; cat > /etc/raytace/viewer-token'], { input: `${viewerTokenFor(ensureToken(paths.home))}\n` });
 }
 
 async function installInVm(version) {
@@ -393,6 +562,12 @@ function pickId(ref) {
     : 'No local sandboxes yet: raytrace sandbox create --local');
 }
 
+/** The size a local sandbox was made with, as far as this machine's records say. */
+export function sizeOf(ref) {
+  const boxes = registry();
+  return boxes[resolveLocalSandboxId(ref, boxes)]?.size ?? DEFAULT_LOCAL_SIZE;
+}
+
 /** The new sandbox's name: --name, or the repository folder's; unique among local sandboxes. */
 export function sandboxName(flags, root) {
   const name = flags.name ?? basename(root).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[^A-Za-z0-9]+/, '').slice(0, 64);
@@ -418,17 +593,17 @@ function rollbackNewSandbox(id) {
   }
 }
 
-export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null, agent = null }) {
-  await ensureVm();
+export async function create(name, { root, files, allFiles = files, skipped, total, archive, connect = null, agent = null, size = null, ...asking }) {
+  await ensureVm({ size, ...asking });
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   const repo = connect?.repo ?? (root ? localRepo(root).repo : null);
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
-  projects(['create', id, '--archive', '-'], { input: archive });
+  projects(['create', id, '--archive', '-', ...sizeFlags(size)], { input: archive });
   try {
     // Recorded before post-create steps so destroy can find it if cleanup fails.
-    save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
+    save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), size: size ?? DEFAULT_LOCAL_SIZE, ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
     // Before the sandbox starts: that is when the host can make denied project
     // files immutable. `allFiles` includes files the pack left out, so a
     // glob-denied file still reaches the hook and the lock.
@@ -459,6 +634,8 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
     }
   }
   say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
+  say(`Size: ${describeSize(size ?? DEFAULT_LOCAL_SIZE)}.`);
+  warnIfCrowded();
   say(`${agent ? AGENTS[agent].name : 'Agent'} sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.`);
   say(`Open it:  raytrace connect ${name}${agent ? ` --${agent}` : ''}`);
 }
@@ -481,16 +658,18 @@ export async function branch(parentRef, {
   inheritEnv = true,
   inheritAuth = false,
   parentTurnId = null,
+  size = null,
+  ...asking
 } = {}) {
   const parentId = pickId(parentRef);
   const boxes = registry();
   const parent = boxes[parentId];
   const childName = requestedName ? sandboxName({ name: requestedName }, parent.root || parent.name) : defaultBranchName(parent.name, boxes);
-  await ensureVm();
+  await ensureVm({ size, ...asking });
   const childId = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   say(`Branching local sandbox ${childName} from ${parent.name} (${parentId})...`);
-  const resRaw = projects(['branch', childId], {
+  const resRaw = projects(['branch', childId, ...sizeFlags(size)], {
     input: JSON.stringify({
       parent: parentId,
       workspace_mode: inheritWorkspace ? 'live' : 'empty',
@@ -515,6 +694,8 @@ export async function branch(parentRef, {
         parent_turn_id: parentTurnId || null,
         branched_at: now,
         has_env: Boolean(info.has_env),
+        // The core gives a child its parent's size when none is asked for.
+        ...(size ?? parent.size ? { size: size ?? parent.size } : {}),
       },
     });
     projects(['start', childId]);
@@ -532,6 +713,7 @@ export async function branch(parentRef, {
   say(`  ${details.join(' · ')}`);
   if (parentTurnId) say(`  parent turn: ${parentTurnId}`);
   say(`  Connect: raytrace connect ${childName}`);
+  warnIfCrowded();
   return {
     id: childId,
     name: childName,
@@ -550,9 +732,12 @@ export function localSandboxes() {
   if (!Object.keys(boxes).length) return { vmRunning: false, sandboxes: [] };
   let running = false;
   try { running = vmStatus() === 'Running'; } catch { /* no Lima: nothing can be running */ }
-  const states = running ? Object.fromEntries(JSON.parse(projects(['list']).stdout || '[]').map((box) => [box.id, box.status])) : {};
+  const seen = running ? Object.fromEntries(JSON.parse(projects(['list']).stdout || '[]').map((box) => [box.id, box])) : {};
   const sandboxes = Object.entries(boxes).map(([id, { token, ...box }]) => ({
-    id, ...box, status: running ? (states[id] === 'running' ? 'running' : states[id] ? 'stopped' : 'missing') : 'stopped',
+    id, ...box, status: running ? (seen[id]?.status === 'running' ? 'running' : seen[id] ? 'stopped' : 'missing') : 'stopped',
+    // Sandboxes made before sizes were kept have theirs on the container only.
+    ...(seen[id]?.cpus && seen[id]?.memory_bytes ? { size: { cpus: seen[id].cpus, memoryMib: Math.round(seen[id].memory_bytes / 1048576) } } : {}),
+    ...(seen[id]?.out_of_memory ? { out_of_memory: true } : {}),
   }));
   return { vmRunning: running, sandboxes };
 }
@@ -562,7 +747,9 @@ export async function list() {
   if (!sandboxes.length) { say('No local sandboxes. Create one from a Git repository: raytrace sandbox create --local'); return; }
   for (const box of sandboxes) {
     const parentTag = box.parent_sandbox_id ? `  from:${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
-    say(`${box.name.padEnd(20)}  ${box.status.padEnd(8)}  ${box.id}${parentTag}  (${formatAge(Date.now() - Date.parse(box.created))} old, local)`);
+    const size = box.size ? `  ${describeSize(box.size)}` : '';
+    const ended = box.out_of_memory ? '  ran out of memory' : '';
+    say(`${box.name.padEnd(20)}  ${box.status.padEnd(8)}  ${box.id}${size}${ended}${parentTag}  (${formatAge(Date.now() - Date.parse(box.created))} old, local)`);
   }
   if (!running) say(`\nThe RayTrace VM is stopped; \`raytrace sandbox start <name>\` starts it.`);
 }
@@ -592,6 +779,7 @@ export async function start(id) {
   startWithHook(id);
   await ensureBridge();
   say(`${box.name} running`);
+  warnIfCrowded();
 }
 
 /**

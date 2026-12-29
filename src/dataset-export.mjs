@@ -164,6 +164,7 @@ export function buildDatasetRecords(trace, humanLabel = null) {
       schema_version: DATASET_SCHEMA_VERSION, trace_id: trace.id, call_id: v.call_id,
       exchange_id: v.exchange_id ?? null, output_index: v.output_index ?? null,
       timestamp: trace.startedAt ?? null, agent: trace.agent ?? null, provider: trace.provider ?? null, model: trace.model ?? null,
+      environment: trace.environment ?? null,
       call: {
         tool: v.name ?? null, kind: v.kind ?? null, category: v.category ?? null,
         arguments: args ?? null,

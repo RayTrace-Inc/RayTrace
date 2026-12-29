@@ -21,6 +21,7 @@ import { betaEnds, betaStatus, formatCreditDeadline } from './beta.mjs';
 import { formatAge } from './text-safe.mjs';
 import { ask, confirm, interactive } from './prompt.mjs';
 import * as local from './local-sandbox.mjs';
+import { localSize } from './local-size.mjs';
 import { applyPolicyToFiles } from './file-policy-enforce.mjs';
 import { AGENTS } from './agents.mjs';
 import { ACCOUNT_URL, connectScript, githubRepo, localRepo, pushPrefix } from './github.mjs';
@@ -441,6 +442,12 @@ export async function repos(id, flags = {}) {
 
 const GIT_INHERIT_MODES = ['none', 'read', 'write'];
 
+/** --cpus, --memory and --resize-vm are about this machine: refused for a cloud sandbox. */
+function refuseLocalSizing(flags) {
+  const given = ['cpus', 'memory', 'resize-vm'].filter((key) => flags[key] != null).map((key) => `--${key}`);
+  if (given.length) throw new UsageError(`${given.join(', ')}: local sandboxes only. Add --local, or use --size for a cloud sandbox.`);
+}
+
 async function createFromParent(parentRef, flags = {}, { preflight = local.preflight } = {}) {
   const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
   const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
@@ -455,9 +462,7 @@ async function createFromParent(parentRef, flags = {}, { preflight = local.prefl
     if (flags['env-profile']) {
       throw new UsageError('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --env-profile with --local.');
     }
-    if (flags.size) {
-      throw new UsageError('--size applies to cloud sandboxes only.');
-    }
+    const size = localSize(flags, { base: local.sizeOf(parentRef) });
     await preflight(flags, { confirm, interactive });
     return local.branch(parentRef, {
       name: flags.name || null,
@@ -465,8 +470,10 @@ async function createFromParent(parentRef, flags = {}, { preflight = local.prefl
       inheritEnv: scopes.env,
       inheritAuth: scopes.auth,
       parentTurnId: flags['parent-turn'] || null,
+      size, resizeVm: Boolean(flags['resize-vm']), confirm, interactive,
     });
   }
+  refuseLocalSizing(flags);
   const targetId = checkId(parentRef);
   const requestedSize = validateSize(flags.size);
   const gitMode = String(flags['inherit-git'] ?? 'none').trim().toLowerCase();
@@ -563,6 +570,8 @@ export async function create(flags, { preflight = local.preflight } = {}) {
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
   if (flags['env-profile'] && flags.local) throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   if (masterRef && flags.local) throw new Error('Master sandboxes require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
+  if (!flags.local) refuseLocalSizing(flags);
+  const size = flags.local ? localSize(flags) : null;
   const model = modelFields(flags);
   if (flags.local && Object.keys(model).length) {
     throw new UsageError('RayTrace models run in cloud sandboxes only: omit --model, --model-policy and --max-model-spend with --local.');
@@ -586,7 +595,8 @@ export async function create(flags, { preflight = local.preflight } = {}) {
   if (flags.local) await preflight(flags, { confirm, interactive });
   const project = root ? policyProject(root, listProject(root)) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, agent: flags.agent || null, archive: await pack(root, project.files), connect: connecting });
+  if (flags.local) return local.create(localName, { root, ...project, agent: flags.agent || null, archive: await pack(root, project.files), connect: connecting,
+    size, resizeVm: Boolean(flags['resize-vm']), confirm, interactive });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();
@@ -691,7 +701,13 @@ async function waitForRestore(sandboxId) {
 }
 
 export async function start(id, flags = {}) {
-  if (flags.local || local.isLocal(id)) return local.start(id);
+  if (flags.local || local.isLocal(id)) {
+    if (flags.size != null || flags.cpus != null || flags.memory != null) {
+      throw new UsageError("A local sandbox keeps the size it was created with. For another size, branch it: raytrace sandbox create --from <name> --local --size <size>");
+    }
+    return local.start(id);
+  }
+  refuseLocalSizing(flags);
   const requestedSize = validateSize(flags.size);
   const targetId = await pickId(id);
   const opts = requestedSize

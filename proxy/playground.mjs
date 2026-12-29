@@ -153,8 +153,9 @@ export function applyRunEvent(job, event) {
  * loaded), `ownsSandbox` (which sandboxes' sessions it may fork), `exclusive`
  * (runs one fork at a time across every Playground on the host), tighter
  * `maxRepeat` and `maxMinutes`, and `orphans: false` (other organisations'
- * forks on the host are not this one's to report). */
-export function startPlayground({ db, transcriptsDir, hookSource, log = console.log, records = null, ownsSandbox = null, exclusive = null,
+ * forks on the host are not this one's to report). Locally, `vmBusy` says the
+ * VM is about to restart: a fork waits until it no longer is. */
+export function startPlayground({ db, transcriptsDir, hookSource, log = console.log, records = null, ownsSandbox = null, exclusive = null, vmBusy = null,
   maxRepeat = MAX_REPEAT, maxMinutes = 30, orphans = true }) {
   const forks = new Map((records ?? db.loadExperiments(500)).filter((job) => job.kind === 'fork').map((job) => [job.id, job]));
   const controllers = new Map();
@@ -306,7 +307,8 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     const controller = new AbortController();
     controllers.set(job.id, controller);
     // On a shared host the fork waits its turn; one deleted meanwhile never starts.
-    const start = () => {
+    const start = async () => {
+      while (vmBusy?.() && !controller.signal.aborted) await new Promise((resolve) => { setTimeout(resolve, 500); });
       if (controller.signal.aborted) {
         if (shuttingDown) {
           job.status = 'interrupted'; job.error = 'RayTrace stopped while this fork was starting.';

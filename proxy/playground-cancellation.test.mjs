@@ -27,7 +27,7 @@ async function waitFor(predicate, label, timeoutMs = 4000) {
   throw new Error(`Timed out waiting for ${label}`);
 }
 
-async function setupHarness(t, { hold = {}, failStop = false, checkCommand = 'npm test', exclusive = null, snapshotsForAgentSession = null } = {}) {
+async function setupHarness(t, { hold = {}, failStop = false, checkCommand = 'npm test', exclusive = null, vmBusy = null, snapshotsForAgentSession = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-pg-cancel-'));
   const sandboxDir = join(dir, 'transcripts', SANDBOX_ID);
   await mkdir(sandboxDir, { recursive: true });
@@ -160,6 +160,7 @@ if (config.hold[holdAction]) {
     transcriptsDir: join(dir, 'transcripts'),
     hookSource: () => '// hook',
     exclusive,
+    vmBusy,
     orphans: false,
     log() {},
   });
@@ -203,6 +204,20 @@ test('vmAction rejects immediately on pre-aborted signal without spawning worker
   );
   assert.equal(existsSync(join(dir, 'vm-events.jsonl')), false);
   assert.deepEqual(events(), []);
+});
+
+test('a fork waits while the VM is about to restart, and can be removed meanwhile', { skip: skipFakeLimactl }, async (t) => {
+  let busy = true;
+  const h = await setupHarness(t, { vmBusy: () => busy });
+  const removed = await h.createFork();
+  await waitFor(() => h.saves.some((job) => job.id === removed.id && job.status === 'creating'), 'the first fork');
+  await h.playground.remove(removed.id);
+  const job = await h.createFork();
+  await new Promise((resolve) => realSetTimeout(resolve, 100));
+  assert.ok(!h.events().some((event) => event.action === 'branch'));
+  busy = false;
+  await h.waitForAction('branch', job.id);
+  assert.ok(!h.events().some((event) => event.action === 'branch' && event.id === removed.id));
 });
 
 test('removing a fork while creating aborts branch, leaves no orphan container, and unlocks new forks immediately', { skip: skipFakeLimactl }, async (t) => {

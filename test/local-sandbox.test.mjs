@@ -37,6 +37,12 @@ test('formatVmSetupError includes doctor, log file, timeout note, and half-creat
   assert.match(timedOut, /timed out/i);
   assert.match(timedOut, /last log line/);
   assert.match(timedOut, /limactl delete --force raytrace && raytrace sandbox create --local/);
+
+  // With sandboxes in it, deleting the VM is no reset: it is said what that would cost.
+  const holding = formatVmSetupError({ status: 'Stopped', logFile: '/tmp/sandbox-vm.log', sandboxes: ['demo', 'api'] });
+  assert.match(holding, /Do not delete the VM/);
+  assert.match(holding, /last resort, this deletes the VM and every file in demo, api:\n  limactl delete --force raytrace$/);
+  assert.doesNotMatch(holding, /half-created/);
 });
 
 test('a missing local sandbox name is quoted before the list command', () => {

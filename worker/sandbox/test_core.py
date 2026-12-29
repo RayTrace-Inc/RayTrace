@@ -47,6 +47,17 @@ class LimitsTests(unittest.TestCase):
                 mechanics.Limits(**bad)
 
 
+    def test_a_containers_limits_are_read_back(self):
+        for limits in (mechanics.Limits(), mechanics.Limits(cpus='1.5', memory='8192m', pids=512, tmp='1g')):
+            memory = int(limits.memory[:-1]) * (1024 ** 3 if limits.memory.endswith('g') else 1024 ** 2)
+            state = {'HostConfig': {'NanoCpus': int(float(limits.cpus) * 1e9), 'Memory': memory, 'PidsLimit': limits.pids,
+                                    'Tmpfs': {'/tmp': f'rw,nosuid,nodev,exec,size={limits.tmp}'}}}
+            read = mechanics.limits_of(state)
+            self.assertEqual((read.cpus, read.memory, read.pids, read.tmp), (limits.cpus, f'{memory // 1024 ** 2}m', limits.pids, limits.tmp))
+        for unlimited in ({}, {'HostConfig': {}}, {'HostConfig': {'NanoCpus': 0, 'Memory': 0}}):
+            self.assertIsNone(mechanics.limits_of(unlimited))
+
+
 class ContainerTests(unittest.TestCase):
     def setUp(self):
         patch = mock.patch.object(mechanics, 'bridge', return_value='http://172.30.60.1:8799')
@@ -188,6 +199,34 @@ class CreateTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
+    def test_create_takes_a_size(self):
+        with mock.patch.object(mechanics, 'create', return_value='cid') as made, mock.patch('builtins.print'):
+            mechanics.main(argv=['create', SID, '--cpus', '4', '--memory', '8192m'])
+            self.assertEqual(made.call_args.kwargs['limits'].args()[:2], ['--memory=8192m', '--cpus=4'])
+            mechanics.main(argv=['create', SID])
+            self.assertIsNone(made.call_args.kwargs['limits'])
+
+    def test_a_size_that_is_partial_malformed_or_misplaced_is_refused(self):
+        for argv in (['create', SID, '--cpus', '4'], ['create', SID, '--cpus', '4', '--memory', '8g --privileged'],
+                     ['start', SID, '--cpus', '4', '--memory', '8g']):
+            with mock.patch.object(mechanics, 'create') as made, mock.patch.object(mechanics, 'start') as started, \
+                    self.assertRaises(SystemExit), mock.patch('sys.stderr'):
+                mechanics.main(argv=argv)
+            made.assert_not_called()
+            started.assert_not_called()
+
+    def test_a_child_or_replay_gets_its_parents_size_unless_given_one(self):
+        parent = {'Config': {'Image': 'img'}, 'State': {'Running': False},
+                  'HostConfig': {'NanoCpus': 1_000_000_000, 'Memory': 3 * 1024 ** 3}}
+        for given, expected in ((None, ('1', '3072m')), (mechanics.Limits(cpus='4', memory='8g'), ('4', '8g'))):
+            with mock.patch.object(mechanics, 'inspect', return_value=parent), mock.patch.object(mechanics, 'preflight'), \
+                    mock.patch.object(mechanics, '_volume_mount_optional', return_value=None), \
+                    mock.patch.object(mechanics, 'create_container', side_effect=RuntimeError('far enough')) as made, \
+                    self.assertRaisesRegex(RuntimeError, 'far enough'):
+                mechanics.branch(SID, FORK, limits=given)
+            limits = made.call_args.args[2]
+            self.assertEqual((limits.cpus, limits.memory), expected)
+
     def test_a_host_layer_adds_actions(self):
         state = {'Id': 'c' * 64, 'State': {'Running': True}}
         called = []
