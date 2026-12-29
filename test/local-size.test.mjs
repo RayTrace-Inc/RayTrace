@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, largestSize, localSize, sizeFlags, vmFlags, vmFor } from '../src/local-size.mjs';
+import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, largestSize, localSize, sizeFlags, vmFlags, vmFor } from '../src/local-size.mjs';
 import { skipFakeLimactl } from './helpers.mjs';
 
 const mac = { cpus: 8, memoryMib: 16384 };
@@ -75,12 +75,21 @@ test('sandboxes that could together outgrow the VM are warned about', () => {
   assert.equal(crowding([null, undefined], DEFAULT_VM), null);
 });
 
+test('what a VM leaves the machine is said, and flagged when it is little', () => {
+  const on = (gib) => hostLeft(DEFAULT_VM, { cpus: 4, memoryMib: gib * 1024 });
+  assert.deepEqual(on(16), { little: false, text: "The VM may use up to 4 GB of this machine's 16 GB, leaving 12 GB for your other programs." });
+  assert.equal(on(8).little, false);
+  assert.equal(on(7.7).little, false);
+  assert.match(on(4).text, /leaving 0 GB .* That is little/);
+  assert.match(on(3).text, /leaving 0 GB/);
+});
+
 // ------------------------------------------------------- the CLI, against a fake VM
 
 const PARENT = `rtp-${'a'.repeat(32)}`;
 
 /** A home with one local sandbox, and a limactl that keeps its VM in a file. */
-async function harness(t, { vm = { status: 'Running', cpus: 4, gib: 4 }, containers } = {}) {
+async function harness(t, { vm = { status: 'Running', cpus: 4, gib: 4 }, containers, fail = {} } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'raytrace-local-size-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const [data, bin, project] = ['.raytrace', 'bin', 'proj'].map((name) => join(dir, name));
@@ -91,20 +100,30 @@ async function harness(t, { vm = { status: 'Running', cpus: 4, gib: 4 }, contain
   await writeFile(join(project, 'README.md'), '# demo\n');
   execFileSync('git', ['add', '.'], { cwd: project });
   const state = join(dir, 'vm.json');
-  await writeFile(state, JSON.stringify({ vm, calls: [], containers: containers ?? [{ id: PARENT, status: 'running', cpus: 2, memory_bytes: 2 * 1024 ** 3 }] }));
+  // Lima's settings file is the truth about the size, as in Lima: putting it back undoes an edit.
+  const settings = join(dir, 'vm dir', 'lima.yaml');
+  await mkdir(join(dir, 'vm dir'));
+  await writeFile(settings, JSON.stringify({ cpus: vm.cpus, gib: vm.gib }));
+  await writeFile(state, JSON.stringify({ vm, fail, calls: [], containers: containers ?? [{ id: PARENT, status: 'running', cpus: 2, memory_bytes: 2 * 1024 ** 3 }] }));
   await writeFile(join(bin, 'limactl'), `#!${process.execPath}
 const fs = require('node:fs');
 const file = ${JSON.stringify(state)};
 const s = JSON.parse(fs.readFileSync(file, 'utf8'));
 const args = process.argv.slice(2);
+const settings = ${JSON.stringify(settings)};
+const size = JSON.parse(fs.readFileSync(settings, 'utf8'));
 const done = (out = '') => { fs.writeFileSync(file, JSON.stringify(s)); if (out) console.log(out); process.exit(0); };
 if (args[0] === '--version') done('limactl version 2.2.1');
-if (args[0] === 'list') done(!s.vm.status ? '' : args.join(' ').includes('CPUs') ? 'raytrace ' + s.vm.cpus + ' ' + s.vm.gib * 1024 ** 3 : 'raytrace ' + s.vm.status);
+if (args[0] === 'list') done(!s.vm.status ? '' : args.join(' ').includes('.Dir') ? 'raytrace ' + require('node:path').dirname(settings) : args.join(' ').includes('CPUs') ? 'raytrace ' + size.cpus + ' ' + size.gib * 1024 ** 3 : 'raytrace ' + s.vm.status);
+const broke = (why) => { fs.writeFileSync(file, JSON.stringify(s)); console.error(why); process.exit(1); };
 const value = (flag) => Number(args[args.indexOf(flag) + 1]);
 if (['stop', 'edit', 'start'].includes(args[0])) {
   s.calls.push(args);
   if (args[0] === 'edit' && s.vm.status === 'Running') { console.error('cannot edit a running instance'); process.exit(1); }
-  if (args.includes('--cpus')) { s.vm.cpus = value('--cpus'); s.vm.gib = value('--memory'); }
+  if (args[0] === 'edit' && s.fail.edit) broke('edit refused');
+  if (args.includes('--cpus')) fs.writeFileSync(settings, JSON.stringify({ cpus: value('--cpus'), gib: value('--memory') }));
+  // A VM that will not start: at the larger size only, or at any.
+  if (args[0] === 'start' && (s.fail.start === 'always' || (s.fail.start && size.gib > 4))) { if (s.fail.halfUp) s.vm.status = 'Running'; broke('VZ would not start'); }
   if (args[0] === 'stop') for (const c of s.containers) c.status = 'exited';
   if (args[0] !== 'edit') s.vm.status = args[0] === 'stop' ? 'Stopped' : 'Running';
   done();
@@ -148,6 +167,21 @@ syncBuiltinESMExports();
         throw new Error('the MCP server ended without an answer');
       } finally { server.kill(); }
     },
+    /** growVm itself, answering its question; `during` runs while the question waits. */
+    grow: async (during = '') => {
+      const script = join(dir, 'grow.mjs');
+      await writeFile(script, `import fs from 'node:fs';
+import { growVm } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/local-sandbox.mjs')).href)};
+const asked = [];
+const change = (edit) => { const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8')); edit(s); fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s)); };
+const confirm = async (question) => { asked.push(question); ${during} return true; };
+await growVm({ cpus: 4, memoryMib: 5120 }, 'Running', { confirm, interactive: () => true });
+console.log(JSON.stringify(asked));`);
+      const result = spawnSync(process.execPath, [script], { cwd: project, env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout.trim().split('\n').at(-1));
+    },
+    vm: async () => ({ status: JSON.parse(await readFile(state, 'utf8')).vm.status, ...JSON.parse(await readFile(settings, 'utf8')) }),
     calls: async () => JSON.parse(await readFile(state, 'utf8')).calls,
     boxes: async () => Object.values(JSON.parse(await readFile(join(data, 'sandboxes.json'), 'utf8'))),
     stopProxy: () => spawnSync(process.execPath, [join(process.cwd(), 'bin/raytrace.mjs'), 'stop'], { env }),
@@ -174,6 +208,53 @@ test('a size that needs a larger VM is refused while sandboxes run, unless --res
   assert.deepEqual(calls.find(([name]) => name === 'create').slice(-4), ['--cpus', '2', '--memory', '3500m']);
   assert.match(grown.out, /Stopped with it: busy/);
   assert.deepEqual((await cli.boxes()).find((box) => box.name === 'big').size, { cpus: 2, memoryMib: 3500 });
+});
+
+test('a VM that cannot be made larger gets its size back, and says what was stopped', { skip: skipFakeLimactl || tooSmall }, async (t) => {
+  for (const [fail, start] of [[{ edit: true }, ['stop', 'edit', 'start']], [{ start: true }, ['stop', 'edit', 'start', 'start']],
+    [{ start: true, halfUp: true }, ['stop', 'edit', 'start', 'stop', 'start']]]) {
+    const cli = await harness(t, { fail });
+    const { code, out } = cli.run('create', '--local', '--name', 'big', '--memory', '3500m', '--resize-vm');
+    assert.equal(code, 1, out);
+    assert.match(out, fail.edit ? /edit refused/ : /VZ would not start/);
+    assert.match(out, /No sandbox was created\. The VM is running again with its former size\.\nThe attempt stopped: busy\./);
+    assert.doesNotMatch(out, /delete --force/);
+    assert.deepEqual(names(await cli.calls()).filter((name) => ['stop', 'edit', 'start', 'create'].includes(name)), start, out);
+    assert.deepEqual(await cli.vm(), { status: 'Running', cpus: 4, gib: 4 });
+    assert.equal((await cli.boxes()).length, 1);
+  }
+});
+
+test('a stopped VM that cannot be made larger keeps its size and stays stopped', { skip: skipFakeLimactl || tooSmall }, async (t) => {
+  const cli = await harness(t, { vm: { status: 'Stopped', cpus: 4, gib: 4 }, containers: [], fail: { start: true } });
+  const { code, out } = cli.run('create', '--local', '--name', 'big', '--memory', '3500m');
+  assert.equal(code, 1, out);
+  assert.match(out, /The VM has its former size again\.\n/);
+  assert.deepEqual(await cli.vm(), { status: 'Stopped', cpus: 4, gib: 4 });
+});
+
+test('when the former VM does not start either, nothing advises deleting it', { skip: skipFakeLimactl || tooSmall }, async (t) => {
+  const cli = await harness(t, { fail: { start: 'always' } });
+  const { code, out } = cli.run('create', '--local', '--name', 'big', '--memory', '3500m', '--resize-vm');
+  assert.equal(code, 1, out);
+  assert.match(out, /could not be started again with its former size either[^]*Do not delete it/);
+  assert.doesNotMatch(out, /delete --force/);
+  // The settings are back all the same, so a later start is at the size that worked.
+  assert.deepEqual(await cli.vm(), { status: 'Stopped', cpus: 4, gib: 4 });
+  // And an ordinary start that fails names what deleting the VM would cost.
+  const started = cli.run('start', 'busy');
+  assert.match(started.out, /Do not delete the VM[^]*last resort, this deletes the VM and every file in busy:/);
+});
+
+test('a sandbox that starts while the question waits is asked about too', { skip: skipFakeLimactl }, async (t) => {
+  const once = await (await harness(t)).grow();
+  assert.equal(once.length, 1);
+  assert.match(once[0], /leaving .* for your other programs\. .*which stops: busy\./);
+  const twice = await (await harness(t)).grow(`if (asked.length === 1) change((s) => s.containers.push({ id: 'rtp-${'c'.repeat(32)}', fork_of: '${PARENT}', status: 'running' }));`);
+  assert.equal(twice.length, 2);
+  assert.match(twice[1], /which stops: busy, a Playground replay of busy\./);
+  // One that ended meanwhile needs no second question.
+  assert.equal((await (await harness(t)).grow("change((s) => { s.containers = []; });")).length, 1);
 });
 
 test('a size the VM already has room for leaves the VM alone, and no size changes nothing', { skip: skipFakeLimactl }, async (t) => {

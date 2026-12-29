@@ -87,6 +87,17 @@ export function vmFor(size, vm = DEFAULT_VM) {
   return cpus === vm.cpus && memoryMib === vm.memoryMib ? null : { cpus, memoryMib };
 }
 
+/** What a VM of that size leaves this machine, in words, and whether that is
+ * `little`. From total memory: what is free right now changes by the minute, and
+ * the VM takes its memory as it needs it, not when it starts. */
+export function hostLeft(vm, machine = thisMachine()) {
+  const left = Math.max(0, machine.memoryMib - vm.memoryMib);
+  // Linux reports a little less memory than the machine was sold with.
+  const little = left < HOST_RESERVE_MIB * 0.9;
+  return { little, text: `The VM may use up to ${gb(vm.memoryMib)} of this machine's ${gb(machine.memoryMib)}, leaving ${gb(left)} for your other programs.`
+    + (little ? ' That is little: they may slow down or be ended.' : '') };
+}
+
 /** A warning when what is running may together use more memory than the VM has
  * for it, or null. `running` is each one's limit in bytes. */
 export function crowding(running, vm) {

@@ -112,8 +112,8 @@ For local creation from a project, `--agent <name>` selects an agent. Run `raytr
 - `--cpus`, `--memory` and `--resize-vm` are for local sandboxes only. A child gets its parent's size unless you name another.
 - **Going over the memory limit ends the whole sandbox,** including servers that were healthy. `raytrace sandbox list --local` then shows `ran out of memory` until you start it again, and the run's recording health says so.
 - Limits are not reservations. Sandboxes that run at the same time can together use more memory than the VM has, and then any of them can be ended while within its own limit. RayTrace warns when that is possible; recording health says which of the two happened.
-- All local sandboxes share one VM, 4 cores and 4 GB to begin with. A size that needs more makes the VM larger and restarts it. If sandboxes are running, RayTrace asks first, or stops with an error when it cannot ask; `--resize-vm` agrees ahead of time. The VM is never made smaller.
-- A size that would leave this machine less than 4 GB is refused, unless it fits in the VM's original 4 GB.
+- All local sandboxes share one VM, 4 cores and 4 GB to begin with. A size that needs more makes the VM larger and restarts it. If sandboxes are running, RayTrace asks first, or stops with an error when it cannot ask; `--resize-vm` agrees ahead of time. If the VM does not start at the larger size, RayTrace puts its former size back and starts it again; what ran in the sandboxes has ended, and their files are kept. The VM is never made smaller.
+- A size that would leave this machine less than 4 GB is refused, unless it fits in the VM's original 4 GB. On a machine with less than 8 GB, that original VM leaves little for other programs, and RayTrace says so when it creates it.
 - The size is fixed when the sandbox is created. For another size, branch it.
 - `nproc` prints at least 2 inside a sandbox, even with 1 core. The limit still applies.
 
