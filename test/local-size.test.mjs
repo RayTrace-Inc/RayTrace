@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -173,14 +173,19 @@ syncBuiltinESMExports();
       await writeFile(script, `import fs from 'node:fs';
 import { growVm } from ${JSON.stringify(pathToFileURL(join(process.cwd(), 'src/local-sandbox.mjs')).href)};
 const asked = [];
+
+const settings = ${JSON.stringify(settings)};
 const change = (edit) => { const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8')); edit(s); fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s)); };
 const confirm = async (question) => { asked.push(question); ${during} return true; };
-await growVm({ cpus: 4, memoryMib: 5120 }, 'Running', { confirm, interactive: () => true });
+await growVm({ cpus: 4, memoryMib: 5120 }, { confirm, interactive: () => true });
 console.log(JSON.stringify(asked));`);
       const result = spawnSync(process.execPath, [script], { cwd: project, env, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
       return JSON.parse(result.stdout.trim().split('\n').at(-1));
     },
+    /** The record of a resize, as another command left or holds it. */
+    leave: (record) => writeFile(join(data, 'vm-resize.json'), JSON.stringify({ at: Date.now(), configFile: settings, ...record })),
+    unfinished: () => access(join(data, 'vm-resize.json')).then(() => true, () => false),
     vm: async () => ({ status: JSON.parse(await readFile(state, 'utf8')).vm.status, ...JSON.parse(await readFile(settings, 'utf8')) }),
     calls: async () => JSON.parse(await readFile(state, 'utf8')).calls,
     boxes: async () => Object.values(JSON.parse(await readFile(join(data, 'sandboxes.json'), 'utf8'))),
@@ -222,6 +227,7 @@ test('a VM that cannot be made larger gets its size back, and says what was stop
     assert.deepEqual(names(await cli.calls()).filter((name) => ['stop', 'edit', 'start', 'create'].includes(name)), start, out);
     assert.deepEqual(await cli.vm(), { status: 'Running', cpus: 4, gib: 4 });
     assert.equal((await cli.boxes()).length, 1);
+    assert.equal(await cli.unfinished(), false);
   }
 });
 
@@ -255,6 +261,63 @@ test('a sandbox that starts while the question waits is asked about too', { skip
   assert.match(twice[1], /which stops: busy, a Playground replay of busy\./);
   // One that ended meanwhile needs no second question.
   assert.equal((await (await harness(t)).grow("change((s) => { s.containers = []; });")).length, 1);
+});
+
+test('while one command changes the VM, others are refused and nothing is touched', { skip: skipFakeLimactl || tooSmall }, async (t) => {
+  const cli = await harness(t);
+  await cli.leave({ pid: process.pid });
+  for (const args of [['create', '--local', '--name', 'plain'], ['create', '--local', '--name', 'big', '--memory', '3500m', '--resize-vm'], ['start', 'busy']]) {
+    const { code, out } = cli.run(...args);
+    assert.equal(code, 1, out);
+    assert.match(out, /Another raytrace command is changing the size/);
+  }
+  assert.deepEqual(await cli.calls(), []);
+  assert.equal(await cli.unfinished(), true);
+  // Held by a process with that id, but for longer than any resize: not that command any more.
+  await cli.leave({ pid: process.pid, at: Date.now() - 2 * 60 * 60 * 1000 });
+  assert.equal(cli.run('start', 'busy').code, 0);
+  cli.stopProxy();
+  assert.equal(await cli.unfinished(), false);
+});
+
+const gone = spawnSync(process.execPath, ['-e', '']).pid;
+test('a resize that was killed part-way is put right by the next command', { skip: skipFakeLimactl }, async (t) => {
+  const former = JSON.stringify({ cpus: 4, gib: 4 });
+  // Killed after the edit, with the VM down.
+  const down = await harness(t, { vm: { status: 'Stopped', cpus: 8, gib: 64 }, fail: { start: true } });
+  await down.leave({ pid: gone, config: former, stopped: ['busy'] });
+  const started = down.run('start', 'busy');
+  down.stopProxy();
+  assert.equal(started.code, 0, started.out);
+  assert.match(started.out, /did not finish\. The VM has its former size again\.\nIt may have stopped: busy\./);
+  assert.deepEqual(await down.vm(), { status: 'Running', cpus: 4, gib: 4 });
+  assert.equal(await down.unfinished(), false);
+
+  // Killed once the larger VM had started: that is the size it keeps.
+  const up = await harness(t, { vm: { status: 'Running', cpus: 4, gib: 6 } });
+  await up.leave({ pid: gone, config: former, stopped: ['busy'] });
+  assert.equal(up.run('start', 'busy').code, 0);
+  up.stopProxy();
+  assert.deepEqual(await up.vm(), { status: 'Running', cpus: 4, gib: 6 });
+
+  // Killed before it touched anything.
+  const early = await harness(t);
+  await early.leave({ pid: gone });
+  const plain = early.run('start', 'busy');
+  early.stopProxy();
+  assert.equal(plain.code, 0, plain.out);
+  assert.doesNotMatch(plain.out, /did not finish|may have stopped/);
+});
+
+test('another command that grew the VM while the question waited is taken into account', { skip: skipFakeLimactl }, async (t) => {
+  const enough = await harness(t);
+  await enough.grow('fs.writeFileSync(settings, JSON.stringify({ cpus: 4, gib: 8 }));');
+  assert.deepEqual(names(await enough.calls()).filter((name) => ['stop', 'edit', 'start'].includes(name)), []);
+  // More memory but fewer cores than asked for: neither is given up.
+  const partly = await harness(t);
+  await partly.grow('fs.writeFileSync(settings, JSON.stringify({ cpus: 2, gib: 8 }));');
+  assert.deepEqual(await partly.vm(), { status: 'Running', cpus: 4, gib: 8 });
+  assert.equal(await partly.unfinished(), false);
 });
 
 test('a size the VM already has room for leaves the VM alone, and no size changes nothing', { skip: skipFakeLimactl }, async (t) => {

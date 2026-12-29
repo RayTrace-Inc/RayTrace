@@ -1,5 +1,6 @@
 import { captureHealth, sourceStreamId, withoutRecovered } from './capture-health.mjs';
-import { SANDBOX_ID_RE, parseSandboxSessionId, sandboxIdFromSession } from './sandbox-session.mjs';
+import { runEnvironment } from './run-environment.mjs';
+import { SANDBOX_ID_RE, isSandboxSessionId, parseSandboxSessionId, sandboxIdFromSession } from './sandbox-session.mjs';
 
 const sessionScopeWhere = (sessionId, alias = 's') => (SANDBOX_ID_RE.test(sessionId)
   ? { sql: `(${alias}.external_session_id = ? OR ${alias}.external_session_id LIKE ? || ':%' OR ${alias}.id = ?)`, params: [sessionId, sessionId, sessionId] }
@@ -797,6 +798,13 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const events=q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('final_reply_missing','final_reply_recovered')").all(sandboxId)
         .map(r=>JSON.parse(r.payload_json)).filter(e=>e.agent_session_id===agentSessionId);
       return withoutRecovered(events);
+    },
+    /** What a sandboxed run ran in (run-environment.mjs): null when not recorded, undefined outside a sandbox. */
+    runEnvironment(sessionId, {since, until} = {}) {
+      if(!isSandboxSessionId(sessionId)) return undefined;
+      const events=q(`SELECT payload_json FROM runtime_events WHERE event_kind IN ('sandbox_environment','collector_disconnected')
+        AND sandbox_id IN (SELECT id FROM runtime_sandboxes WHERE project_id=?)`).all(sandboxIdFromSession(sessionId) ?? sessionId);
+      return runEnvironment(events.map(r=>JSON.parse(r.payload_json)),{since,until});
     },
     captureHealth(sessionId, {since, until, now, throughWatchEnd} = {}) {
       const lookupId = sandboxIdFromSession(sessionId) ?? sessionId;

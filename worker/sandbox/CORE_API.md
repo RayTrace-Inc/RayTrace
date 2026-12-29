@@ -179,7 +179,7 @@ It then checks:
 
 - **The core writes:**
   - `/etc/raytace/gvisor.json`, `resolv.conf`, `upstream-dns`, `bridge`,
-    `bridge-upstream`, `image` and `viewer-token`;
+    `bridge-upstream`, `image`, `viewer-token` and `one-owner`;
   - the `raytace-collector`, `raytace-viewer` and `raytace-dns` units;
   - `/var/lib/raytace/*`;
   - `--root`.

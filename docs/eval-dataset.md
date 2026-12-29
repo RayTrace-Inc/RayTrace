@@ -30,6 +30,7 @@ A step is an exchange plus the output slot inside it. A step can carry a **claim
 | `schema_version` | `string` | `"1.0.0"`. |
 | `trace_id`, `exchange_id`, `output_index`, `call_id` | `string\|number\|null` | The run, the model turn inside it, the output slot, and the tool call when the step made one. |
 | `timestamp`, `provider`, `model` | `string\|null` | When the run started and what answered it. |
+| `environment` | `object\|null` | What the run's sandbox ran in, as in the [JSON export](export-json.md#fields). `null` when it was not recorded, or the run was outside a sandbox. Compare runs only where it matches. |
 | `step_kind` | `string` | `"tool_call"` or `"message"`. |
 | `call` | `object\|null` | For a tool call: `{ tool, proposed, arguments, model_intent }`. `null` for a message. |
 | `message` | `string\|null` | For a message: the model's own words. `null` for a tool call. |

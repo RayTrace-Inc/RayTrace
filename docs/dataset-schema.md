@@ -22,6 +22,7 @@ raytrace export <trace-id> --dataset [--output <file.jsonl>]
 | `schema_version` | `string` | Schema version (`"1.0.0"`). |
 | `trace_id`, `call_id`, `exchange_id`, `output_index` | `string\|number\|null` | Identifiers for the turn, call, exchange, and output slot. |
 | `timestamp`, `agent`, `provider`, `model` | `string\|null` | Trace timestamp, the agent that ran the session, the API provider, and the model. |
+| `environment` | `object\|null` | What the run's sandbox ran in, as in the [JSON export](export-json.md#fields). `null` when it was not recorded, or the run was outside a sandbox. Compare runs only where it matches. |
 | `call` | `object` | `{ tool, kind, category, arguments, proposed, description, model_intent }`. |
 | `observed` | `object` | `{ status, exit_code, processes, files: { written, deleted }, network, file_violations }`. |
 | `labels` | `object` | Per-call labels (`executed`, `succeeded`, `risk_level`, `claimed_without_happening`, `claim_flags`). |

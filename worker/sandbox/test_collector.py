@@ -151,6 +151,90 @@ class OutOfMemoryTests(unittest.TestCase):
             db.close()
 
 
+class EnvironmentTests(unittest.TestCase):
+    ONE, TWO = 'a' * 64, 'b' * 64
+
+    def setUp(self):
+        self.running = []
+        self.limits = {'NanoCpus': 1500000000, 'Memory': 2 * 1024 ** 3, 'Runtime': 'raytace-gvisor'}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.owner = os.path.join(folder.name, 'one-owner')
+        open(self.owner, 'w').close()
+        for patch in (mock.patch.object(collector, 'answer', side_effect=self.answer), mock.patch.object(collector, 'ONE_OWNER', self.owner)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.writer = Writer('unused')
+        self.environments = collector.Environments(self.writer)
+
+    def answer(self, *command):
+        if command[:2] == ('docker', 'inspect'):
+            return self.limits and json.dumps(self.limits) + '\nsha256:abc'
+        if command[:2] == ('docker', 'ps'):
+            return None if self.running is None else '\n'.join(self.running)
+        return 'runsc version release-20260817.0\nspec: 1.1.0'
+
+    def written(self):
+        rows = []
+        while not self.writer.rows.empty():
+            connection, at, container, kind, body = self.writer.rows.get()
+            self.assertEqual(kind, 'sandbox_environment')
+            rows.append((connection, at, container, json.loads(body)['concurrent_sandboxes']))
+        return rows
+
+    def test_what_is_read_back_from_docker_and_the_machine(self):
+        with mock.patch.object(collector.platform, 'machine', return_value='aarch64'), \
+             mock.patch.object(collector.os, 'cpu_count', return_value=4), \
+             mock.patch.object(collector, 'open', mock.mock_open(read_data='MemTotal:        4005888 kB\nMemFree: 1 kB\n'), create=True):
+            self.assertEqual(collector.environment(self.ONE), {
+                'sandbox_cpus': 1.5, 'sandbox_memory_mib': 2048, 'vm_cpus': 4, 'vm_memory_mib': 3912, 'architecture': 'arm64',
+                'runtime': 'gvisor', 'runtime_version': 'release-20260817.0', 'image_id': 'sha256:abc'})
+
+    def test_what_cannot_be_read_is_none_not_a_guess(self):
+        self.limits = None
+        with mock.patch.object(collector, 'open', side_effect=FileNotFoundError, create=True):
+            facts = collector.environment(self.ONE)
+        for key in ('sandbox_cpus', 'sandbox_memory_mib', 'vm_memory_mib', 'runtime', 'runtime_version', 'image_id'):
+            self.assertIsNone(facts[key], key)
+        # Only a container id is ever handed to Docker.
+        with mock.patch.object(collector, 'answer') as asked:
+            collector.environment('--help')
+        asked.assert_not_called()
+
+    def test_every_running_sandbox_is_told_when_one_starts_or_ends(self):
+        self.running = [self.ONE]
+        self.environments.change(True, 'c1', self.ONE, 100)
+        self.assertEqual(self.written(), [('c1', 100, self.ONE, 1)])
+        self.running = [self.ONE, self.TWO]
+        self.environments.change(True, 'c2', self.TWO, 200)
+        self.assertEqual(self.written(), [('c1', 200, self.ONE, 2), ('c2', 200, self.TWO, 2)])
+        # Docker still lists the one whose stream just closed.
+        self.environments.change(False, 'c2', self.TWO, 300)
+        self.assertEqual(self.written(), [('c1', 300, self.ONE, 1)])
+        # The same container started again counts again.
+        self.environments.change(True, 'c3', self.TWO, 400)
+        self.assertEqual([row[3] for row in self.written()], [2, 2])
+
+    def test_a_sandbox_whose_recording_was_cut_off_still_counts(self):
+        self.running = [self.TWO]
+        self.environments.change(True, 'c1', self.ONE, 100)
+        self.assertEqual(self.written(), [('c1', 100, self.ONE, 2)])
+
+    def test_a_shared_host_never_says_how_many_run(self):
+        os.unlink(self.owner)
+        self.running = [self.ONE, self.TWO]
+        self.environments.change(True, 'c1', self.ONE, 100)
+        self.environments.change(True, 'c2', self.TWO, 200)
+        self.environments.change(False, 'c2', self.TWO, 300)
+        # Nor when the others start and end.
+        self.assertEqual(self.written(), [('c1', 100, self.ONE, None), ('c2', 200, self.TWO, None)])
+
+    def test_no_answer_from_docker_is_an_unknown_count(self):
+        self.running = None
+        self.environments.change(True, 'c1', self.ONE, 100)
+        self.assertEqual(self.written(), [('c1', 100, self.ONE, None)])
+
+
 class RuntimeDatabaseTests(unittest.TestCase):
     def test_a_new_database_another_service_is_writing_is_waited_for(self):
         # The resolver creating its tables in a new runtime.db while the collector

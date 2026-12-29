@@ -24,6 +24,7 @@ import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, sizeFlags, vmFlags, vmFor } from './local-size.mjs';
 import { maybeStarPrompt } from './star.mjs';
+import { beginResize, endResize, noteResize, resizeState } from './vm-resize.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
 import { connectScript, localRepo } from './github.mjs';
 import { formatSandboxSessionId } from '../proxy/sandbox-session.mjs';
@@ -318,25 +319,44 @@ const namesOf = (running) => running.map((box) => box.name).join(', ');
  * while it is stopped, which stops every sandbox in it, so with any running this
  * needs a yes: --resize-vm, or the answer to a question. If the VM cannot be
  * changed or does not start that big, it gets its former settings back.
+ * No other command uses the VM meanwhile (vm-resize.mjs).
  */
-export async function growVm(target, status, { resizeVm = false, confirm = null, interactive = () => false } = {}) {
+export async function growVm(target, { resizeVm = false, confirm = null, interactive = () => false } = {}) {
+  const agreed = new Set();
+  for (;;) {
+    const running = vmStatus() === 'Running' ? runningNow() : [];
+    if (!resizeVm && running.some((box) => !agreed.has(box.id))) {
+      const why = `This size needs a larger RayTrace VM (${describeSize(target)}). ${hostLeft(target).text} Changing it restarts the VM, which stops: ${namesOf(running)}. Their files are kept.`;
+      if (!confirm || !interactive()) throw new Error(`${why}\nNo sandbox was created. To go ahead, run the same command with --resize-vm.`);
+      if (agreed.size) say('Another sandbox has started since you were asked.');
+      if (!(await confirm(`${why} Continue?`, false))) throw new Error('Not created; the VM and its sandboxes are unchanged.');
+      for (const box of running) agreed.add(box.id);
+    }
+    if (!beginResize(paths.home)) throw new Error(BUSY);
+    try {
+      // The question can wait for minutes: all that follows is read again, now that nobody else can change it.
+      const status = vmStatus();
+      const now = status === 'Running' ? runningNow() : [];
+      if (!resizeVm && now.some((box) => !agreed.has(box.id))) continue;
+      return await resize(target, status, now);
+    } finally { endResize(paths.home); }
+  }
+}
+
+const BUSY = 'Another raytrace command is changing the size of the RayTrace VM, which restarts it. Run this again when that is done.';
+
+/** growVm's own work, once everything in the VM may be stopped. */
+async function resize(wanted, status, running) {
   const before = vmSize();
+  // Another command may have made it larger in the meantime; it is never made smaller.
+  const target = { cpus: Math.max(before.cpus, wanted.cpus), memoryMib: Math.max(before.memoryMib, wanted.memoryMib) };
   const left = hostLeft(target);
   // Read while nothing has been touched: without it there is no way back.
   const configFile = vmConfigFile();
   const config = readFileSync(configFile, 'utf8');
   const wasRunning = status === 'Running';
-  let running = wasRunning ? runningNow() : [];
-  // The question can wait for minutes, so what is running is read again after it.
-  let agreed = [];
-  while (!resizeVm && running.some((box) => !agreed.includes(box.id))) {
-    const why = `This size needs a larger RayTrace VM (${describeSize(target)}). ${left.text} Changing it restarts the VM, which stops: ${namesOf(running)}. Their files are kept.`;
-    if (!confirm || !interactive()) throw new Error(`${why}\nNo sandbox was created. To go ahead, run the same command with --resize-vm.`);
-    if (agreed.length) say('Another sandbox has started since you were asked.');
-    if (!(await confirm(`${why} Continue?`, false))) throw new Error('Not created; the VM and its sandboxes are unchanged.');
-    agreed = running.map((box) => box.id);
-    running = runningNow();
-  }
+  if (wasRunning && target.cpus === before.cpus && target.memoryMib === before.memoryMib) return;
+  noteResize(paths.home, { configFile, config, stopped: running.map((box) => box.name) });
   say(`${wasRunning ? 'Restarting' : 'Starting'} the RayTrace VM with ${describeSize(target)}. ${left.text}`);
   if (wasRunning) {
     await runLimaWithProgress(['stop', VM], { stepLabel: 'VM stop' });
@@ -354,6 +374,25 @@ export async function growVm(target, status, { resizeVm = false, confirm = null,
       + `No sandbox was created. ${outcome}`
       + (running.length ? `\nThe attempt stopped: ${namesOf(running)}. What ran in them has ended; their files are kept. Start one again with: raytrace sandbox start <name>` : ''));
   }
+}
+
+/**
+ * Before the VM is used: refuses while another command is changing its size, and
+ * puts right what a command that was killed doing so left behind.
+ */
+async function settleResize() {
+  const left = resizeState(paths.home);
+  if (!left) return;
+  if (left.active) throw new Error(BUSY);
+  // Running: it came up, or was never stopped. Otherwise the size may be why it is down.
+  if (left.config && !['Running', null].includes(vmStatus())) {
+    const outcome = await restoreVm(left.configFile, left.config, false);
+    // The record is all there is to restore from: kept until it has been.
+    if (readFileSync(left.configFile, 'utf8') !== left.config) throw new Error(outcome);
+    say(`A command that was making the RayTrace VM larger did not finish. ${outcome}`);
+  }
+  if (left.stopped?.length) say(`It may have stopped: ${left.stopped.join(', ')}. Start one again with: raytrace sandbox start <name>`);
+  endResize(paths.home);
 }
 
 /** Gives the VM the settings it had, and starts it when it was running. Says how that went; never throws. */
@@ -374,6 +413,7 @@ async function restoreVm(configFile, config, start) {
 /** The VM up, with gVisor, the collector and the sandbox image as this CLI ships
  * them, and big enough for a sandbox of `size` when one is given. */
 async function ensureVm({ size = null, ...asking } = {}) {
+  await settleResize();
   const status = vmStatus();
   if (status === 'Broken') {
     throw new Error(formatVmSetupError({
@@ -387,7 +427,7 @@ async function ensureVm({ size = null, ...asking } = {}) {
   }
   const target = size ? vmFor(size, status ? vmSize() : DEFAULT_VM) : null;
   if (target && status) {
-    await growVm(target, status, asking);
+    await growVm(target, asking);
   } else if (!status) {
     const left = hostLeft(target ?? DEFAULT_VM);
     if (left.little) say(`Note: ${left.text}`);
@@ -402,7 +442,9 @@ async function ensureVm({ size = null, ...asking } = {}) {
   if (installed !== version) await installInVm(version);
   // Through stdin: arguments are visible to every account in `ps`. Written each
   // time, so a new token or a rebuilt VM never leaves the viewer locked.
-  inVm(['sh', '-c', 'umask 077; cat > /etc/raytace/viewer-token'], { input: `${viewerTokenFor(ensureToken(paths.home))}\n` });
+  // one-owner: every sandbox in this VM is this person's, so the recorder may say
+  // how many ran at once (collector.py ONE_OWNER).
+  inVm(['sh', '-c', 'umask 077; : > /etc/raytace/one-owner; cat > /etc/raytace/viewer-token'], { input: `${viewerTokenFor(ensureToken(paths.home))}\n` });
 }
 
 async function installInVm(version) {

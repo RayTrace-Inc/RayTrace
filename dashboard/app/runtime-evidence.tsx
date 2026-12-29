@@ -308,7 +308,7 @@ export function RuntimeEvidence({ sandboxId, prompt, runtime, open, onOpenChange
         <ul className="evidence-raw">
           {(data.events ?? []).map((e) => <li key={e.event_id}>
             <span className="evidence-time">{clock(e.timestamp_ns)}</span>
-            <code>{e.kind === 'exec_succeeded' ? (e.argv ?? []).join(' ') : e.kind === 'exec_failed' ? `exec failed (errno ${e.errno ?? '?'}): ${(e.argv ?? []).join(' ')}` : `${e.kind} exit=${e.exit_code ?? 'unknown'}`}</code>
+            <code>{e.kind === 'exec_succeeded' ? (e.argv ?? []).join(' ') : e.kind === 'exec_failed' ? `exec failed (errno ${e.errno ?? '?'}): ${(e.argv ?? []).join(' ')}` : e.kind === 'process_exit' ? `${e.kind} exit=${e.exit_code ?? 'unknown'}` : e.kind}</code>
             <small> pid {e.pid} · #{e.event_id}</small>
           </li>)}
         </ul>

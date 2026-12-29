@@ -78,10 +78,10 @@ class PaginationTests(unittest.TestCase):
         # collector_disconnected (no more exits will come) to close rows.
         db=sqlite3.connect(':memory:')
         db.execute('CREATE TABLE runtime_events(id INTEGER PRIMARY KEY,container_id TEXT,kind TEXT,body TEXT)')
-        for i,kind in enumerate(['exec_succeeded','syscall_enter','exec_failed','process_exit','collector_disconnected','sandbox_out_of_memory']):
+        for i,kind in enumerate(['exec_succeeded','syscall_enter','exec_failed','process_exit','collector_disconnected','sandbox_environment','sandbox_out_of_memory']):
             db.execute('INSERT INTO runtime_events VALUES(?,?,?,?)',(i+1,'target',kind,json.dumps({'kind':kind})))
         page=event_page(db,{'container':['target'],'processes':['1']})
-        self.assertEqual(sorted(e['kind'] for e in page['events']),['collector_disconnected','exec_failed','exec_succeeded','process_exit','sandbox_out_of_memory'])
+        self.assertEqual(sorted(e['kind'] for e in page['events']),['collector_disconnected','exec_failed','exec_succeeded','process_exit','sandbox_environment','sandbox_out_of_memory'])
         db.close()
 
     def test_event_page_and_coverage_latest_share_one_read_snapshot(self):

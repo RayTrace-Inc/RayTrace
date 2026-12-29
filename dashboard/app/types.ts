@@ -215,6 +215,8 @@ export type Trace = {
   promptRaw?:string;
   captureComplete?:boolean;
   captureHealth?:CaptureHealth;
+  /** What a sandboxed run ran in (proxy/run-environment.mjs); null when not recorded. */
+  environment?:Record<string,string|number|null>|null;
   sandboxId?: string;
   /** Set on a Playground fork's run: shown from the Playground, not in Prompts. */
   forkId?: string;

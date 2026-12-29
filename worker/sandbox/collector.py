@@ -15,6 +15,7 @@ from datetime import datetime
 import ipaddress
 import json
 import os
+import platform
 import queue
 import re
 import socket
@@ -385,6 +386,102 @@ def out_of_memory(container, at, wait=5.0):
         time.sleep(0.2)
 
 
+# Made by the CLI in its own VM: every sandbox here is one person's. How many run
+# side by side is recorded only then. On a host shared by several customers it
+# would tell each of them about the others.
+ONE_OWNER = '/etc/raytace/one-owner'
+MACHINES = {'aarch64': 'arm64', 'x86_64': 'amd64'}
+
+
+def answer(*command):
+    """What a command printed, or None when it failed."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def environment(container):
+    """What a sandbox really runs in, read back rather than taken from what was
+    asked for: its limits and image, and the machine it shares with the others.
+    None for whatever cannot be read."""
+    limits, image = {}, None
+    shown = answer('docker', 'inspect', '--type=container', '--format', '{{json .HostConfig}}\n{{.Image}}', container) \
+        if re.fullmatch(r'[a-f0-9]{64}', container) else None
+    if shown:
+        try:
+            config, image = shown.split('\n')
+            limits = json.loads(config)
+        except ValueError:
+            limits, image = {}, None
+    runtime = limits.get('Runtime')
+    gvisor = runtime == 'raytace-gvisor'
+    version = re.match(r'runsc version (\S+)', answer('/usr/local/bin/runsc', '--version') or '') if gvisor else None
+    try:
+        with open('/proc/meminfo') as file:
+            memory = int(re.search(r'^MemTotal:\s+(\d+) kB', file.read(), re.M)[1]) // 1024
+    except (OSError, TypeError):
+        memory = None
+    return {'sandbox_cpus': (limits.get('NanoCpus') or 0) / 1e9 or None,
+            'sandbox_memory_mib': (limits.get('Memory') or 0) // 1024 ** 2 or None,
+            'vm_cpus': os.cpu_count(), 'vm_memory_mib': memory,
+            'architecture': MACHINES.get(platform.machine(), platform.machine()),
+            'runtime': 'gvisor' if gvisor else runtime, 'runtime_version': version[1] if version else None,
+            'image_id': image}
+
+
+class Environments(threading.Thread):
+    """Records each sandbox's environment as it starts, and again for every
+    running one when another starts or ends: a run is slowed by what ran beside
+    it at any time, not only at its launch. On a thread of its own, one change
+    after another: Docker's answers must not hold up reading from gVisor."""
+    def __init__(self, writer):
+        super().__init__(daemon=True)
+        self.writer = writer
+        self.changes = queue.SimpleQueue()
+        self.live = {}      # connection -> (container, its environment)
+        self.ended = set()  # containers Docker may still call running for a moment
+
+    def started(self, connection, container):
+        self.changes.put((True, connection, container, int(time.time() * 1000)))
+
+    def stopped(self, connection, container):
+        self.changes.put((False, connection, container, int(time.time() * 1000)))
+
+    def together(self):
+        """How many sandboxes run now, or None when that is not known or not
+        ours to say. Docker also knows those whose recording was cut off."""
+        if not os.path.exists(ONE_OWNER):
+            return None
+        listed = answer('docker', 'ps', '--quiet', '--no-trunc', '--filter', 'label=io.raytace.project')
+        if listed is None:
+            return None
+        return len((set(listed.split()) - self.ended) | {container for container, _ in self.live.values()})
+
+    def change(self, started, connection, container, at):
+        if started:
+            self.ended.discard(container)
+            self.live[connection] = (container, environment(container))
+        else:
+            self.live.pop(connection, None)
+            if not any(container == other for other, _ in self.live.values()):
+                self.ended.add(container)
+        together = self.together()
+        for other, (box, facts) in self.live.items():
+            if other == connection or together is not None:
+                self.writer.put(other, {'kind': 'sandbox_environment', 'container_id': box, **facts,
+                                        'concurrent_sandboxes': together}, at)
+
+    def run(self):
+        while True:
+            change = self.changes.get()
+            try:
+                self.change(*change)
+            except Exception as error:   # evidence goes on without it
+                print(f'RayTrace collector: sandbox environment not recorded ({error})', flush=True)
+
+
 class Writer(threading.Thread):
     """Writes runtime_events a batch at a time: one commit for a quarter second
     of events, not one for each. A sandbox's thread only queues its row, so a
@@ -498,6 +595,8 @@ def serve(endpoint, database):
     slots = threading.BoundedSemaphore(64)
     writer = Writer(database)
     writer.start()
+    environments = Environments(writer)
+    environments.start()
     engine = None
     if facts_engine:
         try:
@@ -537,6 +636,8 @@ def serve(endpoint, database):
                     raise ValueError('oversized event')
                 event = decode(packet)
                 if event['container_id']:
+                    if not container:
+                        environments.started(connection, event['container_id'])
                     container = event['container_id']
                 if event['dropped_count'] != previous_dropped:
                     gap = {'kind': 'collection_gap', 'container_id': event['container_id'],
@@ -562,6 +663,8 @@ def serve(endpoint, database):
             record(gone)
             taken(gone)
             conn.close()
+            if container:
+                environments.stopped(connection, container)
             # An event of its own, once Docker answers: holding the close back
             # for it could put the close after a restarted sandbox's first
             # events, and end processes that are still running. Timed as the close.
