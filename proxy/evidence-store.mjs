@@ -1,4 +1,4 @@
-import { captureHealth, sourceStreamId } from './capture-health.mjs';
+import { captureHealth, sourceStreamId, withoutRecovered } from './capture-health.mjs';
 import { SANDBOX_ID_RE, parseSandboxSessionId, sandboxIdFromSession } from './sandbox-session.mjs';
 
 const sessionScopeWhere = (sessionId, alias = 's') => (SANDBOX_ID_RE.test(sessionId)
@@ -792,6 +792,12 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     recordCaptureEvent({containerId, projectId, raw}) {
       return transaction(() => recordEvent({sandboxId: ensureSandbox(containerId, projectId), raw}));
     },
+    /** A Claude session's `final_reply_missing` reports not yet followed by a recovery. */
+    missingReplies(sandboxId, agentSessionId) {
+      const events=q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('final_reply_missing','final_reply_recovered')").all(sandboxId)
+        .map(r=>JSON.parse(r.payload_json)).filter(e=>e.agent_session_id===agentSessionId);
+      return withoutRecovered(events);
+    },
     captureHealth(sessionId, {since, until, now, throughWatchEnd} = {}) {
       const lookupId = sandboxIdFromSession(sessionId) ?? sessionId;
       const boxes = q("SELECT id FROM runtime_sandboxes WHERE project_id=? OR id IN (SELECT sandbox_id FROM runtime_capture_streams WHERE json_extract(body_json,'$.session_id')=?)").all(lookupId,lookupId).map(r=>r.id);
@@ -799,7 +805,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
         checkpoints.push(...q("SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id NOT LIKE 'facts:%'").all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
-        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','hook_state_reset','final_reply_missing')").all(box).map(r=>JSON.parse(r.payload_json)));
+        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','hook_state_reset','final_reply_missing','final_reply_recovered')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
       // Query persisted turns even when the export selects just one trace.
       const nextRunAt = throughWatchEnd && SANDBOX_ID_RE.test(lookupId) && Number.isFinite(until) && Number.isFinite(since)

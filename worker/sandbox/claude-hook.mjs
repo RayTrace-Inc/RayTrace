@@ -37,7 +37,8 @@
  * Stop often fires before Claude Code has written the turn's final reply, and
  * Claude Code can hold that write until the hook returns, so the hook never waits
  * for it. It sends what is there, not marked final, and leaves a copy of itself
- * behind to send the reply once it is written. See finishTurn() below.
+ * behind to send the reply once it is written, or to report that it never was.
+ * See finishTurn() below.
  *
  * Never blocks or fails Claude Code: RayTrace being down means no capture.
  */
@@ -86,28 +87,49 @@ function isReply(line, said) {
   return text !== '' && (said.endsWith(text) || text.endsWith(said));
 }
 
-/** What the turn still waits for at `endOffset`, or null when its final reply is there:
- * 'partial' | 'prompt' | 'tool_result' | 'assistant'. Looks back past lines that are not
- * messages, some of them over 1 MB. */
-function pendingReply(file, endOffset, said) {
-  if (!endOffset) return null;
+const isToolResult = (line) => line.blocks.some((block) => block?.type === 'tool_result');
+
+/** The session's messages before `endOffset` (the end of a line), newest first. Reads back
+ * past lines that are not messages, some of them over 1 MB. */
+function* messagesBefore(file, endOffset) {
   const fd = openSync(file, 'r');
   try {
-    for (let span = Math.min(TAIL_BYTES, endOffset); ; span = Math.min(span * 4, endOffset)) {
+    let given = 0;
+    for (let span = Math.min(TAIL_BYTES, endOffset); span > 0; span = Math.min(span * 4, endOffset)) {
       const buffer = Buffer.alloc(span);
       readSync(fd, buffer, 0, span, endOffset - span);
-      if (buffer[span - 1] !== 0x0a) return 'partial';
       const whole = span === endOffset;
-      const lines = buffer.toString('utf8').split('\n').slice(whole ? 0 : 1);
-      for (const raw of lines.reverse()) {
+      const lines = buffer.toString('utf8').split('\n').slice(whole ? 0 : 1).reverse();
+      for (const raw of lines.slice(given)) {
         const line = raw && message(raw);
-        if (!line) continue;
-        if (line.role === 'user') return line.blocks.some((block) => block?.type === 'tool_result') ? 'tool_result' : 'prompt';
-        return isReply(line, said) ? null : 'assistant';
+        if (line) yield line;
       }
-      if (whole || span >= MAX_SCAN) return null;
+      given = lines.length;
+      if (whole || span >= MAX_SCAN) return;
     }
   } finally { closeSync(fd); }
+}
+
+/** What the turn still waits for at `endOffset`, or null when its final reply is there:
+ * 'partial' | 'prompt' | 'tool_result' | 'assistant'. */
+function pendingReply(file, endOffset, said) {
+  if (!endOffset) return null;
+  if (wholeLinesEnd(file, endOffset - 1, endOffset) !== endOffset) return 'partial';
+  for (const line of messagesBefore(file, endOffset)) {
+    if (line.role === 'user') return isToolResult(line) ? 'tool_result' : 'prompt';
+    return isReply(line, said) ? null : 'assistant';
+  }
+  return null;
+}
+
+/** When the turn at `endOffset` last did something that is recorded without its reply: its
+ * last tool call, or the prompt when it made none. */
+function lastStepAt(file, endOffset) {
+  for (const line of messagesBefore(file, endOffset)) {
+    const step = line.role === 'user' ? !isToolResult(line) : line.blocks.some((block) => block?.type === 'tool_use');
+    if (step) return line.at;
+  }
+  return NaN;
 }
 
 /** Waits for the reply to be written after `from` (the start of a line) and returns where
@@ -129,7 +151,7 @@ async function awaitReply(file, from, said, stoppedAt) {
         at = next;
         if (!line) continue;
         if (isReply(line, said)) return read + at;
-        if (line.role === 'user' && line.at > stoppedAt && !line.blocks.some((block) => block?.type === 'tool_result')) return false;
+        if (line.role === 'user' && line.at > stoppedAt && !isToolResult(line)) return false;
       }
       read = end;
     }
@@ -848,7 +870,7 @@ try {
       if (!response.ok || body.size !== offset + Buffer.byteLength(text)) return false;
       if (!delivered) {
         delivered = true;
-        try { writeFileSync(queuedFile, readFileSync(queuedFile).subarray(queued.length)); } catch { /* already gone */ }
+        if (queued.length) try { writeFileSync(queuedFile, readFileSync(queuedFile).subarray(queued.length)); } catch { /* already gone */ }
       }
       offset = body.size;
       mkdirSync(stateDir, { recursive: true, mode: 0o700 });
@@ -857,21 +879,40 @@ try {
     }
     return false;
   };
-  /** Sends the reply Stop came too early for, as the turn's end. */
+  /** Sends the reply Stop came too early for, as the turn's end, or reports it missing. */
   const finishTurn = async ({ from, stoppedAt }) => {
     const end = await awaitReply(transcript, from, said, stoppedAt);
-    if (end === false) return;
     try { offset = Number(readFileSync(stateFile, 'utf8')) || 0; } catch { /* as read above */ }
-    if (end !== null) {
+    if (end) {
       if (offset > end) return; // another hook sent it meanwhile
       endOffset = end;
-    } else {
+      await drain();
+      return;
+    }
+    const size = statSync(transcript).size;
+    const whole = wholeLinesEnd(transcript, 0, size);
+    if (end === null) {
       // It never came. The calls before a prompt or a tool result are whole, so they can
       // be recorded; a reply cut short stays open for a later hook.
-      endOffset = wholeLinesEnd(transcript, 0, statSync(transcript).size);
+      endOffset = whole;
       if (pendingReply(transcript, endOffset, null) === 'assistant') pending = 'assistant';
+    } else {
+      // The next prompt came first. Its own hooks send its lines: this only reports.
+      endOffset = offset;
+      pending = 'prompt';
     }
-    await drain();
+    // RayTrace withdraws the report if the reply is in what a later hook sends from there.
+    const missing = {
+      kind: 'final_reply_missing',
+      reason: end === null && whole < size ? 'partial_line' : 'final_reply_not_flushed',
+      server_offset: end === null ? whole : from,
+      // Within the run it belongs to, which ends with its last recorded step.
+      recorded_at_ms: lastStepAt(transcript, end === null ? whole : from) || stoppedAt,
+    };
+    events.push(missing);
+    delivered = false;
+    await drain().catch(() => {});
+    if (!delivered) queue(missing); // goes with the next hook that gets through
   };
 
   if (finish) await finishTurn(finish);

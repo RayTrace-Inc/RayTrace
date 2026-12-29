@@ -4,8 +4,8 @@ const CLAUDE_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 /**
  * Persist explicit hook capture disclosures (`hook_state_reset` after
  * `/tmp/raytace-claude` state loss and `409` offset recovery, or
- * `final_reply_missing` when a final hook exits without reading a complete
- * final reply) into evidence.db so they are queryable and reported by
+ * `final_reply_missing` when Claude Code never wrote a turn's final reply to
+ * the transcript) into evidence.db so they are queryable and reported by
  * `captureHealth()`.
  */
 export function recordHookEvents(db, { sandboxId, containerId = null, agentSessionId = null, events = [] } = {}) {
@@ -40,6 +40,39 @@ export function recordHookEvents(db, { sandboxId, containerId = null, agentSessi
     if (id) recorded += 1;
   }
   return recorded;
+}
+
+/** Whether the transcript from `offset` on goes on with a final reply before the next prompt. */
+function replyFollows(transcript, offset) {
+  for (const raw of transcript.subarray(offset).toString('utf8').split('\n')) {
+    let line; try { line = JSON.parse(raw); } catch { continue; }
+    if (line?.isSidechain || !line?.message) continue;
+    const blocks = Array.isArray(line.message.content) ? line.message.content : [{ type: 'text' }];
+    if (line.type === 'assistant' && line.message.stop_reason !== 'tool_use' && blocks.some((block) => block?.type === 'text')) return true;
+    if (line.type === 'user' && !blocks.some((block) => block?.type === 'tool_result')) return false;
+  }
+  return false;
+}
+
+/**
+ * Withdraw each `final_reply_missing` whose reply a later hook did deliver:
+ * `transcript` (a Buffer) is the session's copy as it is now. The report stays
+ * in the evidence with a `final_reply_recovered` beside it, and `captureHealth()`
+ * no longer counts it.
+ */
+export function recordRecoveredReplies(db, { sandboxId, agentSessionId, transcript } = {}) {
+  if (!db?.missingReplies || !sandboxId || !agentSessionId) return 0;
+  let recovered = 0;
+  for (const missing of db.missingReplies(sandboxId, agentSessionId)) {
+    if (!replyFollows(transcript, missing.server_offset)) continue;
+    const id = db.recordCaptureEvent({
+      containerId: sandboxId,
+      projectId: sandboxId,
+      raw: { ...missing, kind: 'final_reply_recovered', source_instance_id: 'claude-hook-recovered', recorded_at_ms: Date.now() },
+    });
+    if (id) recovered += 1;
+  }
+  return recovered;
 }
 
 /**
