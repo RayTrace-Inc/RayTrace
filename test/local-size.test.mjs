@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
 import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, largestSize, localSize, sizeFlags, vmFlags, vmFor } from '../src/local-size.mjs';
 import { skipFakeLimactl } from './helpers.mjs';
 
@@ -116,9 +117,18 @@ s.calls.push(rest);
 if (rest[0] === 'create' || rest[0] === 'branch') { s.containers.push({ id: rest[1], status: 'created' }); done('{"has_env":false}'); }
 done('{}');
 `, { mode: 0o700 });
-  // checks() looks for QEMU on Linux; nothing here starts a VM.
+  // On Linux the CLI first checks for QEMU and /dev/kvm, which CI does not give
+  // access to. Nothing here starts a VM.
   for (const name of ['qemu-system-x86_64', 'qemu-system-aarch64']) await writeFile(join(bin, name), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
-  const env = { ...process.env, HOME: dir, RAYTRACE_HOME: data, PATH: `${bin}${delimiter}${process.env.PATH}`, RAYTRACE_NO_UPDATE_CHECK: '1' };
+  const kvm = join(dir, 'kvm-stub.mjs');
+  await writeFile(kvm, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const { accessSync } = fs;
+fs.accessSync = (path, mode) => (path === '/dev/kvm' ? undefined : accessSync(path, mode));
+syncBuiltinESMExports();
+`);
+  const NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(kvm).href}`.trim();
+  const env = { ...process.env, NODE_OPTIONS, HOME: dir, RAYTRACE_HOME: data, PATH: `${bin}${delimiter}${process.env.PATH}`, RAYTRACE_NO_UPDATE_CHECK: '1' };
   return {
     run: (...args) => {
       const result = spawnSync(process.execPath, [join(process.cwd(), 'bin/raytrace.mjs'), 'sandbox', ...args], { cwd: project, env, encoding: 'utf8', input: '' });
