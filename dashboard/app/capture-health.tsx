@@ -18,6 +18,7 @@ export function CaptureHealthStatus({ health }: { health?: CaptureHealth }) {
   const disconnect = health?.issues.find(issue => issue.reason === 'collector_disconnected');
   const outOfMemory = health?.issues.find(issue => issue.reason === 'sandbox_out_of_memory');
   const memoryGb = outOfMemory?.memoryLimitBytes ? `${Number((outOfMemory.memoryLimitBytes / 1024 ** 3).toFixed(1))} GB` : null;
+  const diskFull = health?.issues.find(issue => issue.reason === 'sandbox_disk_full');
   // The machine all sandboxes share can run out while this one is within its limit.
   const shared = outOfMemory?.exhausted === 'machine';
   const memoryLimit = !memoryGb ? '' : shared ? ` This sandbox was within its own limit of ${memoryGb}.` : ` It could use ${memoryGb}.`;
@@ -46,8 +47,9 @@ export function CaptureHealthStatus({ health }: { health?: CaptureHealth }) {
     </div>
     <span className="rt-sr-only" role="status">Recording: {labels[live]}</span>
     {outOfMemory && <p className="rt-capture-warning">{shared ? 'The machine that runs the sandboxes' : 'The sandbox'} ran out of memory at {new Date(outOfMemory.at).toLocaleTimeString()}, which ended everything running in the sandbox.{memoryLimit}</p>}
+    {diskFull && <p className="rt-capture-warning">The disk all local sandboxes share filled up at {new Date(diskFull.at).toLocaleTimeString()}. Commands that wrote files during this run may have failed because of that.</p>}
     {disconnect && !outOfMemory && <p className="rt-capture-warning">Recorder disconnected at {new Date(disconnect.at).toLocaleTimeString()} during this run. Commands may be missing from the recording.</p>}
     {health?.capabilities && (!health.capabilities.files || !health.capabilities.network) && <p className="rt-capture-warning">File or network recording is unavailable for part of this capture.</p>}
-    {!!health?.issues.length && !disconnect && !outOfMemory && <p className="rt-capture-warning">{health.issues.length} recording issue{health.issues.length === 1 ? '' : 's'} reported. Expand recording details to inspect.</p>}
+    {!!health?.issues.length && !disconnect && !outOfMemory && !diskFull && <p className="rt-capture-warning">{health.issues.length} recording issue{health.issues.length === 1 ? '' : 's'} reported. Expand recording details to inspect.</p>}
   </div>;
 }

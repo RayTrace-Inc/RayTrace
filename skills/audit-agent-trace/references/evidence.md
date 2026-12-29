@@ -77,6 +77,7 @@ The initial-scan and alerts APIs are not available for local sandboxes. Locked f
 | `setid` | `ids` |
 | `collector_disconnected` | A gap. The stream ended. |
 | `sandbox_out_of_memory` | The sandbox was ended for want of memory, with every process in it. A process with no recorded exit here did not crash by itself. `exhausted`: `sandbox` means it went over its own `memory_limit_bytes`; `machine` means the VM or host it shares ran out, which another sandbox may have caused. |
+| `sandbox_disk_full`, `sandbox_disk_freed` | Local sandboxes only. The disk they all share filled up, and later had room again. Whichever sandbox filled it, every one gets the event. A command that failed to write between the two may have failed for want of space, not by itself. |
 
 Without `raw=1` the same route returns `commands[]`: `command`, `pid`, `exit_code`, `exec_failed`, `marker_call_id`, `parent_event_id`, `attribution` (`call_id`, `parent_call_id`, `tier`). The response also has `captureHealth`:
 

@@ -2,7 +2,8 @@
 
 `worker/sandbox/` is the sandbox core: everything that runs on a sandbox host to
 run gVisor sandboxes and record them. The local adapter (`projects.py`, driven by
-`raytrace sandbox ... --local` in a Lima VM) is one user. Other host layers can
+`raytrace sandbox ... --local` in a Lima VM) is one user; `local_disk.py`, which
+looks after that VM's disk, belongs to it and not to the core. Other host layers can
 import it as a library and add their own actions.
 
 The core **applies** what it is given: limits, an image, hooks, files. It never

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, largestSize, localSize, sizeFlags, vmFlags, vmFor } from '../src/local-size.mjs';
+import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, largestSize, localSize, lowDisk, sizeFlags, vmFlags, vmFor } from '../src/local-size.mjs';
 import { skipFakeLimactl } from './helpers.mjs';
 
 const mac = { cpus: 8, memoryMib: 16384 };
@@ -65,6 +65,15 @@ test('sizes as people, limactl and projects.py read them', () => {
   assert.deepEqual(vmFlags({ cpus: 4, memoryMib: 5120 }), ['--cpus', '4', '--memory', '5']);
   assert.deepEqual(sizeFlags({ cpus: 4, memoryMib: 8192 }), ['--cpus', '4', '--memory', '8192m']);
   assert.deepEqual(sizeFlags(null), []);
+});
+
+test('a shared disk that is running out is worth a word, and a full one says what fails', () => {
+  const MB = 1024 ** 2;
+  assert.equal(lowDisk(3072 * MB), null);
+  assert.equal(lowDisk(undefined), null);
+  assert.match(lowDisk(2048 * MB), /has 2 GB left\. Delete files .*raytrace sandbox destroy <name>/);
+  assert.match(lowDisk(700 * MB), /has 700 MB left/);
+  assert.match(lowDisk(0), /is full: commands that write files will fail/);
 });
 
 test('sandboxes that could together outgrow the VM are warned about', () => {
@@ -133,6 +142,10 @@ if (at < 0) done();
 const rest = args.slice(at + 1);
 if (rest[0] === 'list') done(JSON.stringify(s.containers));
 s.calls.push(rest);
+if (rest[0] === 'disk') done(JSON.stringify({ total_bytes: 30 * 1024 ** 3, available_bytes: s.fail.disk ? 0 : 20 * 1024 ** 3 }));
+if (s.fail.disk && ['create', 'branch'].includes(rest[0])) broke('RayTrace: The disk all local sandboxes share has 300 MB left. Nothing was created.');
+if (s.fail.create && rest[0] === 'create') { s.containers.push({ id: rest[1], status: 'created' }); broke('docker cp failed'); }
+if (rest[0] === 'delete') s.containers = s.containers.filter((c) => c.id !== rest[1]);
 if (rest[0] === 'create' || rest[0] === 'branch') { s.containers.push({ id: rest[1], status: 'created' }); done('{"has_env":false}'); }
 done('{}');
 `, { mode: 0o700 });
@@ -376,4 +389,29 @@ test('the MCP tools size local sandboxes, and refuse exact sizes in the cloud', 
   const calls = await cli.calls();
   assert.deepEqual(calls.find(([name]) => name === 'create')?.slice(-4), ['--cpus', '1', '--memory', '1536m'], made.content?.[0]?.text);
   assert.deepEqual(calls.find(([name]) => name === 'branch')?.slice(2), ['--cpus', '1', '--memory', '2048m'], child.content?.[0]?.text);
+});
+
+test('a full disk refuses a new sandbox in its own words, and is mentioned on start and connect', { skip: skipFakeLimactl }, async (t) => {
+  const cli = await harness(t, { fail: { disk: true } });
+  for (const args of [['create', '--local', '--name', 'one'], ['create', '--from', 'busy', '--name', 'kid']]) {
+    const { code, out } = cli.run(...args);
+    assert.equal(code, 1, out);
+    assert.match(out, /The disk all local sandboxes share has 300 MB left\. Nothing was created\./);
+    assert.doesNotMatch(out, /limactl|RayTrace: The disk/);
+  }
+  const started = cli.run('start', 'busy');
+  cli.stopProxy();
+  assert.equal(started.code, 0, started.out);
+  assert.match(started.out, /Note: The disk all local sandboxes share is full/);
+});
+
+test('a new sandbox says how big its project is, and leaves nothing in the VM when it fails', { skip: skipFakeLimactl }, async (t) => {
+  const cli = await harness(t, { fail: { create: true } });
+  const { code, out } = cli.run('create', '--local', '--name', 'one');
+  assert.equal(code, 1, out);
+  assert.match(out, /docker cp failed/);
+  const calls = await cli.calls();
+  const made = calls.find(([name]) => name === 'create');
+  assert.equal(made[made.indexOf('--needs') + 1], String('# demo\n'.length));
+  assert.ok(calls.some(([name, id]) => name === 'delete' && id === made[1]), JSON.stringify(calls));
 });

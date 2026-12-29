@@ -184,10 +184,30 @@ test('a sandbox that ran out of memory is the reason its watch ended, never a cl
  // One from an earlier stream belongs to that stream's end, not to this one's.
  assert.equal(watchOf([closeAt(1000),ranOut(100,{source_connection_id:'before'})]).history,'no_known_gaps');
 });
+test('a full disk is reported for every run it lasted into, and for no other',()=>{
+ const event=(kind,at,more={})=>({event_id:`${kind}-${at}`,kind,recorded_at_ms:at,source_connection_id:stream.id,source_instance_id:stream.collector_id,...more});
+ const reasons=events=>sample({events}).issues.map(i=>[i.reason,i.at]);
+ const {from,to}=(()=>{const h=sample({throughWatchEnd:true}).checkedInterval;return {from:h.from,to:h.until};})();
+ const full=event('sandbox_disk_full',from-50);
+ // Filled before the run and still full: the run has no event of its own.
+ assert.deepEqual(reasons([full]),[['sandbox_disk_full',from-50]]);
+ assert.deepEqual(reasons([full,event('sandbox_disk_freed',from+1)]),[['sandbox_disk_full',from-50]]);
+ assert.deepEqual(reasons([full,event('sandbox_disk_freed',from-1)]),[]);
+ assert.deepEqual(reasons([full,event('collector_disconnected',from-1)]),[]);
+ // Another recording's end says nothing about this one.
+ assert.deepEqual(reasons([full,event('sandbox_disk_freed',from-1,{source_connection_id:'other'})]).length,1);
+ assert.deepEqual(reasons([event('sandbox_disk_full',to+1)]),[]);
+ // The recorder kept its own space: nothing is missing from the recording.
+ assert.equal(sample({events:[event('sandbox_disk_full',from+1)]}).history,'no_known_gaps');
+});
 test('the store hands an out-of-memory end to recording health',()=>{
  const dir=mkdtempSync(join(tmpdir(),'recording-health-oom-'));const db=openEvidenceStore(join(dir,'evidence.db'));
  try {
   db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[{...stream,ended_ms:1000}]}});
+  db.recordCaptureEvent({containerId:'box',projectId:sessionId,raw:{event_id:1,kind:'sandbox_disk_full',recorded_at_ms:100,source_instance_id:'boot',source_connection_id:'conn'}});
+  db.recordCaptureEvent({containerId:'box',projectId:sessionId,raw:{event_id:2,kind:'sandbox_disk_freed',recorded_at_ms:300,source_instance_id:'boot',source_connection_id:'conn'}});
+  assert.deepEqual(db.captureHealth(sessionId,{since:200,until:800,now:1100}).issues.map(i=>i.reason),['sandbox_disk_full']);
+  assert.deepEqual(db.captureHealth(sessionId,{since:400,until:800,now:1100}).issues,[]);
   db.recordCaptureEvent({containerId:'box',projectId:sessionId,raw:{event_id:3,kind:'sandbox_out_of_memory',recorded_at_ms:1000,source_instance_id:'boot',source_connection_id:'conn',memory_limit_bytes:2147483648}});
   const {watch}=db.captureHealth(sessionId,{since:200,until:800,now:1100,throughWatchEnd:true});
   assert.equal(watch.history,'unknown');
