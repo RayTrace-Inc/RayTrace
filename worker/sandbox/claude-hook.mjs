@@ -34,10 +34,15 @@
  * RayTrace answers 409 with the size of its copy and sending resumes from
  * there.
  *
+ * Stop often fires before Claude Code has written the turn's final reply, and
+ * Claude Code can hold that write until the hook returns, so the hook never waits
+ * for it. It sends what is there, not marked final, and leaves a copy of itself
+ * behind to send the reply once it is written. See finishTurn() below.
+ *
  * Never blocks or fails Claude Code: RayTrace being down means no capture.
  */
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
 
 // The RayTrace CLI's sandbox bridge on the host, as projects.py set it on this
@@ -51,71 +56,101 @@ const CHUNK = 512 * 1024; // even worst-case JSON escaping stays under 4 MiB
 // sent on their own path: a RayTrace without it answers 404 and never mixes them in.
 const SUBAGENT_BROKER = `${BROKER}/subagent`;
 const SUBAGENT_EVENTS = new Set(['Stop', 'SubagentStop', 'SessionEnd']);
-const FINAL_TURN_EVENTS = new Set(['Stop', 'SessionEnd']);
 const SUBAGENT_FILE = /^agent-([A-Za-z0-9_-]{1,64})\.jsonl$/;
 const MAX_SUBAGENTS = 50;
-const STOP_POLL_MS = 25;
-const STOP_WAIT_MS = (() => {
-  const raw = Number(process.env.RAYTRACE_STOP_WAIT_MS);
-  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, 5000) : 1000;
+// How long the copy left behind by Stop looks for the final reply. Another Stop hook
+// (the user's own) can hold Claude Code's write back for as long as it runs.
+const REPLY_WAIT_MS = (() => {
+  const raw = Number(process.env.RAYTRACE_STOP_WAIT_MS ?? NaN);
+  return Number.isFinite(raw) && raw >= 0 ? Math.min(raw, 60_000) : 30_000;
 })();
 const TAIL_BYTES = 64 * 1024;
+const MAX_SCAN = 16 * 1024 * 1024; // how much transcript is looked through for a message
+const REPLY_TAIL = 4000; // characters of the reply's end compared with the transcript's
 
-function sleepMs(ms) {
-  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** A transcript line as { role, blocks, stop, at }, or null when it is not part of the
+ * session's own conversation (Claude Code's records, a subagent's lines). */
+function message(raw) {
+  let entry; try { entry = JSON.parse(raw); } catch { return null; }
+  if (entry?.isSidechain || !entry?.message || (entry.type !== 'user' && entry.type !== 'assistant')) return null;
+  const { content, stop_reason: stop } = entry.message;
+  return { role: entry.type, blocks: Array.isArray(content) ? content : [{ type: 'text', text: String(content ?? '') }], stop, at: Date.parse(entry.timestamp) };
 }
 
-/** Whether a final hook's drained transcript looks like it may still be waiting
- * on Claude Code to flush its final reply (ends in an unterminated/unparseable
- * line or a user `tool_result` entry). Plain user prompts and already-flushed
- * `end_turn` replies return false immediately with zero delay. */
-function needsFinalReplyWait(file, endOffset) {
-  if (!endOffset || endOffset <= 0) return false;
-  let fd = null;
+/** Whether `line` ends a turn: text that no tool call follows. `said` is the end of the
+ * reply as Claude Code told the hook, null when it did not (older versions). */
+function isReply(line, said) {
+  if (line.role !== 'assistant' || line.stop === 'tool_use') return false;
+  const text = line.blocks.filter((block) => block?.type === 'text').map((block) => block.text).join('\n').trim();
+  if (said === null) return line.blocks.some((block) => block?.type === 'text');
+  return text !== '' && (said.endsWith(text) || text.endsWith(said));
+}
+
+/** What the turn still waits for at `endOffset`, or null when its final reply is there:
+ * 'partial' | 'prompt' | 'tool_result' | 'assistant'. Looks back past lines that are not
+ * messages, some of them over 1 MB. */
+function pendingReply(file, endOffset, said) {
+  if (!endOffset) return null;
+  const fd = openSync(file, 'r');
   try {
-    fd = openSync(file, 'r');
-    const readFrom = Math.max(0, endOffset - TAIL_BYTES);
-    const buffer = Buffer.alloc(endOffset - readFrom);
-    const got = readSync(fd, buffer, 0, buffer.length, readFrom);
-    if (got <= 0) return false;
-    const chunk = buffer.subarray(0, got);
-    if (chunk[chunk.length - 1] !== 0x0a) return true; // unterminated partial line
-    const text = chunk.toString('utf8').trimEnd();
-    const lastNl = text.lastIndexOf('\n');
-    const lastLine = lastNl >= 0 ? text.slice(lastNl + 1) : text;
-    if (!lastLine) return false;
-    const entry = JSON.parse(lastLine);
-    if (entry?.type === 'user' && Array.isArray(entry?.message?.content)) {
-      return entry.message.content.some((block) => block?.type === 'tool_result');
+    for (let span = Math.min(TAIL_BYTES, endOffset); ; span = Math.min(span * 4, endOffset)) {
+      const buffer = Buffer.alloc(span);
+      readSync(fd, buffer, 0, span, endOffset - span);
+      if (buffer[span - 1] !== 0x0a) return 'partial';
+      const whole = span === endOffset;
+      const lines = buffer.toString('utf8').split('\n').slice(whole ? 0 : 1);
+      for (const raw of lines.reverse()) {
+        const line = raw && message(raw);
+        if (!line) continue;
+        if (line.role === 'user') return line.blocks.some((block) => block?.type === 'tool_result') ? 'tool_result' : 'prompt';
+        return isReply(line, said) ? null : 'assistant';
+      }
+      if (whole || span >= MAX_SCAN) return null;
     }
-    if (entry?.type === 'assistant') {
-      const stopReason = entry?.message?.stop_reason;
-      const hasText = Array.isArray(entry?.message?.content)
-        && entry.message.content.some((block) => block?.type === 'text');
-      if (!hasText) return true;
-      return stopReason === 'tool_use';
+  } finally { closeSync(fd); }
+}
+
+/** Waits for the reply to be written after `from` (the start of a line) and returns where
+ * its line ends: null when it never came, or false when the user's next prompt did first,
+ * whose own hooks send what is missing. */
+async function awaitReply(file, from, said, stoppedAt) {
+  const deadline = Date.now() + REPLY_WAIT_MS;
+  for (let read = from, seen = from, pause = 25; ; pause = Math.min(pause * 1.1, 250)) {
+    const size = Math.min(statSync(file).size, from + MAX_SCAN);
+    if (size > seen) {
+      seen = size;
+      const end = wholeLinesEnd(file, read, size);
+      const buffer = Buffer.alloc(end - read);
+      const fd = openSync(file, 'r');
+      try { readSync(fd, buffer, 0, buffer.length, read); } finally { closeSync(fd); }
+      for (let at = 0; at < buffer.length;) {
+        const next = buffer.indexOf(0x0a, at) + 1;
+        const line = message(buffer.toString('utf8', at, next));
+        at = next;
+        if (!line) continue;
+        if (isReply(line, said)) return read + at;
+        if (line.role === 'user' && line.at > stoppedAt && !line.blocks.some((block) => block?.type === 'tool_result')) return false;
+      }
+      read = end;
     }
-    return false;
-  } catch {
-    return true;
-  } finally {
-    if (fd !== null) closeSync(fd);
+    if (Date.now() >= deadline) return null;
+    await new Promise((done) => setTimeout(done, pause));
   }
 }
 
-/** Reads complete newline-terminated lines from `offset` (up to `CHUNK` bytes).
- * Never emits an unterminated trailing line so a half-written reply cannot be
- * recorded as final. */
-function readCompleteLines(fd, offset, endOffset) {
-  const available = endOffset - offset;
-  if (available <= 0) return { text: '', hasPartialTail: false };
-  const buffer = Buffer.alloc(Math.min(available, CHUNK));
-  const got = readSync(fd, buffer, 0, buffer.length, offset);
-  const slice = buffer.subarray(0, got);
-  const lastNl = slice.lastIndexOf(0x0a);
-  if (lastNl < 0) return { text: '', hasPartialTail: got > 0 };
-  const text = slice.subarray(0, lastNl + 1).toString('utf8');
-  return { text, hasPartialTail: offset + lastNl + 1 < endOffset };
+/** The end of the last whole line at or before `endOffset`, never before `floor`. */
+function wholeLinesEnd(file, floor, endOffset) {
+  const fd = openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(64 * 1024);
+    for (let end = endOffset; end > floor;) {
+      const start = Math.max(floor, end - buffer.length);
+      const at = buffer.subarray(0, readSync(fd, buffer, 0, end - start, start)).lastIndexOf(0x0a);
+      if (at >= 0) return start + at + 1;
+      end = start;
+    }
+    return floor;
+  } finally { closeSync(fd); }
 }
 
 /** Up to CHUNK bytes of `fd` from `offset`, cut before `endOffset` and never inside a
@@ -138,6 +173,7 @@ const home = process.env.HOME || '/home/node';
 
 let input;
 try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { process.exit(0); }
+const stoppedAt = Date.now();
 
 const workspace = process.env.RAYTRACE_WORKSPACE || '/workspace';
 const STATE_DIR = '/tmp/raytace-claude';
@@ -714,6 +750,11 @@ if (input.hook_event_name === 'PostToolUse' && READ_ONLY.has(input.tool_name)) {
 const snap = input.hook_event_name === 'UserPromptSubmit' ? snapshot('prompt', null)
   : input.hook_event_name === 'PostToolUse' && !READ_ONLY.has(input.tool_name) ? snapshot('tool', callId) : null;
 
+// The end of the turn's final reply, as Stop was told it: '' when the turn has none.
+const said = typeof input.last_assistant_message === 'string' ? input.last_assistant_message.trim().slice(-REPLY_TAIL) : null;
+// Set in the copy a Stop hook leaves behind: where in the transcript to look for the reply.
+const finish = Number.isInteger(input.raytrace_finish?.from) ? input.raytrace_finish : null;
+
 try {
   // The token projects.py set-token gave this sandbox.
   const token = readFileSync(join(home, '.raytace', 'sandbox-token'), 'utf8').trim();
@@ -728,187 +769,122 @@ try {
   // twice counts once) and are then taken off the file, not what came after.
   const queuedFile = join(stateDir, `${session}.events.jsonl`);
   let queued = Buffer.alloc(0);
-  try { queued = readFileSync(queuedFile); } catch { /* none queued */ }
+  // Not from the copy Stop leaves behind: by the time it sends, a later hook may have taken them.
+  if (!finish) try { queued = readFileSync(queuedFile); } catch { /* none queued */ }
   const events = queued.toString('utf8').split('\n').filter(Boolean).slice(0, 1000)
     .map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
   let delivered = events.length === 0;
   let stateResetDisclosed = false;
 
-  // Drain the bytes present at entry, not an endlessly growing transcript.
+  // Drain the bytes present at entry, not an endlessly growing transcript. On Stop,
+  // `pending` is what the turn's final reply still lacks: until it is null, nothing
+  // is sent as final.
   // Successful fragments do not consume the bounded conflict retry budget.
   let endOffset = null;
   let conflicts = 0;
-  while (conflicts < 8) {
-    // A new session's first prompt fires before Claude Code has written its
-    // transcript: send the snapshot anyway, with no lines yet.
-    let fd = null;
-    try { fd = openSync(transcript, 'r'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    let text = '';
-    let more = false;
-    if (fd !== null) try {
-      if (endOffset === null) endOffset = fstatSync(fd).size;
-      // A fragment can split a JSON line, but never a UTF-8 codepoint.
-      ({ text, more } = readFragment(fd, offset, endOffset));
-    } finally { closeSync(fd); }
-    const launchId = /^rtlaunch-[a-f0-9]{32}$/.test(process.env.RAYTRACE_LAUNCH_ID ?? '') ? process.env.RAYTRACE_LAUNCH_ID : null;
-    const envelope = () => JSON.stringify({ session_id: session, hook_event_name: input.hook_event_name, offset, text, more, ...(snap ? { snapshot: snap } : {}),
-        ...(delivered ? {} : { events }),
-        ...(launchId ? { launch_id: launchId } : {}),
-        // A Playground fork's sandbox carries its own id (projects.py): RayTrace
-        // files the fork's steps under it, not under the project it forks.
-        ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}) });
-    let requestBody = envelope();
-    while (Buffer.byteLength(requestBody) > 4 * 1024 * 1024 && text) {
-      const bytes = Buffer.from(text);
-      let end = Math.floor(bytes.length / 2);
-      // Cut before any incomplete codepoint at the new boundary.
-      while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
-      text = bytes.subarray(0, end).toString('utf8');
-      more = true;
-      requestBody = envelope();
-    }
-    if (Buffer.byteLength(requestBody) > 4 * 1024 * 1024) {
-      console.error('RayTrace: transcript metadata exceeds the request limit; pending data was retained.');
-      break;
-    }
-    const response = await fetch(BROKER, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
-      body: requestBody,
-      signal: AbortSignal.timeout(4000),
-    });
-    const body = await response.json().catch(() => ({}));
-    if (response.status === 409 && Number.isInteger(body.size) && body.size >= 0) {
-      if (stateDirMissing && body.size > 0 && !stateResetDisclosed) {
-        stateResetDisclosed = true;
-        events.push({
-          id: `hook-state-reset-${session}-${body.size}`,
-          kind: 'hook_state_reset',
-          reason: 'state_dir_missing_on_409',
-          server_offset: body.size,
-          recorded_at_ms: Date.now(),
-        });
-        delivered = false;
-      }
-      offset = body.size;
-      conflicts += 1;
-      continue;
-    }
-    if (!response.ok || body.size !== offset + Buffer.byteLength(text)) break;
-    if (!delivered) {
-      delivered = true;
-      try { writeFileSync(queuedFile, readFileSync(queuedFile).subarray(queued.length)); } catch { /* already gone */ }
-    }
-    offset = body.size;
-    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-    writeFileSync(stateFile, String(offset));
-    if (!more || !text) break; // an incomplete UTF-8 tail waits for the next hook
-  }
-
-  // On final hooks (Stop / SubagentStop / SessionEnd), Claude Code can flush
-  // the final reply line slightly after the hook reads the initial file size.
-  // Wait briefly (bounded by STOP_WAIT_MS and CHUNK bytes) only when the file
-  // ends on a `tool_result` or an incomplete line, and send complete lines only.
-  if (FINAL_TURN_EVENTS.has(input.hook_event_name) && STOP_WAIT_MS > 0 && conflicts < 8 && needsFinalReplyWait(transcript, offset)) {
-    const deadline = Date.now() + STOP_WAIT_MS;
-    const stopByteLimit = offset + CHUNK;
-    while (Date.now() < deadline && offset < stopByteLimit) {
+  let pending = null;
+  /** Sends everything up to `endOffset`; true once RayTrace has all of it. */
+  const drain = async () => {
+    while (conflicts < 8) {
+      // A new session's first prompt fires before Claude Code has written its
+      // transcript: send the snapshot anyway, with no lines yet.
       let fd = null;
-      let size = offset;
-      try {
-        fd = openSync(transcript, 'r');
-        size = fstatSync(fd).size;
-      } catch (error) {
-        if (error.code !== 'ENOENT') break;
-      }
-      try {
-        if (fd !== null && size > offset) {
-          const cappedEnd = Math.min(size, stopByteLimit);
-          const { text, hasPartialTail } = readCompleteLines(fd, offset, cappedEnd);
-          if (text) {
-            const launchId = /^rtlaunch-[a-f0-9]{32}$/.test(process.env.RAYTRACE_LAUNCH_ID ?? '') ? process.env.RAYTRACE_LAUNCH_ID : null;
-            const requestBody = JSON.stringify({
-              session_id: session,
-              hook_event_name: input.hook_event_name,
-              offset,
-              text,
-              more: hasPartialTail,
-              ...(launchId ? { launch_id: launchId } : {}),
-              ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}),
-            });
-            if (Buffer.byteLength(requestBody) <= 4 * 1024 * 1024) {
-              const response = await fetch(BROKER, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
-                body: requestBody,
-                signal: AbortSignal.timeout(4000),
-              });
-              const body = await response.json().catch(() => ({}));
-              if (response.ok && body.size === offset + Buffer.byteLength(text)) {
-                offset = body.size;
-                mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-                writeFileSync(stateFile, String(offset));
-                if (!hasPartialTail && !needsFinalReplyWait(transcript, offset)) break;
-              } else {
-                break;
-              }
-            } else {
-              break;
-            }
-          }
+      try { fd = openSync(transcript, 'r'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      let text = '';
+      let more = false;
+      if (fd !== null) try {
+        if (endOffset === null) {
+          endOffset = fstatSync(fd).size;
+          if (input.hook_event_name === 'Stop' && REPLY_WAIT_MS > 0 && said !== '') pending = pendingReply(transcript, endOffset, said);
+          if (pending === 'partial') endOffset = wholeLinesEnd(transcript, offset, endOffset);
         }
-      } finally {
-        if (fd !== null) closeSync(fd);
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      sleepMs(Math.min(STOP_POLL_MS, remaining));
-    }
-
-    // If the final hook still cannot read a complete final reply after the
-    // bounded wait, disclose that explicitly so captureHealth does not report
-    // the recording as gap-free.
-    if (needsFinalReplyWait(transcript, offset)) {
-      let reason = 'final_reply_not_flushed';
-      let hasPartialTail = false;
-      try {
-        const fd = openSync(transcript, 'r');
-        try {
-          const size = fstatSync(fd).size;
-          if (size > offset) {
-            const last = Buffer.alloc(1);
-            if (readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a) {
-              reason = 'partial_line';
-              hasPartialTail = true;
-            }
-          }
-        } finally {
-          closeSync(fd);
-        }
-      } catch { /* keep default reason */ }
+        // A fragment can split a JSON line, but never a UTF-8 codepoint.
+        ({ text, more } = readFragment(fd, offset, endOffset));
+      } finally { closeSync(fd); }
       const launchId = /^rtlaunch-[a-f0-9]{32}$/.test(process.env.RAYTRACE_LAUNCH_ID ?? '') ? process.env.RAYTRACE_LAUNCH_ID : null;
-      await fetch(BROKER, {
+      const envelope = () => JSON.stringify({ session_id: session, hook_event_name: input.hook_event_name, offset, text, more: more || pending !== null, ...(snap ? { snapshot: snap } : {}),
+          ...(delivered ? {} : { events }),
+          ...(launchId ? { launch_id: launchId } : {}),
+          // A Playground fork's sandbox carries its own id (projects.py): RayTrace
+          // files the fork's steps under it, not under the project it forks.
+          ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}) });
+      let requestBody = envelope();
+      while (Buffer.byteLength(requestBody) > 4 * 1024 * 1024 && text) {
+        const bytes = Buffer.from(text);
+        let end = Math.floor(bytes.length / 2);
+        // Cut before any incomplete codepoint at the new boundary.
+        while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
+        text = bytes.subarray(0, end).toString('utf8');
+        more = true;
+        requestBody = envelope();
+      }
+      if (Buffer.byteLength(requestBody) > 4 * 1024 * 1024) {
+        console.error('RayTrace: transcript metadata exceeds the request limit; pending data was retained.');
+        return false;
+      }
+      const response = await fetch(BROKER, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
-        body: JSON.stringify({
-          session_id: session,
-          hook_event_name: input.hook_event_name,
-          offset,
-          text: '',
-          more: hasPartialTail,
-          events: [{
-            id: `final-reply-missing-${session}-${offset}`,
-            kind: 'final_reply_missing',
-            reason,
-            server_offset: offset,
-            recorded_at_ms: Date.now(),
-          }],
-          ...(launchId ? { launch_id: launchId } : {}),
-          ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}),
-        }),
+        body: requestBody,
         signal: AbortSignal.timeout(4000),
-      }).catch(() => {});
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.status === 409 && Number.isInteger(body.size) && body.size >= 0) {
+        if (stateDirMissing && body.size > 0 && !stateResetDisclosed) {
+          stateResetDisclosed = true;
+          events.push({
+            id: `hook-state-reset-${session}-${body.size}`,
+            kind: 'hook_state_reset',
+            reason: 'state_dir_missing_on_409',
+            server_offset: body.size,
+            recorded_at_ms: Date.now(),
+          });
+          delivered = false;
+        }
+        offset = body.size;
+        conflicts += 1;
+        continue;
+      }
+      if (!response.ok || body.size !== offset + Buffer.byteLength(text)) return false;
+      if (!delivered) {
+        delivered = true;
+        try { writeFileSync(queuedFile, readFileSync(queuedFile).subarray(queued.length)); } catch { /* already gone */ }
+      }
+      offset = body.size;
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      writeFileSync(stateFile, String(offset));
+      if (!more || !text) return offset >= endOffset; // an incomplete UTF-8 tail waits for the next hook
     }
+    return false;
+  };
+  /** Sends the reply Stop came too early for, as the turn's end. */
+  const finishTurn = async ({ from, stoppedAt }) => {
+    const end = await awaitReply(transcript, from, said, stoppedAt);
+    if (end === false) return;
+    try { offset = Number(readFileSync(stateFile, 'utf8')) || 0; } catch { /* as read above */ }
+    if (end !== null) {
+      if (offset > end) return; // another hook sent it meanwhile
+      endOffset = end;
+    } else {
+      // It never came. The calls before a prompt or a tool result are whole, so they can
+      // be recorded; a reply cut short stays open for a later hook.
+      endOffset = wholeLinesEnd(transcript, 0, statSync(transcript).size);
+      if (pendingReply(transcript, endOffset, null) === 'assistant') pending = 'assistant';
+    }
+    await drain();
+  };
+
+  if (finish) await finishTurn(finish);
+  else if (await drain() && pending) {
+    // The same command line as the hook's, so the recorder knows it as RayTrace's own.
+    // What it is for goes in on stdin: the environment is the agent's to set.
+    const copy = spawn(process.execPath, [...process.execArgv, process.argv[1]], { argv0: 'node', detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+    copy.on('error', () => {});
+    copy.stdin.on('error', () => {});
+    await new Promise((done) => { copy.on('error', done); copy.stdin.end(JSON.stringify({ session_id: session, transcript_path: transcript, hook_event_name: 'Stop',
+      ...(said === null ? {} : { last_assistant_message: said }),
+      raytrace_finish: { from: wholeLinesEnd(transcript, 0, endOffset), stoppedAt } }), done); });
+    copy.unref();
   }
 } catch { /* RayTrace or the manager not running: stay silent */ }
 
@@ -951,7 +927,7 @@ async function sendSubagent(token, file, agent) {
 }
 
 // When a turn or a subagent ends, its subagents' calls follow the session's.
-if (SUBAGENT_EVENTS.has(input.hook_event_name)) {
+if (SUBAGENT_EVENTS.has(input.hook_event_name) && !finish) {
   try {
     const token = readFileSync(join(home, '.raytace', 'sandbox-token'), 'utf8').trim();
     const folder = join(dirname(transcript), session, 'subagents');
