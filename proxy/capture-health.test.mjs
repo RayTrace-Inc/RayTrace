@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {captureHealth,sourceStreamId} from './capture-health.mjs';
 import {openEvidenceStore} from './evidence-store.mjs';
+import {recordHookEvents,recordRecoveredReplies} from './hook-events.mjs';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -138,6 +139,21 @@ test('a close is only passed over by the watch it ends',()=>{
  // Not read past the end yet: still unknown, for that reason alone.
  assert.deepEqual(watchOf([closeAt(1000)],{checkpoints:[{...checkpoint,forwarded_through_ms:990}]}),{endedAt:1000,issues:[],history:'unknown'});
 });
+test('final_reply_missing events persist idempotently and surface in captureHealth',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'recording-health-final-'));const file=join(dir,'evidence.db');const db=openEvidenceStore(file);
+ try {
+  const ended={...stream,ended_ms:1000};
+  db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[ended]}});
+  const event={kind:'final_reply_missing',reason:'partial_line',server_offset:42,recorded_at_ms:700};
+  assert.equal(recordHookEvents(db,{sandboxId:'box',agentSessionId:'sess-1',events:[event]}),1);
+  assert.equal(recordHookEvents(db,{sandboxId:'box',agentSessionId:'sess-1',events:[event]}),1);
+  const rows=db.db.prepare("SELECT event_kind FROM runtime_events WHERE event_kind='final_reply_missing'").all();
+  assert.equal(rows.length,1);
+  const health=db.captureHealth(sessionId,{since:200,until:800,now:1100});
+  assert.equal(health.history,'gaps_detected');
+  assert.deepEqual(health.issues,[{reason:'final_reply_missing',eventId:42,at:700,dropped:null,detail:'partial_line',serverOffset:42}]);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
 test('a closing disconnect that lost open processes leaves watch unknown without changing run health',()=>{
  for(const [where,at] of [['at',1000],['just before',999],['just after',1001]]) {
   const health=sample({streams:[stopped],throughWatchEnd:true,events:[closeAt(at,{lost_processes:1})]});
@@ -166,5 +182,33 @@ test('loseOpenProcesses records lost process count so watch health reports proce
   assert.equal(health.run.history,'no_known_gaps');
   assert.equal(health.watch.history,'unknown');
   assert.deepEqual(health.watch.issues,[{reason:'process_exit_lost',eventId:2,at:1000,dropped:null,lostProcesses:1}]);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
+test('a missing reply is withdrawn only once its own turn\'s reply is in the transcript',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'recording-health-recovered-'));const file=join(dir,'evidence.db');const db=openEvidenceStore(file);
+ const line=(type,content,extra={})=>JSON.stringify({type,message:{content,...extra}})+'\n';
+ const early=line('user','one 😀')+line('assistant',[{type:'tool_use',id:'t'}],{stop_reason:'tool_use'})+line('user',[{type:'tool_result',tool_use_id:'t'}]);
+ const reply=line('assistant',[{type:'text',text:'done'}],{stop_reason:'end_turn'});
+ const missing={kind:'final_reply_missing',reason:'final_reply_not_flushed',server_offset:Buffer.byteLength(early),recorded_at_ms:700};
+ const issues=()=>db.captureHealth(sessionId,{since:200,until:800,now:1100}).issues.map(i=>[i.reason,i.serverOffset]);
+ const recover=(text,agentSessionId='sess-1')=>recordRecoveredReplies(db,{sandboxId:'box',agentSessionId,transcript:Buffer.from(text)});
+ try {
+  db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[{...stream,ended_ms:1000}]}});
+  for(const agentSessionId of ['sess-1','sess-2']) recordHookEvents(db,{sandboxId:'box',agentSessionId,events:[missing]});
+  const both=[['final_reply_missing',missing.server_offset],['final_reply_missing',missing.server_offset]];
+  assert.deepEqual(issues(),both);
+  for(const more of ['',line('system'),line('assistant',[{type:'thinking'}]),reply.slice(0,-5),line('user','two')+reply]) {
+   assert.equal(recover(early+more),0,more); assert.deepEqual(issues(),both,more);
+  }
+  // Its own session's reply, after a record that is not a message.
+  assert.equal(recover(early+line('system')+reply+line('user','two')),1);
+  assert.deepEqual(issues(),both.slice(1));
+  assert.equal(recover(early+reply),0);           // said once
+  // The same report sent again does not bring it back.
+  recordHookEvents(db,{sandboxId:'box',agentSessionId:'sess-1',events:[missing]});
+  assert.deepEqual(issues(),both.slice(1));
+  assert.equal(recover(early+reply,'sess-2'),1);
+  assert.deepEqual(issues(),[]);
+  assert.equal(db.captureHealth(sessionId,{since:200,until:800,now:1100}).history,'no_known_gaps');
  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
 });

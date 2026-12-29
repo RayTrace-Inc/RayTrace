@@ -11,7 +11,7 @@ import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
 import { existsSync, readdirSync, realpathSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
-import { join, dirname, resolve, extname, sep } from 'node:path';
+import { basename, join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
 import { codexPromptExchange } from './codex-prompt-event.mjs';
 import { sandboxCopiesToFinalize, stoppedSandboxProjects } from './claude-code-recovery.mjs';
@@ -24,7 +24,7 @@ import { explanationRequest, parseExplanations } from './explanations.mjs';
 import { summaryRequest, parseSummary, resultText, localSummaryRequest, formatLocalSummary, rulesSummaryRequest } from './summaries.mjs';
 import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDescriptions, attributeMarked } from './exec-narrative.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
-import { recordHookEvents, recordLaunchSession } from './hook-events.mjs';
+import { recordHookEvents, recordLaunchSession, recordRecoveredReplies } from './hook-events.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
 import { categoryResolver } from './call-category.mjs';
 import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
@@ -411,7 +411,8 @@ function serially(path, job) {
  * transcript's own session, and ties its processes to them afterwards. */
 function ingestClaudeCode(path, { final, session = null }) {
   serially(path, async () => {
-    const lines = parseTranscript(await readFile(path, 'utf8'));
+    const transcript = await readFile(path);
+    const lines = parseTranscript(transcript.toString('utf8'));
     const rows = exchangesFromTranscript(lines,
       { final, sessionId: session?.id ?? null, sessionStartedAt: session?.startedAt ?? null });
     for (const row of rows) {
@@ -421,7 +422,10 @@ function ingestClaudeCode(path, { final, session = null }) {
     for (const [callId, item] of toolResultsFromTranscript(lines)) {
       db.recordToolResult?.(callId, item, { sessionId });
     }
-    if (session) await attributeLateProcesses(db, session.id);
+    if (session) {
+      recordRecoveredReplies(db, { sandboxId: sandboxIdFromSession(session.id), agentSessionId: basename(path, '.jsonl'), transcript });
+      await attributeLateProcesses(db, session.id);
+    }
   }).catch((error) => console.error(`Claude Code transcript ${path} could not be read: ${error.message}`));
 }
 

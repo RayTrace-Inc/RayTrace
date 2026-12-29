@@ -53,8 +53,8 @@ globalThis.fetch=async (url,init)=>{
   writeFileSync(join(dir,'mode.json'),'{}');
   const count=(name)=>existsSync(join(dir,name))?readFileSync(join(dir,name),'utf8').trim().split('\n').length:0;
   return {dir,state,transcript,
-  /** Runs the hook, then waits for the copy it leaves behind when the reply is not there yet. `late` is written once the hook has returned. */
-  run(event='Stop',{wait=700,said,late}={}) {
+  /** Runs the hook, then waits for the copy it leaves behind when the reply is not there yet. `late` is written, and the server's mode set to `then`, once the hook has returned. */
+  run(event='Stop',{wait=700,said,late,then}={}) {
     const before=count('started.txt');
     const result=spawnSync(process.execPath,['--import',pathToFileURL(preloader).href,hook],{
       input:JSON.stringify({session_id:session,transcript_path:transcript,hook_event_name:event,...(said===undefined?{}:{last_assistant_message:said})}),
@@ -63,6 +63,7 @@ globalThis.fetch=async (url,init)=>{
     assert.equal(result.error,undefined);assert.equal(result.status,0,result.stderr);
     const own=existsSync(join(dir,'calls.jsonl'))?this.calls().at(-1):null;
     if (late) appendFileSync(transcript,late);
+    if (then) this.mode(then);
     const left=event==='Stop'&&own?.note.more===true&&this.offset()===own.note.offset+Buffer.byteLength(own.note.text);
     const until=Date.now()+15000, done=()=>count('started.txt')===before+(left?2:1)&&count('ended.txt')===count('started.txt');
     while(!done()) { assert.ok(Date.now()<until,'the copy left behind did not finish'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20); }
@@ -312,6 +313,7 @@ const toolResult = at('user', { content: [{ type: 'tool_result', tool_use_id: 't
 const finalReply = at('assistant', { id: 'm2', stop_reason: 'end_turn', content: [{ type: 'text', text: 'It is running.' }] }, { requestId: 'r2' });
 const texts = (fixture) => fixture.rows().flatMap((row) => row.response.payload.output)
   .flatMap((item) => item.content ?? []).map((block) => block.text).filter(Boolean);
+const reports = (fixture) => fixture.calls().flatMap((call) => call.note.events ?? []).filter((event) => event.kind === 'final_reply_missing');
 const withFixture = (job) => { const fixture = setup('local'); try { job(fixture); } finally { fixture.close(); } };
 
 test('Stop hook delivers a reply that lands after a plain prompt (#1015)', () => withFixture((fixture) => {
@@ -374,11 +376,14 @@ test('Stop hook finishes at once when Claude Code says the turn has no reply (#1
 
 test('the copy a Stop hook leaves behind steps aside when the next prompt comes first (#1015)', () => withFixture((fixture) => {
   const next = JSON.stringify({ type: 'user', sessionId: session, timestamp: new Date(Date.now() + 60_000).toISOString(), message: { role: 'user', content: 'Next' } }) + '\n';
-  writeFileSync(fixture.transcript, prompt + toolCall + toolResult);
+  const early = prompt + toolCall + toolResult;
+  writeFileSync(fixture.transcript, early);
   const start = Date.now();
   fixture.run('Stop', { late: next, wait: 10_000 });
   assert.ok(Date.now() - start < 8000);
-  assert.deepEqual(fixture.calls().map((call) => call.note.more), [true]);   // nothing of the next turn marked final
+  assert.equal(fixture.received(), early);
+  assert.ok(fixture.calls().every((call) => call.note.more === true));       // nothing of the next turn marked final
+  assert.deepEqual(reports(fixture).map((event) => [event.reason, event.server_offset]), [['final_reply_not_flushed', Buffer.byteLength(early)]]);
 }));
 
 test('a later Stop sends nothing twice after the copy left behind has finished (#1015)', () => withFixture((fixture) => {
@@ -431,4 +436,51 @@ test('Stop hook leaves nothing behind when the final reply is already there (#10
   writeFileSync(fixture.transcript, prompt + finalReply + JSON.stringify({ type: 'progress' }) + '\n');
   assert.equal(fixture.run('Stop', { said: 'It is running.' }), false);
   assert.deepEqual(fixture.calls().map((call) => call.note.more), [false]);
+}));
+
+test('a final reply that never comes is reported once, at the turn\'s last recorded step (#1015)', () => {
+  const t = (seconds) => ({ timestamp: new Date(Date.UTC(2026, 9, 28) + seconds * 1000).toISOString() });
+  const asked = at('user', { content: 'Start server' }, t(1));
+  const called = at('assistant', { id: 'm1', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] }, { requestId: 'r1', ...t(2) });
+  const answered = at('user', { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] }, t(3));
+  const thinking = at('assistant', { id: 'm2', stop_reason: null, content: [{ type: 'thinking', thinking: '...' }] }, { requestId: 'r2', ...t(4) });
+  const cases = [
+    ['a tool result last', asked + called + answered, '', 'final_reply_not_flushed', 2],
+    ['only the prompt', asked, '', 'final_reply_not_flushed', 1],
+    ['thinking last', asked + called + answered + thinking, '', 'final_reply_not_flushed', 2],
+    ['a line never finished', asked + called + answered, '{"type":"assistant","message":{"content":[{"type":"text","text":"half', 'partial_line', 2],
+    ['1 MB of metadata last', asked + called + answered + JSON.stringify({ type: 'progress', data: 'x'.repeat(1_100_000) }) + '\n', '', 'final_reply_not_flushed', 2],
+  ];
+  for (const [name, whole, rest, reason, step] of cases) withFixture((fixture) => {
+    writeFileSync(fixture.transcript, whole + rest);
+    fixture.run('Stop', { wait: 200 });
+    assert.deepEqual(reports(fixture).map((event) => [event.reason, event.server_offset, event.recorded_at_ms]),
+      [[reason, Buffer.byteLength(whole), Date.parse(t(step).timestamp)]], name);
+  });
+});
+
+test('no final reply is reported missing when it came, was not expected, or the turn is not over (#1015)', () => {
+  const noStop = at('assistant', { id: 'm2', content: [{ type: 'text', text: 'It is running.' }] }, { requestId: 'r2' });
+  const cases = [
+    ['late', 'Stop', prompt, { late: finalReply }],
+    ['there already', 'Stop', prompt + finalReply, {}],
+    ['there, with no stop_reason', 'Stop', prompt + noStop, {}],
+    ['a turn with no reply', 'Stop', prompt + toolCall + toolResult, { said: '' }],
+    ['a subagent finishing mid-tool', 'SubagentStop', prompt + toolCall, {}],
+    ['quitting mid-turn', 'SessionEnd', prompt + toolCall + toolResult, {}],
+  ];
+  for (const [name, event, early, options] of cases) withFixture((fixture) => {
+    writeFileSync(fixture.transcript, early);
+    fixture.run(event, { wait: 300, ...options });
+    assert.deepEqual(reports(fixture), [], name);
+  });
+});
+
+test('a missing-reply report that does not get through goes with the next hook that does (#1015)', () => withFixture((fixture) => {
+  writeFileSync(fixture.transcript, prompt + toolCall + toolResult);
+  fixture.run('Stop', { wait: 300, then: { fail: true } });
+  const tried = reports(fixture).length;
+  fixture.mode({});
+  fixture.run('SessionEnd');
+  assert.deepEqual(reports(fixture).slice(tried).map((event) => event.server_offset), [Buffer.byteLength(prompt + toolCall + toolResult)]);
 }));
