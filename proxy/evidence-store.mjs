@@ -813,7 +813,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
         checkpoints.push(...q("SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id NOT LIKE 'facts:%'").all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
-        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','sandbox_out_of_memory','hook_state_reset','final_reply_missing','final_reply_recovered')").all(box).map(r=>JSON.parse(r.payload_json)));
+        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','sandbox_out_of_memory','sandbox_disk_full','sandbox_disk_freed','hook_state_reset','final_reply_missing','final_reply_recovered')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
       // Query persisted turns even when the export selects just one trace.
       const nextRunAt = throughWatchEnd && SANDBOX_ID_RE.test(lookupId) && Number.isFinite(until) && Number.isFinite(since)

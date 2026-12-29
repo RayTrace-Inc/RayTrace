@@ -10,6 +10,14 @@ export function withoutRecovered(events) {
   return events.filter(e=>e.kind!=='final_reply_recovered' && !(e.kind==='final_reply_missing' && recovered.has(key(e))));
 }
 const inWindow = (e, from, to) => Number.isFinite(e.recorded_at_ms)&&e.recorded_at_ms>=from && (e.kind==='collection_gap' && Number.isFinite(e.gap_from_ms) ? e.gap_from_ms : e.recorded_at_ms)<=to;
+/** A full disk is reported once as it fills and once when there is room again, so a
+ * run between the two met a full disk with no event of its own. True when `e`,
+ * the first of them, lasted into from..to. The recording's end closes it too. */
+function diskFullDuring(e, events, from, to) {
+  const over=Math.min(Infinity,...events.filter(o=>(o.kind==='sandbox_disk_freed'||o.kind==='collector_disconnected')
+    && o.source_connection_id===e.source_connection_id && o.source_instance_id===e.source_instance_id && o.recorded_at_ms>=e.recorded_at_ms).map(o=>o.recorded_at_ms));
+  return Number.isFinite(e.recorded_at_ms) && e.recorded_at_ms<=to && over>=from;
+}
 export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false,nextRunAt=null}) {
   const applicable = isSandboxSessionId(sessionId);
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
@@ -63,7 +71,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.some(s=>!s.ended_ms) && latest?.source_instance_id) base.live='not_reporting';
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
-  const markers=scoped.filter(e=>inWindow(e,from,to));
+  const markers=scoped.filter(e=>e.kind==='sandbox_disk_full' ? diskFullDuring(e,scoped,from,to) : e.kind!=='sandbox_disk_freed' && inWindow(e,from,to));
   base.issues=markers.map(e=>{
     const lost=e.kind==='collector_disconnected' && e.lost_processes>0;
     return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='sandbox_out_of_memory'?{memoryLimitBytes:e.memory_limit_bytes??null,exhausted:e.exhausted??null}:{}),...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};

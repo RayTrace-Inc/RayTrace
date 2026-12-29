@@ -201,6 +201,35 @@ class EnvironmentTests(unittest.TestCase):
             collector.environment('--help')
         asked.assert_not_called()
 
+    def test_every_running_sandbox_is_told_once_that_the_disk_is_full_and_once_that_it_is_not(self):
+        def look(mib, at):
+            disk = mock.Mock(f_frsize=4096, f_bavail=mib * 256, f_blocks=7680 * 1024)
+            with mock.patch.object(collector.os, 'statvfs', return_value=disk):
+                self.environments.disk(at)
+            rows = []
+            while not self.writer.rows.empty():
+                connection, when, container, kind, body = self.writer.rows.get()
+                self.assertEqual((when, json.loads(body)['available_bytes']), (at, mib * 1024 ** 2))
+                rows.append((connection, container, kind.removeprefix('sandbox_disk_')))
+            return rows
+        self.assertEqual(look(0, 1), [])   # nobody to tell
+        self.environments.live = {'c1': (self.ONE, {}), 'c2': (self.TWO, {})}
+        self.assertEqual(look(16, 2), [])
+        self.assertEqual(look(15, 3), [('c1', self.ONE, 'full'), ('c2', self.TWO, 'full')])
+        # Hovering around the limit is one full disk, not many.
+        self.assertEqual(look(0, 4) + look(63, 5), [])
+        # One that starts meanwhile is told too; one that ended is not.
+        self.environments.change(False, 'c1', self.ONE, 6)
+        self.environments.live['c3'] = (self.ONE, {})
+        while not self.writer.rows.empty():
+            self.writer.rows.get()
+        self.assertEqual(look(0, 7), [('c3', self.ONE, 'full')])
+        self.assertEqual(look(64, 8), [('c2', self.TWO, 'freed'), ('c3', self.ONE, 'freed')])
+        self.assertEqual(look(64, 9), [])
+        # On a host shared by several customers it would tell each about the others.
+        os.unlink(self.owner)
+        self.assertEqual(look(0, 10), [])
+
     def test_every_running_sandbox_is_told_when_one_starts_or_ends(self):
         self.running = [self.ONE]
         self.environments.change(True, 'c1', self.ONE, 100)

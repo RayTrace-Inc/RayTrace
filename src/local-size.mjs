@@ -108,6 +108,18 @@ export function crowding(running, vm) {
     + 'If it runs out, any of them can be ended. Stop one you do not need: raytrace sandbox stop <name>';
 }
 
+// Below this the disk the VM's sandboxes share is worth a word. A new sandbox is
+// refused at 1 GB, and commands fail at 0 (worker/sandbox/local_disk.py).
+const LOW_DISK = 3 * 1024 * MIB;
+
+/** What to say about the shared disk with `available` bytes left, or null. */
+export function lowDisk(available) {
+  if (!(available < LOW_DISK)) return null;
+  const left = available < 64 * MIB ? 'The disk all local sandboxes share is full: commands that write files will fail.'
+    : `The disk all local sandboxes share has ${available < 1024 * MIB ? `${Math.floor(available / MIB)} MB` : gb(Math.floor(available / MIB))} left.`;
+  return `${left} Delete files you do not need inside a sandbox, or remove one: raytrace sandbox destroy <name>`;
+}
+
 /** limactl's flags for a VM of that size; its --memory is in GiB. */
 export const vmFlags = ({ cpus, memoryMib }) => ['--cpus', String(cpus), '--memory', String(memoryMib / 1024)];
 

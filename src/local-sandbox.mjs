@@ -22,7 +22,7 @@ import { bridgePortOf, portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
-import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, sizeFlags, vmFlags, vmFor } from './local-size.mjs';
+import { crowding, DEFAULT_LOCAL_SIZE, DEFAULT_VM, describeSize, hostLeft, lowDisk, sizeFlags, vmFlags, vmFor } from './local-size.mjs';
 import { maybeStarPrompt } from './star.mjs';
 import { beginResize, endResize, failResize, noteResize, resizeState, settingsAreBack } from './vm-resize.mjs';
 import { SANDBOX_HOME, filePolicyForProject } from './file-policy-enforce.mjs';
@@ -118,7 +118,13 @@ function limactl(args, { input, inherit = false, log = false, check = true } = {
 
 /** A command in the VM as root: projects.py and setup.py run there. */
 export const inVm = (args, options) => limactl(['shell', '--workdir', '/', VM, 'sudo', ...args], options);
-const projects = (args, options) => inVm(['python3', '/opt/raytace/projects.py', ...args], options);
+const projects = (args, options) => {
+  try { return inVm(['python3', '/opt/raytace/projects.py', ...args], options); } catch (error) {
+    // Refused for want of disk space (local_disk.py): its own words, not a failed command's.
+    const refused = /^RayTrace: (The disk all local sandboxes share .*)$/m.exec(error.message);
+    throw refused ? new Error(refused[1], { cause: error }) : error;
+  }
+};
 
 /** Removes the RayTrace VM and every local sandbox in it; false when there was none. */
 export function deleteVm() {
@@ -155,6 +161,14 @@ function warnIfCrowded() {
     const warning = crowding(running.map((box) => box.memory_bytes), vmSize());
     if (warning) say(`Note: ${warning}`);
   } catch { /* the sandbox is up; this is only advice */ }
+}
+
+/** Says so when the disk the sandboxes share is running out. */
+function warnIfDiskLow() {
+  try {
+    const warning = lowDisk(JSON.parse(projects(['disk']).stdout).available_bytes);
+    if (warning) say(`Note: ${warning}`);
+  } catch { /* only advice */ }
 }
 
 /** Every file setup.py installs from (the core/ package too), by path from SOURCE, sorted. */
@@ -600,8 +614,9 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   const repo = connect?.repo ?? (root ? localRepo(root).repo : null);
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
-  projects(['create', id, '--archive', '-', ...sizeFlags(size)], { input: archive });
   try {
+    // In here too: one that failed part-way would stay in the VM, in no list, and keep its space.
+    projects(['create', id, '--archive', '-', '--needs', String(total), ...sizeFlags(size)], { input: archive });
     // Recorded before post-create steps so destroy can find it if cleanup fails.
     save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), size: size ?? DEFAULT_LOCAL_SIZE, ...(repo ? { repo } : {}), ...(agent ? { agent } : {}) } });
     // Before the sandbox starts: that is when the host can make denied project
@@ -636,6 +651,7 @@ export async function create(name, { root, files, allFiles = files, skipped, tot
   say(`\nLocal sandbox ${name} (${id}) is running.${repo ? ` GitHub relay: ${repo}` : ''}`);
   say(`Size: ${describeSize(size ?? DEFAULT_LOCAL_SIZE)}.`);
   warnIfCrowded();
+  warnIfDiskLow();
   say(`${agent ? AGENTS[agent].name : 'Agent'} sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.`);
   say(`Open it:  raytrace connect ${name}${agent ? ` --${agent}` : ''}`);
 }
@@ -669,17 +685,24 @@ export async function branch(parentRef, {
   const childId = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   say(`Branching local sandbox ${childName} from ${parent.name} (${parentId})...`);
-  const resRaw = projects(['branch', childId, ...sizeFlags(size)], {
-    input: JSON.stringify({
-      parent: parentId,
-      workspace_mode: inheritWorkspace ? 'live' : 'empty',
-      inherit_env: Boolean(inheritEnv),
-      auth_mode: inheritAuth ? 'owner_session' : 'fresh',
-      copy_sandbox_token: false,
-      start: false,
-    }),
-  }).stdout;
-  const info = JSON.parse(resRaw.trim().split('\n').at(-1) || '{}');
+  let info;
+  try {
+    const resRaw = projects(['branch', childId, ...sizeFlags(size)], {
+      input: JSON.stringify({
+        parent: parentId,
+        workspace_mode: inheritWorkspace ? 'live' : 'empty',
+        inherit_env: Boolean(inheritEnv),
+        auth_mode: inheritAuth ? 'owner_session' : 'fresh',
+        copy_sandbox_token: false,
+        start: false,
+      }),
+    }).stdout;
+    info = JSON.parse(resRaw.trim().split('\n').at(-1) || '{}');
+  } catch (err) {
+    // A copy that failed part-way would stay in the VM, in no list, and keep its space.
+    rollbackNewSandbox(childId);
+    throw err;
+  }
   const now = new Date().toISOString();
   try {
     save({
@@ -714,6 +737,7 @@ export async function branch(parentRef, {
   if (parentTurnId) say(`  parent turn: ${parentTurnId}`);
   say(`  Connect: raytrace connect ${childName}`);
   warnIfCrowded();
+  warnIfDiskLow();
   return {
     id: childId,
     name: childName,
@@ -780,6 +804,7 @@ export async function start(id) {
   await ensureBridge();
   say(`${box.name} running`);
   warnIfCrowded();
+  warnIfDiskLow();
 }
 
 /**
@@ -957,6 +982,7 @@ export async function shell(id, { agent } = {}) {
   startWithHook(id);
   await ensureBridge();
   const { name } = registry()[id];
+  warnIfDiskLow();
   say(agent ? `Connected to ${name}, starting ${AGENTS[agent].name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.`
     : `Connected to ${name}. Run an agent here (${Object.keys(AGENTS).join(', ')}); exit and relaunch with raytrace connect ${name} --<agent> to start one directly, with RayTrace routing and no approval prompts. The sandbox keeps running.`);
   say(`Its prompts, and only its: ${promptsLink(id)}`);

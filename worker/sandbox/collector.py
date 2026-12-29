@@ -390,6 +390,10 @@ def out_of_memory(container, at, wait=5.0):
 # side by side is recorded only then. On a host shared by several customers it
 # would tell each of them about the others.
 ONE_OWNER = '/etc/raytace/one-owner'
+# What sandboxes can still write to the disk they share. Below FULL a command's
+# write is about to fail; it counts as over once there is ROOM again.
+DISK = '/var/lib/docker'
+FULL, ROOM = 16 * 1024 ** 2, 64 * 1024 ** 2
 MACHINES = {'aarch64': 'arm64', 'x86_64': 'amd64'}
 
 
@@ -434,14 +438,16 @@ def environment(container):
 class Environments(threading.Thread):
     """Records each sandbox's environment as it starts, and again for every
     running one when another starts or ends: a run is slowed by what ran beside
-    it at any time, not only at its launch. On a thread of its own, one change
-    after another: Docker's answers must not hold up reading from gVisor."""
+    it at any time, not only at its launch. Also records when the disk they
+    share filled up, and when there was room again. On a thread of its own, one
+    change after another: Docker's answers must not hold up reading from gVisor."""
     def __init__(self, writer):
         super().__init__(daemon=True)
         self.writer = writer
         self.changes = queue.SimpleQueue()
         self.live = {}      # connection -> (container, its environment)
         self.ended = set()  # containers Docker may still call running for a moment
+        self.full = set()   # connections told that the disk is full
 
     def started(self, connection, container):
         self.changes.put((True, connection, container, int(time.time() * 1000)))
@@ -465,6 +471,7 @@ class Environments(threading.Thread):
             self.live[connection] = (container, environment(container))
         else:
             self.live.pop(connection, None)
+            self.full.discard(connection)
             if not any(container == other for other, _ in self.live.values()):
                 self.ended.add(container)
         together = self.together()
@@ -473,11 +480,31 @@ class Environments(threading.Thread):
                 self.writer.put(other, {'kind': 'sandbox_environment', 'container_id': box, **facts,
                                         'concurrent_sandboxes': together}, at)
 
+    def disk(self, at):
+        """Tells every running sandbox, once, that the disk is full, and once that
+        it no longer is. Whichever filled it, all of them fail to write. Like
+        together(), only where the sandboxes are one person's."""
+        if not self.live or not os.path.exists(ONE_OWNER):
+            return
+        disk = os.statvfs(DISK)
+        left = disk.f_bavail * disk.f_frsize
+        full = left < (ROOM if self.full else FULL)
+        for connection, (box, _) in self.live.items():
+            if full != (connection in self.full):
+                self.writer.put(connection, {'kind': 'sandbox_disk_full' if full else 'sandbox_disk_freed', 'container_id': box,
+                                             'available_bytes': left, 'disk_bytes': disk.f_blocks * disk.f_frsize}, at)
+        self.full = set(self.live) if full else set()
+
     def run(self):
         while True:
-            change = self.changes.get()
             try:
-                self.change(*change)
+                change = self.changes.get(timeout=1)
+            except queue.Empty:
+                change = None
+            try:
+                if change:
+                    self.change(*change)
+                self.disk(int(time.time() * 1000))
             except Exception as error:   # evidence goes on without it
                 print(f'RayTrace collector: sandbox environment not recorded ({error})', flush=True)
 
