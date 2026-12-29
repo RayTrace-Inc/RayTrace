@@ -78,6 +78,18 @@ class Limits:
 DEFAULT_LIMITS = Limits()
 
 
+def limits_of(state):
+    """The limits a sandbox was made with, read back from its container
+    (inspect()), or None when it names none."""
+    host = state.get('HostConfig') or {}
+    cpus, memory = host.get('NanoCpus'), host.get('Memory')
+    if not cpus or not memory:
+        return None
+    tmp = re.search(r'(?:^|,)size=(\d{1,6}[kmg])(?:,|$)', (host.get('Tmpfs') or {}).get('/tmp') or '')
+    return Limits(cpus=f'{cpus / 1e9:.2f}'.rstrip('0').rstrip('.'), memory=f'{memory // 1024 ** 2}m',
+                  pids=host.get('PidsLimit') or DEFAULT_LIMITS.pids, tmp=tmp.group(1) if tmp else DEFAULT_LIMITS.tmp)
+
+
 def image():
     """The image a new sandbox is made from when its caller names none: the
     active release's (core/release.py), or the one setup.py last built here."""
@@ -1056,6 +1068,7 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
       - Optional `transcript` (+ `session`), `files`, `delete`, `hook`, and `guardrails_data`.
       - Carries over parent guardrails (`restricted`, `watched`, `blocked`) whenever `workspace_mode != 'empty'`,
         applied AFTER host-supplied `files`/`delete` overrides.
+      - `limits`: the parent's own when none are given, so a replay runs in the size its original did.
     Returns `{container_id, parent_id, child_id, has_env, auth_files, pause_ms}`."""
     if not re.fullmatch(SANDBOX_ID, parent_sid) or not re.fullmatch(SANDBOX_ID, child_sid):
         raise ValueError('Invalid sandbox ID')
@@ -1092,6 +1105,7 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
 
     parent_state = inspect(parent_sid)
     parent_running = bool(parent_state.get('State', {}).get('Running'))
+    limits = limits or limits_of(parent_state)
     parent_ws = _volume_mount_optional(f'{parent_sid}-workspace') if workspace_mode == 'live' else None
     parent_env = _volume_mount_optional(f'{parent_sid}-env') if inherit_env else None
     use_env = bool(parent_env)
@@ -1544,6 +1558,10 @@ def listing():
             'persistent_volumes': labels.get('io.raytace.storage') == 'volumes-v1',
             'has_env': any(m.get('Destination') == '/opt/env' for m in mounts),
             'size_bytes': d.get('SizeRw', 0), 'fork_of': labels.get(FORK_OF),
+            'cpus': (d.get('HostConfig') or {}).get('NanoCpus', 0) / 1e9 or None,
+            'memory_bytes': (d.get('HostConfig') or {}).get('Memory') or None,
+            # Docker forgets this once the sandbox starts again.
+            'out_of_memory': bool(d['State'].get('OOMKilled')) and not d['State'].get('Running'),
             'parent': labels.get(PARENT),
             'release': labels.get(release.LABEL), 'image': d['Config'].get('Image')})
     return result
@@ -1643,6 +1661,8 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
     parser.add_argument('--archive')
     parser.add_argument('--confirm')
     parser.add_argument('--release', help='create/branch: only from this active release (core/release.py)')
+    parser.add_argument('--cpus', help='create/branch: cores the sandbox may use (branch: the parent\'s when omitted)')
+    parser.add_argument('--memory', help='create/branch: memory it may use, such as 4096m (branch: the parent\'s when omitted)')
     parser.add_argument('--since', type=int, default=0, help='activity: from this epoch ms')
     parser.add_argument('--until', type=int, default=0, help='activity: up to this epoch ms')
     parser.add_argument('--forget-evidence', action='store_true', help='delete: also delete what the collector recorded for it')
@@ -1652,6 +1672,14 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
     opts = parser.parse_args(argv)
     if opts.action in extra_actions and not opts.id:
         return extra_actions[opts.action](opts, None)
+    if (opts.cpus is None) != (opts.memory is None):
+        parser.error('--cpus and --memory go together')
+    try:
+        limits = Limits(cpus=opts.cpus, memory=opts.memory) if opts.cpus is not None else None
+    except ValueError as error:
+        parser.error(str(error))
+    if limits and opts.action not in ('create', 'branch'):
+        parser.error('--cpus and --memory are set when a sandbox is made')
     if opts.action == 'list':
         return print(json.dumps(listing()))
     if opts.action == 'version':
@@ -1666,7 +1694,7 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
         if staged:
             opts.archive = stage_archive(opts.id)
         try:
-            return print(create(opts.id, opts.archive, expect_release=opts.release))
+            return print(create(opts.id, opts.archive, limits=limits, expect_release=opts.release))
         finally:
             if staged:
                 Path(opts.archive).unlink(missing_ok=True)
@@ -1679,6 +1707,7 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
         auth_mode, copy_sandbox_token = _apply_branch_auth_policy(data, branch_auth_policy)
         result = branch(
             data['parent'], opts.id,
+            limits=limits,
             expect_release=opts.release,
             workspace_mode=data.get('workspace_mode', 'live'),
             inherit_env=bool(data.get('inherit_env', True)),

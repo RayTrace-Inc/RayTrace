@@ -1,10 +1,14 @@
+import json
 import os
 import sqlite3
 import struct
 import tempfile
 import threading
+import subprocess
 import unittest
-from collector import decode, fields, init_db
+from unittest import mock
+import collector
+from collector import Writer, decode, fields, init_db
 
 
 def vint(n):
@@ -68,6 +72,83 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(injected.get('raw_withheld'), 'envv')
         self.assertNotIn('evil.js', str(injected))
 
+
+
+class OutOfMemoryTests(unittest.TestCase):
+    BOX = 'c' * 64
+    CLOSED = 1767225600500   # 2026-01-01T00:00:00.500Z
+
+    def docker(self, *answers):
+        shown = [subprocess.CompletedProcess([], 1, '', 'No such container') if a is None
+                 else subprocess.CompletedProcess([], 0, json.dumps(a) + '\n536870912\n', '') for a in answers]
+        patch = mock.patch.object(collector.subprocess, 'run', side_effect=shown)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def ended(self, **state):
+        return {'Running': False, 'ExitCode': 137, 'OOMKilled': False, 'StartedAt': '2025-12-31T23:00:00.123456789Z', **state}
+
+    def test_dockers_word_gives_the_limit(self):
+        self.docker(self.ended(OOMKilled=True))
+        self.assertEqual(collector.out_of_memory(self.BOX, self.CLOSED), 536870912)
+
+    def test_an_ordinary_stop_exits_137_too(self):
+        self.docker(self.ended())
+        self.assertIsNone(collector.out_of_memory(self.BOX, self.CLOSED))
+
+    def test_docker_learning_of_it_late_is_waited_for(self):
+        run = self.docker(self.ended(Running=True), self.ended(OOMKilled=True))
+        with mock.patch.object(collector.time, 'sleep'):
+            self.assertEqual(collector.out_of_memory(self.BOX, self.CLOSED), 536870912)
+        self.assertEqual(run.call_count, 2)
+
+    def test_a_sandbox_already_started_again_is_not_waited_for(self):
+        run = self.docker(self.ended(Running=True, StartedAt='2026-01-01T00:00:02.000000001Z'))
+        self.assertIsNone(collector.out_of_memory(self.BOX, self.CLOSED))
+        self.assertEqual(run.call_count, 1)
+
+    def test_one_that_never_stops_is_given_up_on(self):
+        self.docker(self.ended(Running=True))
+        self.assertIsNone(collector.out_of_memory(self.BOX, self.CLOSED, wait=0))
+
+    def test_no_answer_is_no_claim(self):
+        self.docker(None)
+        self.assertIsNone(collector.out_of_memory(self.BOX, self.CLOSED))
+        with mock.patch.object(collector.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertIsNone(collector.out_of_memory(self.BOX, self.CLOSED))
+
+    def test_only_a_container_id_reaches_docker(self):
+        run = self.docker()
+        for name in ('', 'sandbox', '--help', self.BOX + ' x'):
+            self.assertIsNone(collector.out_of_memory(name, self.CLOSED))
+        run.assert_not_called()
+
+    def test_the_kernel_says_whose_memory_ran_out(self):
+        # Lines a 6.8 kernel wrote for a real sandbox of each kind.
+        scope = f'/system.slice/docker-{self.BOX}.scope'
+        own = f'oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0,oom_memcg={scope},task_memcg={scope},task=exe,pid=1,uid=0'
+        vm = f'oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=x,mems_allowed=0,global_oom,task_memcg={scope},task=exe,pid=1,uid=0'
+        # Another process was ended while this sandbox was the one asking for memory.
+        other = f'oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=docker-{self.BOX}.scope,mems_allowed=0,global_oom,task_memcg=/user.slice,task=systemd,pid=2,uid=1'
+        for lines, expected in (([own], 'sandbox'), ([other, vm], 'machine'), ([vm, own], 'sandbox'), ([other], None), ([], None)):
+            shown = subprocess.CompletedProcess([], 0, '\n'.join(['Linux version', *lines]), '')
+            with mock.patch.object(collector.subprocess, 'run', return_value=shown):
+                self.assertEqual(collector.exhausted(self.BOX, self.CLOSED), expected, lines)
+        with mock.patch.object(collector.subprocess, 'run', side_effect=FileNotFoundError):
+            self.assertIsNone(collector.exhausted(self.BOX, self.CLOSED))
+
+    def test_it_is_written_at_the_closes_time_without_reopening_the_stream(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = init_db(os.path.join(folder, 'runtime.db'))
+            writer = Writer('unused')
+            gone = {'kind': 'collector_disconnected', 'container_id': self.BOX}
+            writer.put('conn', gone, self.CLOSED)
+            writer.put('conn', {'kind': 'sandbox_out_of_memory', 'container_id': self.BOX, 'memory_limit_bytes': 1}, self.CLOSED)
+            writer.write_batch(db, [writer.rows.get(), writer.rows.get()], now=self.CLOSED + 3000)
+            self.assertEqual(db.execute('SELECT kind, received_ms FROM runtime_events ORDER BY id').fetchall(),
+                             [('collector_disconnected', self.CLOSED), ('sandbox_out_of_memory', self.CLOSED)])
+            self.assertEqual(db.execute('SELECT ended_ms FROM capture_streams').fetchall(), [(self.CLOSED,)])
+            db.close()
 
 
 class RuntimeDatabaseTests(unittest.TestCase):

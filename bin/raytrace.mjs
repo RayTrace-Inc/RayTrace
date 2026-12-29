@@ -51,6 +51,9 @@ Sandboxes (cloud or --local):
                                             create a sandbox from the current Git repository
                                             (--model: its agents run on RayTrace's models, billed
                                             to your credit, instead of your own sign-in)
+      --local [--size <size> | --cpus <n> --memory <4g>] [--resize-vm]
+                                            its size on this machine (default 2 cores, 2 GB);
+                                            --resize-vm: agree to restart the VM if it must grow
   raytrace sandbox create --from-master <master> [--empty] [--name <name>]
       [--size small|medium|large] [--env-profile <name>] [--connect [--repo owner/name]]
                                             create a cloud sandbox from a published org master
@@ -66,7 +69,8 @@ Sandboxes (cloud or --local):
                                             --claude, --codex, --gemini, --opencode, or --hermes launches that agent
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
   raytrace sandbox start [id] [--size small|medium|large]
-                                            start a stopped or archived sandbox (optionally resize)
+                                            start a stopped or archived sandbox (optionally resize
+                                            a cloud one)
   raytrace sandbox stop [id]                stop a running sandbox while keeping its files
   raytrace sandbox keep-alive [id]          pause cloud idle auto-stop for 60 minutes
   raytrace sandbox destroy [id] [--yes] [--keep-traces | --delete-logs | --keep-logs]
@@ -313,6 +317,9 @@ if (command === 'sandbox') {
       yes: { type: 'boolean', short: 'y' },
       name: { type: 'string' },
       size: { type: 'string' },
+      cpus: { type: 'string' },
+      memory: { type: 'string' },
+      'resize-vm': { type: 'boolean' },
       local: { type: 'boolean' },
       'delete-logs': { type: 'boolean' },
       'keep-logs': { type: 'boolean' },

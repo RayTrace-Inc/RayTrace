@@ -170,6 +170,30 @@ test('a closing disconnect that lost open processes leaves watch unknown without
  assert.equal(watch.history,'unknown');
  assert.deepEqual(watch.issues,[{reason:'process_exit_lost',eventId:'early',at:900,dropped:null,lostProcesses:2}]);
 });
+test('a sandbox that ran out of memory is the reason its watch ended, never a clean end',()=>{
+ const ranOut=(at,more={})=>({event_id:'oom',kind:'sandbox_out_of_memory',recorded_at_ms:at,source_connection_id:stopped.id,source_instance_id:stopped.collector_id,memory_limit_bytes:512*1024**2,exhausted:'machine',...more});
+ const issue={reason:'sandbox_out_of_memory',eventId:'oom',at:1000,dropped:null,memoryLimitBytes:512*1024**2,exhausted:'machine'};
+ // Its time and the stream's end reach this clock separately, so either can come first.
+ for(const at of [999,1000,1001]) {
+  const health=sample({streams:[stopped],throughWatchEnd:true,events:[closeAt(at),ranOut(at)]});
+  assert.equal(health.run.history,'no_known_gaps');
+  assert.deepEqual(health.watch,{endedAt:1000,history:'unknown',issues:[issue]},String(at));
+ }
+ const both=watchOf([closeAt(1000,{lost_processes:2}),ranOut(1000)]);
+ assert.deepEqual(both.issues.map(i=>i.reason),['process_exit_lost','sandbox_out_of_memory']);
+ // One from an earlier stream belongs to that stream's end, not to this one's.
+ assert.equal(watchOf([closeAt(1000),ranOut(100,{source_connection_id:'before'})]).history,'no_known_gaps');
+});
+test('the store hands an out-of-memory end to recording health',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'recording-health-oom-'));const db=openEvidenceStore(join(dir,'evidence.db'));
+ try {
+  db.saveCaptureProgress({containerId:'box',projectId:sessionId,sourceId:'boot',cursor:5,coverage:{...checkpoint,streams:[{...stream,ended_ms:1000}]}});
+  db.recordCaptureEvent({containerId:'box',projectId:sessionId,raw:{event_id:3,kind:'sandbox_out_of_memory',recorded_at_ms:1000,source_instance_id:'boot',source_connection_id:'conn',memory_limit_bytes:2147483648}});
+  const {watch}=db.captureHealth(sessionId,{since:200,until:800,now:1100,throughWatchEnd:true});
+  assert.equal(watch.history,'unknown');
+  assert.deepEqual(watch.issues,[{reason:'sandbox_out_of_memory',eventId:3,at:1000,dropped:null,memoryLimitBytes:2147483648,exhausted:null}]);
+ }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
 test('loseOpenProcesses records lost process count so watch health reports process_exit_lost',()=>{
  const dir=mkdtempSync(join(tmpdir(),'recording-health-lost-'));const file=join(dir,'evidence.db');const db=openEvidenceStore(file);
  try {

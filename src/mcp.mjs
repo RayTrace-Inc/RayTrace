@@ -24,6 +24,7 @@ import { betaEnds, formatCreditDeadline } from './beta.mjs';
 import { findLima, LIMA_VERSION } from './lima.mjs';
 import { formatAge } from './text-safe.mjs';
 import { windowsWslAdvice } from './windows-wsl.mjs';
+import { describeSize } from './local-size.mjs';
 import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './local-sandbox.mjs';
 import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
@@ -88,7 +89,9 @@ const TOOLS = [
       properties: {
         path: { type: 'string', description: 'A folder inside the Git project to upload; relative paths are resolved against the workspace. Defaults to the open workspace.' },
         name: { type: 'string', description: "The sandbox's name. Defaults to the project folder's name. A local sandbox's name must be unique on this machine: letters, digits, dot, dash and underscore." },
-        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Cloud only: sandbox size (defaults to small, or parent size when creating a child).' },
+        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Sandbox size: small (1 core, 2 GB), medium (2 cores, 4 GB) or large (4 cores, 8 GB). Defaults to small in the cloud, 2 cores and 2 GB for a local sandbox, or the parent size when creating a child.' },
+        cpus: { type: 'number', minimum: 0.5, maximum: 256, description: 'Local only, instead of size: how many cores the sandbox may use.' },
+        memory_gb: { type: 'number', minimum: 0.5, maximum: 1024, description: 'Local only, instead of size: how much memory it may use, in GB. Going over it ends the whole sandbox.' },
         local: { type: 'boolean', description: "Create the sandbox on this machine instead of RayTrace's cloud. Use when the user asks for a local sandbox. The first one sets up a Linux VM (several minutes)." },
         install_lima: { type: 'boolean', description: `With local: download Lima ${LIMA_VERSION} (open source, about 25-40 MB, no admin rights) when it is not installed. Only after the user agrees.` },
         connect: { type: 'boolean', description: 'Open a terminal connected to the new sandbox with a coding agent running in it, once it is ready. Defaults to true.' },
@@ -188,7 +191,7 @@ const TOOLS = [
       properties: {
         parent: refSchema,
         name: { type: 'string', minLength: 1, maxLength: 100, description: 'Optional name for the child sandbox.' },
-        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Cloud sandbox size (defaults to parent size).' },
+        size: { type: 'string', enum: ['small', 'medium', 'large'], description: 'Sandbox size (defaults to parent size).' },
         inherit_workspace: { type: 'boolean', description: 'Clone parent /workspace into the child. Defaults to true.' },
         inherit_env: { type: 'boolean', description: 'Clone parent /opt/env into the child when present. Defaults to true.' },
         inherit_auth: { type: 'boolean', description: 'Copy allowlisted Claude/Codex login files only (cloud: parent owner only). Defaults to false.' },
@@ -336,7 +339,9 @@ function describe(box) {
 function describeLocal(box) {
   const lineage = box.parent_sandbox_id ? `, branched from ${box.parent_sandbox_name || box.parent_sandbox_id.slice(0, 12)}` : '';
   const origin = box.root ? `, from ${box.root}` : '';
-  return `${box.name}  ${box.status}  local, ${formatAge(Date.now() - Date.parse(box.created))} old  (${box.id}${origin}${lineage})`;
+  const size = box.size ? `${describeSize(box.size)}, ` : '';
+  const ended = box.out_of_memory ? ' (ran out of memory)' : '';
+  return `${box.name}  ${box.status}${ended}  local, ${size}${formatAge(Date.now() - Date.parse(box.created))} old  (${box.id}${origin}${lineage})`;
 }
 
 async function listSandboxes() {
@@ -429,7 +434,13 @@ function githubTarget(root, wanted, named) {
   return { repo, ...(here.repo?.toLowerCase() === repo.toLowerCase() ? { commit: here.commit, ref: here.ref } : {}) };
 }
 
-async function createSandbox({ path, name, size, local = false, install_lima: installLima = false, connect = true, agent = 'claude',
+/** The CLI's flags for a local sandbox's size, from the tool's arguments. */
+const localSizeArgs = ({ size, cpus, memoryGb }) => [
+  ...(size !== undefined ? ['--size', size] : []),
+  ...(cpus !== undefined ? ['--cpus', String(cpus)] : []),
+  ...(memoryGb !== undefined ? ['--memory', `${Math.round(memoryGb * 1024)}m`] : [])];
+
+async function createSandbox({ path, name, size, cpus, memory_gb: memoryGb, local = false, install_lima: installLima = false, connect = true, agent = 'claude',
   github: wantGithub = false, github_repo: namedRepo, master, empty = false, parent, inherit,
   inherit_git: inheritGit = 'none', parent_turn_id: parentTurnId, env_profile: envProfile,
   model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd,
@@ -446,7 +457,7 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
       throw new ToolError(error.message);
     }
     return createChildSandbox({
-      parent, name, size, local: isLocalParent,
+      parent, name, size, cpus, memoryGb, local: isLocalParent,
       inheritWorkspace: scopes.workspace, inheritEnv: scopes.env,
       inheritEnvProfile: scopes.secrets, inheritAuth: scopes.auth,
       inheritGit, envProfile, model, modelPolicy, maxModelSpendUsd, parentTurnId, connect, agent,
@@ -458,7 +469,7 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
   if (local && (wantGithub || namedRepo !== undefined)) throw new ToolError('GitHub repositories connect to cloud sandboxes only; leave out github for a local sandbox.');
   if (local && master !== undefined && master !== '') throw new ToolError('Master sandboxes apply to cloud sandboxes only; leave out master for a local sandbox.');
   if (local && envProfile !== undefined && envProfile !== '') throw new ToolError('Env profiles apply to cloud sandboxes only; leave out env_profile for a local sandbox.');
-  if (local && size !== undefined) throw new ToolError('size applies to cloud sandboxes only; leave out size for a local sandbox.');
+  if (!local && (cpus !== undefined || memoryGb !== undefined)) throw new ToolError('cpus and memory_gb apply to local sandboxes only; use size for a cloud sandbox.');
   if (local && (model !== undefined || modelPolicy !== undefined || maxModelSpendUsd !== undefined)) {
     throw new ToolError('RayTrace models run in cloud sandboxes only; leave out model, model_policy and max_model_spend_usd for a local sandbox.');
   }
@@ -466,7 +477,7 @@ async function createSandbox({ path, name, size, local = false, install_lima: in
 
   const modelPayload = local ? {} : mcpModelFields({ model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd });
   const root = empty ? null : await projectRoot(path);
-  if (local) return createLocal(root, name, installLima, connect && agent, step);
+  if (local) return createLocal(root, name, installLima, connect && agent, step, localSizeArgs({ size, cpus, memoryGb }));
   const requestedSize = size ? validateSize(size) : null;
   let github = null;
   if (root) {
@@ -596,7 +607,7 @@ async function waitFor(job, ms, step = () => {}) {
 const output = (job) => readFileSync(job.log, 'utf8').split('\n').filter((line) => line.trim()).join('\n');
 
 /** `agent`: the coding agent to open a terminal with once it is ready, or false for none. */
-async function createLocal(root, name, installLima, agent, step) {
+async function createLocal(root, name, installLima, agent, step, sizing = []) {
   if (process.platform === 'win32') {
     const wsl = windowsWslAdvice();
     throw new ToolError(`No local sandbox was created: native Windows cannot run the local sandbox VM (use a WSL2 Linux distribution or a cloud sandbox). ${wsl.detail} ${wsl.fix}`);
@@ -610,7 +621,7 @@ async function createLocal(root, name, installLima, agent, step) {
       + `Ask the user whether to download Lima ${LIMA_VERSION} (about 25-40 MB, into ~/.raytrace/lima, no admin rights; the first sandbox then also downloads an Ubuntu image). `
       + 'If they agree, call create_sandbox again with local: true and install_lima: true. Or they can install Lima themselves: https://lima-vm.io/docs/installation/');
   }
-  const job = runCli(['sandbox', 'create', '--local', '--name', name, ...(installLima ? ['--yes'] : [])], { cwd: root, name, kind: 'create' });
+  const job = runCli(['sandbox', 'create', '--local', '--name', name, ...sizing, ...(installLima ? ['--yes'] : [])], { cwd: root, name, kind: 'create' });
   jobs.set(name, job);
   step(`Creating local sandbox ${name} from ${root}`);
   if (!(await waitFor(job, CREATE_WAIT_MS, step))) {
@@ -864,14 +875,13 @@ async function sandboxUsage({ id }) {
   return text(lines.join('\n'), data);
 }
 
-async function createChildSandbox({ parent, name, size, local = false, inheritWorkspace = true, inheritEnv = true,
+async function createChildSandbox({ parent, name, size, cpus, memoryGb, local = false, inheritWorkspace = true, inheritEnv = true,
   inheritGit = 'none', inheritEnvProfile = false, inheritAuth = false,
   envProfile, model, modelPolicy, maxModelSpendUsd, parentTurnId, connect = false, agent = 'claude' }) {
   const isLocalParent = Boolean(local || isLocal(parent));
   if (isLocalParent) {
     if (inheritGit && inheritGit !== 'none') throw new ToolError('inherit_git applies to cloud sandboxes only.');
     if (inheritEnvProfile || envProfile) throw new ToolError('Env profiles apply to cloud sandboxes only.');
-    if (size) throw new ToolError('size applies to cloud sandboxes only.');
     if (model !== undefined || modelPolicy !== undefined || maxModelSpendUsd !== undefined) {
       throw new ToolError('RayTrace models run in cloud sandboxes only; leave out model, model_policy and max_model_spend_usd for a local sandbox.');
     }
@@ -882,6 +892,7 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
     const inheritFlag = scopes.length ? scopes.join(',') : 'none';
     const args = ['sandbox', 'create', '--from', localName(parent), '--local', '--inherit', inheritFlag];
     if (name) args.push('--name', name);
+    args.push(...localSizeArgs({ size, cpus, memoryGb }));
     if (parentTurnId) args.push('--parent-turn', parentTurnId);
     const beforeIds = new Set(localSandboxes().sandboxes.map((b) => b.id));
     const result = await localAction(args, name || `${localName(parent)}-branch`, 'branch');
@@ -892,6 +903,7 @@ async function createChildSandbox({ parent, name, size, local = false, inheritWo
     }
     return childBox ? text(result.content[0].text, { sandbox: childBox, local: true, parent_sandbox_id: childBox.parent_sandbox_id, connect: `raytrace connect ${childBox.name}` }) : result;
   }
+  if (cpus !== undefined || memoryGb !== undefined) throw new ToolError('cpus and memory_gb apply to local sandboxes only; use size for a cloud sandbox.');
   cloudId(parent);
   const modelPayload = mcpModelFields({ model, model_policy: modelPolicy, max_model_spend_usd: maxModelSpendUsd }, { branch: true });
   await requireSignIn();

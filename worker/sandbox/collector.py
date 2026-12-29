@@ -11,13 +11,16 @@ keeps what matters of it as a fact and counts the rest, and is never written.
 """
 import argparse
 import base64
+from datetime import datetime
 import ipaddress
 import json
 import os
 import queue
+import re
 import socket
 import sqlite3
 import struct
+import subprocess
 import threading
 import time
 import uuid
@@ -325,6 +328,63 @@ def init_db(path):
     return db
 
 
+def started_ms(stamp):
+    """Docker's StartedAt (RFC 3339, UTC, nanoseconds) as epoch ms; 0 when unreadable."""
+    try:
+        return int(datetime.fromisoformat(str(stamp)[:19] + '+00:00').timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
+def exhausted(container, at):
+    """Whose memory ran out when the kernel ended this sandbox: 'sandbox', its own
+    limit; 'machine', the VM or host every sandbox shares, with this one still
+    within its limit; None when the kernel log does not say. Docker's OOMKilled
+    is true for both."""
+    try:
+        log = subprocess.run(['journalctl', '-k', '-o', 'cat', '--no-pager', '--since', f'@{at // 1000 - 60}'],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    ended = [line for line in log.splitlines() if line.startswith('oom-kill:') and re.search(rf',task_memcg=[^,]*{container}', line)]
+    if not ended:
+        return None
+    return 'machine' if ',global_oom,' in ended[-1] else 'sandbox' if 'CONSTRAINT_MEMCG' in ended[-1] else None
+
+
+def out_of_memory(container, at, wait=5.0):
+    """What a sandbox that was ended for want of memory was allowed, in bytes;
+    None when it ended any other way, or Docker cannot say. `at` is when
+    its stream closed (epoch ms).
+
+    Under gVisor the memory limit covers the whole sandbox, so going over it
+    ends every process at once and gVisor reports no exit for any of them: all
+    the recorder sees is its stream closing, as for a stop. An exit code of 137
+    does not tell them apart (a stop gives it too); Docker's OOMKilled does, but
+    only until the sandbox starts again, so it is read as the stream closes.
+    Docker can learn of the end a moment after the stream does, hence `wait`."""
+    if not re.fullmatch(r'[a-f0-9]{64}', container):
+        return None
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            shown = subprocess.run(['docker', 'inspect', '--type=container', '--format', '{{json .State}}\n{{.HostConfig.Memory}}', container],
+                                   capture_output=True, text=True, timeout=5)
+            if shown.returncode:
+                return None   # removed, not stopped
+            state, limit = shown.stdout.strip().split('\n')
+            state = json.loads(state)
+            if not state.get('Running'):
+                return int(limit) if state.get('OOMKilled') else None
+            if started_ms(state.get('StartedAt')) >= at:
+                return None   # started again already, which cleared it
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.2)
+
+
 class Writer(threading.Thread):
     """Writes runtime_events a batch at a time: one commit for a quarter second
     of events, not one for each. A sandbox's thread only queues its row, so a
@@ -337,8 +397,8 @@ class Writer(threading.Thread):
         self.last_heartbeat = None
         self.capabilities = {'processes': True, 'files': False, 'network': False}
 
-    def put(self, connection, event):
-        now = int(time.time() * 1000)
+    def put(self, connection, event, at=None):
+        now = int(time.time() * 1000) if at is None else at
         event = {**event, 'source_instance_id': self.instance_id, 'source_connection_id': connection, 'received_ms': now}
         self.rows.put((connection, now, event.get('container_id', ''), event['kind'], json.dumps(event)))
 
@@ -497,10 +557,18 @@ def serve(endpoint, database):
             # the sandbox this connection carried (one per sandbox), so a
             # consumer can tell whose open processes will now never report an
             # exit; empty if no event ever arrived.
+            at = int(time.time() * 1000)
             gone = {'kind': 'collector_disconnected', 'container_id': container, 'coverage': 'not_certified'}
             record(gone)
             taken(gone)
             conn.close()
+            # An event of its own, once Docker answers: holding the close back
+            # for it could put the close after a restarted sandbox's first
+            # events, and end processes that are still running. Timed as the close.
+            limit = out_of_memory(container, at)
+            if limit is not None:
+                writer.put(connection, {'kind': 'sandbox_out_of_memory', 'container_id': container, 'memory_limit_bytes': limit,
+                                        'exhausted': exhausted(container, at)}, at)
             slots.release()
     print('RayTrace collector ready: ' + endpoint, flush=True)
     try:

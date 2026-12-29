@@ -176,6 +176,8 @@ def services(root):
     for name, command in [('collector', 'collector.py --socket /run/raytace/events.sock --database /var/lib/raytace/runtime.db'),
                           ('viewer', 'viewer.py'), ('dns', 'dns_forwarder.py')]:
         # The resolver is what sandboxes resolve names with: it comes back whatever ended it.
+        # OOMScoreAdjust: when the VM itself runs out of memory, the kernel ends a
+        # sandbox, not the recorder every other sandbox depends on.
         unit = f'''[Unit]
 Description=RayTrace {name}
 After=network.target{' docker.service' if name == 'dns' else ''}
@@ -183,6 +185,7 @@ After=network.target{' docker.service' if name == 'dns' else ''}
 ExecStart=/usr/bin/python3 {root}/{command}
 Restart={'always' if name == 'dns' else 'on-failure'}
 RestartSec=2
+OOMScoreAdjust=-900
 UMask=0077
 RuntimeDirectory=raytace
 RuntimeDirectoryPreserve=yes

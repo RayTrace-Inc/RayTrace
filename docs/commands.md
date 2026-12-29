@@ -78,7 +78,8 @@ Create, derive, inspect, and manage isolated gVisor sandboxes locally (`--local`
 
 ```sh
 # From the current Git repository (cloud or local)
-raytrace sandbox create [--local [--agent <name>]] [--name <name>] [--size small|medium|large] \
+raytrace sandbox create [--local [--agent <name>]] [--name <name>] \
+  [--size small|medium|large | --cpus <n> --memory <amount>] [--resize-vm] \
   [--env-profile <name>] [--connect [--repo owner/name]] [--yes] \
   [--model <id> [--model-policy pinned|catalog] [--max-model-spend <usd>|none]]
 
@@ -94,9 +95,27 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
   [--model <id>|none] [--model-policy pinned|catalog] [--max-model-spend <usd>|none]
 ```
 
-Cloud-only options include `--size`, `--env-profile`, `--inherit-git` and managed models. Use `--from-master` for a published toolchain and `--from` for a parent sandbox. On cloud, all three creation paths accept the [model options](#models-and-spend).
+Cloud-only options include `--env-profile`, `--inherit-git` and managed models. Use `--from-master` for a published toolchain and `--from` for a parent sandbox. On cloud, all three creation paths accept the [model options](#models-and-spend).
 
 For local creation from a project, `--agent <name>` selects an agent. Run `raytrace sandbox shell [id] [--local] [--agent <name>]` to launch one in an existing sandbox. Names are `claude`, `codex`, `gemini`, `opencode`, and `hermes`. Agent shortcuts can run without approval prompts. Use a plain shell if you want to launch the agent yourself.
+
+### Size of a local sandbox
+
+| Option | Cores | Memory |
+|---|---|---|
+| none | 2 | 2 GB |
+| `--size small` | 1 | 2 GB |
+| `--size medium` | 2 | 4 GB |
+| `--size large` | 4 | 8 GB |
+| `--cpus <n>`, `--memory <amount>` | from 0.5, such as `1.5` | from `512m`, such as `3g` |
+
+- `--cpus`, `--memory` and `--resize-vm` are for local sandboxes only. A child gets its parent's size unless you name another.
+- **Going over the memory limit ends the whole sandbox,** including servers that were healthy. `raytrace sandbox list --local` then shows `ran out of memory` until you start it again, and the run's recording health says so.
+- Limits are not reservations. Sandboxes that run at the same time can together use more memory than the VM has, and then any of them can be ended while within its own limit. RayTrace warns when that is possible; recording health says which of the two happened.
+- All local sandboxes share one VM, 4 cores and 4 GB to begin with. A size that needs more makes the VM larger and restarts it. If sandboxes are running, RayTrace asks first, or stops with an error when it cannot ask; `--resize-vm` agrees ahead of time. The VM is never made smaller.
+- A size that would leave this machine less than 4 GB is refused, unless it fits in the VM's original 4 GB.
+- The size is fixed when the sandbox is created. For another size, branch it.
+- `nproc` prints at least 2 inside a sandbox, even with 1 core. The limit still applies.
 
 ### `--inherit` scopes (when using `--from <parent-id>`)
 
