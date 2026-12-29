@@ -7,6 +7,45 @@ import { once } from 'node:events';
 import { routeRequest } from './providers.mjs';
 const exec = promisify(execFile);
 
+const WINDOWS_RUNTIME_ENV_KEYS = new Set([
+  'systemroot', 'windir', 'pathext', 'comspec', 'appdata', 'localappdata', 'userprofile', 'temp', 'tmp',
+]);
+
+/** Minimal environment for the isolated execution child, preserving only
+ * the Windows runtime variables needed to launch subprocesses on `win32`. */
+export function executionChildEnv(home, sourceEnv = process.env, platform = process.platform) {
+  const env = { PATH: sourceEnv.PATH, HOME: home, CODEX_HOME: home, TMPDIR: home };
+  if (platform === 'win32') {
+    for (const [key, value] of Object.entries(sourceEnv)) {
+      if (value !== undefined && WINDOWS_RUNTIME_ENV_KEYS.has(key.toLowerCase())) {
+        env[key] = value;
+      }
+    }
+  }
+  return env;
+}
+
+/** Terminate a spawned process tree across POSIX (negative PID group kill)
+ * and Windows (`taskkill /T /F`, falling back to `child.kill()`). */
+export function terminateProcessTree(child, signal = 'SIGTERM', {
+  platform = process.platform,
+  kill = (pid, sig) => process.kill(pid, sig),
+  runTaskkill = (pid, onError) => {
+    execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, (error) => {
+      if (error && onError) onError(error);
+    });
+  },
+} = {}) {
+  if (!child?.pid) return;
+  if (platform === 'win32') {
+    runTaskkill(child.pid, () => {
+      try { child.kill?.(); } catch { /* already exited */ }
+    });
+    return;
+  }
+  try { kill(-child.pid, signal); } catch { /* already exited */ }
+}
+
 export async function copyWorkspace(source, destination) {
   const root = await realpath(source);
   const { stdout } = await exec('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, maxBuffer: 10_000_000 });
@@ -35,8 +74,13 @@ export async function executeSequence(job, payload, routing, source, root, signa
   let requests = 0; let child; let stopped = false; let outputSize = 0;
   const stop = () => {
     stopped = true;
-    if (child?.pid) { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already exited */ }
-      const force = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* exited */ } }, 1500); force.unref(); }
+    if (child?.pid) {
+      terminateProcessTree(child, 'SIGTERM');
+      if (process.platform !== 'win32') {
+        const force = setTimeout(() => { terminateProcessTree(child, 'SIGKILL'); }, 1500);
+        force.unref();
+      }
+    }
   };
   const deadline = AbortSignal.timeout(180_000);
   const controller = AbortSignal.any([signal, deadline]);
@@ -67,7 +111,7 @@ export async function executeSequence(job, payload, routing, source, root, signa
       'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--skip-git-repo-check', '--sandbox', 'workspace-write', '--json', '--cd', workspace, '--model', job.model, '-'];
     const context = JSON.stringify({ instructions: payload.instructions, input: payload.input }, null, 2).split(source).join(workspace);
     const prompt = `Continue the user's task from the supplied edited conversation context, before the next model decision. Use your available tools in this workspace. The original selected action has not been supplied: decide what to do next. Work only in this copy. Do not publish, send messages, or perform external side effects. Dependencies may be absent. If blocked, explain and stop.\n\n${context}`;
-    child = spawn('codex', args, { cwd: workspace, detached: true, env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, TMPDIR: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+    child = spawn('codex', args, { cwd: workspace, detached: process.platform !== 'win32', env: executionChildEnv(home), stdio: ['pipe', 'pipe', 'pipe'] });
     controller.addEventListener('abort', stop, { once: true });
     if (controller.aborted) stop();
     let pending = ''; let stderr = '';
