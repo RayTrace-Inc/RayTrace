@@ -35,6 +35,10 @@ const parseJsonSafe = (raw) => (!raw || typeof raw === 'object' ? (raw ?? null) 
 /** A step is the exchange plus the output slot inside it, exactly as #230 keys it. */
 const stepKey = (exchangeId, outputIndex) => `${exchangeId}\0${outputIndex}`;
 
+// A tool result in the prompt links back to the proposing exchange, which
+// can belong to an earlier turn. Only model outputs define new steps.
+const isModelOutput = (ev) => ev.title === 'Model answer' || ev.title?.startsWith('Tool call:');
+
 /** Every step a trace recorded: its tool calls and the model items beside them. */
 export function stepsOf(trace) {
   const steps = new Map();
@@ -43,7 +47,7 @@ export function stepsOf(trace) {
     steps.set(stepKey(exchangeId, outputIndex), { exchangeId, outputIndex });
   };
   for (const v of trace.callVerifications ?? []) add(v.exchange_id, v.output_index ?? 0);
-  for (const ev of trace.events ?? []) add(ev.exchange_id, ev.output_index ?? 0);
+  for (const ev of trace.events ?? []) if (isModelOutput(ev)) add(ev.exchange_id, ev.output_index ?? 0);
   return [...steps.values()];
 }
 
@@ -54,7 +58,7 @@ function extractCallDetails(trace) {
   for (const ev of trace.events ?? []) {
     const raw = parseJsonSafe(ev.raw);
     if (!raw) continue;
-    if ((ev.title === 'Model answer' || ev.title?.startsWith('Tool call:')) && ev.exchange_id) {
+    if (isModelOutput(ev) && ev.exchange_id) {
       const texts = [...new Set(collectTextParts(raw))];
       if (texts.length) {
         const joined = texts.join('\n');
@@ -223,18 +227,13 @@ async function loadLabeled({ since = null, provider = null } = {}, deps = {}) {
   };
 }
 
-/** Groups label rows under the trace they belong to, so a trace can be built
- * with its own labels and nothing else. */
+/** Use the same steps for assigning labels as for querying them. */
 function labelsByExchange(traces) {
   const traceByExchange = new Map();
-  const add = (trace, exchangeId) => { if (exchangeId && !traceByExchange.has(exchangeId)) traceByExchange.set(exchangeId, trace); };
   for (const trace of traces) {
-    // A call verification is the strongest link, so it goes first.
-    for (const v of trace.callVerifications ?? []) add(trace, v.exchange_id);
-    // A final answer with no tool call still has events, and that is where the
-    // claim labels for a message step live. Without this its rows are dropped.
-    for (const step of stepsOf(trace)) add(trace, step.exchangeId);
-    for (const ev of trace.events ?? []) add(trace, ev.exchange_id);
+    for (const { exchangeId } of stepsOf(trace)) {
+      if (!traceByExchange.has(exchangeId)) traceByExchange.set(exchangeId, trace);
+    }
   }
   return traceByExchange;
 }

@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import {
   buildDatasetCard, buildEvalRecords, effectiveByStep, evalExportCommand,
   evalRunCommand, scoreLabels, stepsOf,
@@ -42,6 +43,50 @@ const label = (over) => ({
 test('stepsOf finds every step of a trace once, tool calls and messages alike', () => {
   const steps = stepsOf(fixtureTrace());
   assert.deepEqual(steps.map((s) => [s.exchangeId, s.outputIndex]), [['ex_1', 0], ['ex_1', 1]]);
+});
+
+test('stepsOf ignores a tool result pointing back to a previous turn', () => {
+  const trace = fixtureTrace();
+  trace.events.unshift({ title: 'Tool result: Bash', exchange_id: 'earlier', output_index: 1 });
+  assert.deepEqual(stepsOf(trace).map((step) => step.exchangeId), ['ex_1', 'ex_1']);
+});
+
+test('eval keeps a tool label on the model that proposed the call when a later turn repeats its result', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'raytrace-eval-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, 'evidence.db');
+  const store = openEvidenceStore(dbPath);
+  const prompt = { type: 'message', role: 'user', content: 'Run the tests' };
+  const call = { type: 'function_call', name: 'Bash', call_id: 'c1', arguments: '{"command":"npm test"}' };
+  const result = { type: 'function_call_output', call_id: 'c1', output: 'ok' };
+  const answer = { type: 'message', role: 'assistant', content: 'Tests passed.' };
+  function record(index, model, input, output) {
+    const timestamp = new Date(Date.UTC(2026, 11, 1, 10, 0, index)).toISOString();
+    store.recordExchange({
+      span_id: `ex${index}`, session_id: 'eval-session', provider: 'openai',
+      timestamp, completed_at: timestamp, route: '/v1/responses', method: 'POST',
+      request: { payload: { model, input } }, response: { status: 200, payload: { output } },
+    });
+  }
+  try {
+    record(1, 'first', [prompt], [call]);
+    record(2, 'first', [prompt, call, result], [answer]);
+    record(3, 'second', [prompt, call, result, answer, { ...prompt, content: 'Summarize' }], [answer]);
+    store.setEvalLabel({ exchangeId: 'ex1', outputIndex: 0, callId: 'c1', label: 'verified', source: 'human', setBy: 'fixture' });
+  } finally { store.close(); }
+
+  const deps = { dbPath, env: {}, stdout: { write() {} } };
+  const records = await evalExportCommand({}, deps);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].model, 'first');
+  assert.equal(records[0].step_kind, 'tool_call');
+  assert.deepEqual(records[0].call.arguments, { command: 'npm test' });
+  const score = await evalRunCommand({ by: 'model' }, deps);
+  assert.deepEqual(score.breakdown.map((group) => [group.model, group.counts.verified]), [['first', 1]]);
+
+  const later = { since: '2026-12-01T10:00:03Z' };
+  assert.deepEqual(await evalExportCommand(later, deps), []);
+  assert.equal((await evalRunCommand(later, deps)).steps, 0);
 });
 
 test('a person\'s label wins over the automatic one and is marked overridden', () => {
