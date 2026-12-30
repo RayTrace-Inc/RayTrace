@@ -323,6 +323,7 @@ export async function exportSandboxEvidence({
   agentHomes = [],
   workspaceSlug = '-workspace',
   expectedSessionIds = null,
+  watchEndIds = [],
   expectedSessionCount = null,
   expectedLaunchIds = null,
   reconciledSessionIds = null,
@@ -385,6 +386,7 @@ export async function exportSandboxEvidence({
       status: 'running',
     }],
     recordCapture: (row) => db.recordCaptureEvent(row),
+    watchEndIds: new Set(watchEndIds),
     loadCheckpoint: (container, source) => {
       const { cursor, corrupt } = db.readCheckpoint(container, source);
       if (corrupt) {

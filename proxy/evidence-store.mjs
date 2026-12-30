@@ -775,14 +775,19 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         const previous=q('SELECT body_json FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id=?').get(containerId,sourceId);
         const before=previous?JSON.parse(previous.body_json):{};
         coverage={...coverage,forwarded_through_ms:Math.max(before.forwarded_through_ms??0,coverage?.forwarded_through_ms??0)||null};
+        const sourceForwarded = Math.max(before.source_forwarded_through_ms ?? 0, coverage.source_forwarded_through_ms ?? 0);
+        if (sourceForwarded) coverage.source_forwarded_through_ms = sourceForwarded;
         for (const reported of coverage?.streams ?? []) {
           const id=`${containerId}:${reported.collector_id}:${reported.id}`;
           const saved=fromJson(q('SELECT body_json FROM runtime_capture_streams WHERE id=?').get(id)?.body_json);
           // Each poll converts a stream's times with the clock estimate of that moment.
           // Once it has ended they are history: a later estimate must not move them.
           // All three stay together, since an ended stream's heartbeat is its end.
+          const sourceHeartbeat = Math.max(saved?.source_open_heartbeat_ms ?? 0,
+            reported.source_ended_ms === null ? reported.source_heartbeat_ms ?? 0 : 0);
           const stream=saved?.ended_ms!=null && saved.clock_measured
             ? {...reported,started_ms:saved.started_ms,ended_ms:saved.ended_ms,heartbeat_ms:saved.heartbeat_ms,clock_measured:true} : reported;
+          if (sourceHeartbeat) stream.source_open_heartbeat_ms = sourceHeartbeat;
           q(`INSERT INTO runtime_capture_streams VALUES(?,?,?)
           ON CONFLICT(id) DO UPDATE SET body_json=excluded.body_json`).run(id, containerId, JSON.stringify({...stream,session_id:projectId}));
         }
@@ -812,8 +817,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const streams=[], checkpoints=[], events=[];
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
-        checkpoints.push(...q("SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id NOT LIKE 'facts:%'").all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor})));
-        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','sandbox_out_of_memory','sandbox_disk_full','sandbox_disk_freed','hook_state_reset','final_reply_missing','final_reply_recovered')").all(box).map(r=>JSON.parse(r.payload_json)));
+        checkpoints.push(...q("SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id NOT LIKE 'facts:%'").all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor,container_id:box})));
+        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','sandbox_out_of_memory','sandbox_disk_full','sandbox_disk_freed','hook_state_reset','final_reply_missing','final_reply_recovered','watch_ended')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
       // Query persisted turns even when the export selects just one trace.
       const nextRunAt = throughWatchEnd && SANDBOX_ID_RE.test(lookupId) && Number.isFinite(until) && Number.isFinite(since)

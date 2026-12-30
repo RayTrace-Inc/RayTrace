@@ -74,6 +74,14 @@ finally:
     sbx.terminate()
 ```
 
+After the last agent run, keep the sandbox running for the observation period.
+Then call `rt.end_watch()` before `rt.pull_evidence_db(...)` and before stopping
+the sandbox. The recorded marker establishes the watch end. The adapter waits up
+to about ten seconds for a later recorder heartbeat to confirm coverage. If
+recording did not cover the marker, the watch remains unknown. Endpoint health
+requires its own evidence.
+
+
 ## Exporting evidence
 
 **"Complete" means the download got everything that was recorded. It does not mean the recorder saw

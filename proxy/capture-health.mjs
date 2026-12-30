@@ -18,6 +18,60 @@ function diskFullDuring(e, events, from, to) {
     && o.source_connection_id===e.source_connection_id && o.source_instance_id===e.source_instance_id && o.recorded_at_ms>=e.recorded_at_ms).map(o=>o.recorded_at_ms));
   return Number.isFinite(e.recorded_at_ms) && e.recorded_at_ms<=to && over>=from;
 }
+// For an adapter marker, timestamps from its collector are comparable even
+// if later exports use a different offset to translate that collector's clock.
+function adapterWatch({ streams, checkpoints, events, finish, nextRunAt }) {
+  const seen = new Set();
+  const markers = events.filter(e => e.kind === 'watch_ended')
+    .sort((a, b) => a.event_id - b.event_id);
+  for (const marker of markers) {
+    if (seen.has(marker.watch_end_id)) continue;
+    seen.add(marker.watch_end_id);
+    const end = marker.recorded_at_ms;
+    const rawEnd = marker.received_ms;
+    if (!Number.isFinite(end) || !Number.isFinite(rawEnd) || end <= finish
+      || (Number.isFinite(nextRunAt) && end >= nextRunAt)) continue;
+    const rawFinish = rawEnd - (end - finish);
+    const stream = streams.find(s => s.container_id === marker.container_id
+      && s.id === marker.source_connection_id && s.collector_id === marker.source_instance_id);
+    if (!stream || !Number.isFinite(stream.source_started_ms) || stream.source_started_ms > rawFinish
+      || (stream.source_ended_ms !== null && !(stream.source_ended_ms > rawEnd))) continue;
+    const onStream = e => e.container_id === marker.container_id
+      && e.source_connection_id === marker.source_connection_id && e.source_instance_id === marker.source_instance_id;
+    if (events.some(e => onStream(e) && e.kind === 'collector_disconnected' && e.received_ms <= rawEnd)) continue;
+
+    const gaps = events.filter(e => onStream(e) && GAP_KINDS.includes(e.kind)
+      && Number.isFinite(e.received_ms) && e.received_ms > rawFinish
+      && (e.gap_from_ms_source ?? e.received_ms) <= rawEnd);
+    if (gaps.length) return { endedAt: end, history: 'gaps_detected', issues: gaps.map(e => ({
+      reason: e.kind, eventId: e.event_id, at: e.recorded_at_ms, dropped: e.dropped_delta ?? null,
+    })) };
+
+    // A restart or overlapping stream is ambiguous. The marker itself is
+    // still useful, but only one continuous stream can establish clean coverage.
+    const overlapping = streams.some(s => s !== stream && (s.container_id !== marker.container_id
+      ? s.started_ms <= end && (s.ended_ms ?? Infinity) >= finish
+      : s.collector_id !== stream.collector_id || !Number.isFinite(s.source_started_ms)
+        || (s.source_started_ms <= rawEnd && (s.source_ended_ms ?? Infinity) >= rawFinish)));
+    const uncertainEvents = events.some(e => {
+      if (!GAP_KINDS.includes(e.kind) && !['sandbox_disk_full', 'sandbox_out_of_memory'].includes(e.kind)) return false;
+      if (!onStream(e)) return !Number.isFinite(e.recorded_at_ms) || inWindow(e, finish + 1, end);
+      if (!Number.isFinite(e.received_ms)) return true;
+      if (e.kind === 'sandbox_disk_full') {
+        return e.received_ms <= rawEnd && !events.some(other => onStream(other)
+          && other.kind === 'sandbox_disk_freed' && other.received_ms >= e.received_ms && other.received_ms <= rawFinish);
+      }
+      return e.received_ms > rawFinish && (e.gap_from_ms_source ?? e.received_ms) <= rawEnd;
+    });
+    const readThrough = checkpoints.some(c => c.container_id === marker.container_id
+      && c.source_instance_id === marker.source_instance_id && c.cursor >= marker.event_id
+      && c.source_forwarded_through_ms > rawEnd);
+    const covered = stream.source_open_heartbeat_ms > rawEnd && readThrough && !overlapping && !uncertainEvents;
+    return { endedAt: end, history: covered ? 'no_known_gaps' : 'unknown', issues: [] };
+  }
+  return null;
+}
+
 export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],since,until,now=Date.now(),throughWatchEnd=false,nextRunAt=null}) {
   const applicable = isSandboxSessionId(sessionId);
   const base={live:applicable?'unknown':'not_applicable',history:applicable?'unknown':'not_applicable',issues:[],lastHeartbeatAt:null,checkedAt:now,scope:'Selected recorded events; completeness is not certified'};
@@ -27,6 +81,9 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   if(throughWatchEnd) {
     const interval = {sessionId,streams,checkpoints,events:scoped,now};
     const run = captureHealth({...interval,since,until});
+    const explicit = Number.isFinite(from) && Number.isFinite(to) && from <= to
+      ? adapterWatch({streams,checkpoints,events:scoped,finish:to,nextRunAt}) : null;
+    if (explicit) return {...run,run:{history:run.history},watch:explicit,checkedInterval:{from,until:explicit.endedAt}};
     // Only streams observing this finish can establish its watch. A later
     // restart in the same project must never extend a previous recording.
     const active=streams.filter(s=>s.started_ms<=to && (s.ended_ms??Infinity)>=to);
@@ -71,7 +128,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.some(s=>!s.ended_ms) && latest?.source_instance_id) base.live='not_reporting';
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
-  const markers=scoped.filter(e=>e.kind==='sandbox_disk_full' ? diskFullDuring(e,scoped,from,to) : e.kind!=='sandbox_disk_freed' && inWindow(e,from,to));
+  const markers=scoped.filter(e=>e.kind==='watch_ended' ? false : e.kind==='sandbox_disk_full' ? diskFullDuring(e,scoped,from,to) : e.kind!=='sandbox_disk_freed' && inWindow(e,from,to));
   base.issues=markers.map(e=>{
     const lost=e.kind==='collector_disconnected' && e.lost_processes>0;
     return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='sandbox_out_of_memory'?{memoryLimitBytes:e.memory_limit_bytes??null,exhausted:e.exhausted??null}:{}),...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};

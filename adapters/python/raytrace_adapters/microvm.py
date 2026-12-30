@@ -180,6 +180,7 @@ class RayTraceSandbox:
         self._exec_before_claude: bool = False
         self._first_claude_launch_ms: int | None = None
         self._session_started_ms: int = int(time.time() * 1000)
+        self._watch_end_ids: list[str] = []
         self.last_export_status: dict[str, Any] | None = None
         self._api_token: str | None = None
         self._sandbox_token: str | None = None
@@ -863,6 +864,52 @@ PY
             if found:
                 self._setup_session_ids.update(found - self._expected_claude_session_ids)
 
+    def end_watch(self) -> None:
+        """Record the end of an adapter watch while its sandbox is still running.
+
+        Call after the observation period and before pulling evidence. A later
+        heartbeat can confirm coverage, but the recorder's marker is the end.
+        """
+        with self._setup_lock:
+            if not self._dashboard_enabled:
+                raise RuntimeError("Call enable_dashboard_capture() before ending a watch")
+            marker = uuid.uuid4().hex
+            result = self._exec(f"exec /bin/true raytrace-watch-end {marker}", call_id=None,
+                                cwd=None, env=None, user=None, timeout=15, session_only=True)
+            if result.exit_code != 0:
+                raise RuntimeError(f"end_watch command failed (rc={result.exit_code})")
+            self._watch_end_ids.append(marker)
+            # Read only the recorder's original timestamps, outside the workload.
+            # A timeout leaves the marker usable but cannot certify coverage.
+            self.transport.run_host(f"""
+python3 - <<'PYWATCH'
+import sqlite3
+import time
+
+deadline = time.monotonic() + 10
+with sqlite3.connect('file:{DB_PATH}?mode=ro', uri=True, timeout=0.2) as db:
+    while time.monotonic() < deadline:
+        try:
+            row = db.execute('''
+                SELECT e.received_ms, s.heartbeat_ms
+                FROM runtime_events e
+                LEFT JOIN capture_streams s
+                  ON s.container_id = e.container_id
+                 AND s.id = json_extract(e.body, '$.source_connection_id')
+                 AND s.collector_id = json_extract(e.body, '$.source_instance_id')
+                 AND s.ended_ms IS NULL
+                WHERE e.container_id = ? AND e.kind = 'exec_succeeded'
+                  AND json_extract(e.body, '$.argv') = ?
+                ORDER BY e.id LIMIT 1
+            ''', ({self.container_id!r}, {json.dumps(['/bin/true', 'raytrace-watch-end', marker], separators=(',', ':'))!r})).fetchone()
+            if row and row[1] is not None and row[1] > row[0]:
+                break
+        except sqlite3.OperationalError:
+            pass
+        time.sleep(0.2)
+PYWATCH
+""", as_root=True, timeout=15)
+
     def pull_evidence_db(
         self,
         dest_dir: Path | str,
@@ -927,6 +974,7 @@ PY
                 else sorted(self._setup_session_ids - self._expected_claude_session_ids)
             )
             tracked_launches = [dict(rec) for rec in self._claude_launches]
+            watch_end_ids = json.dumps(self._watch_end_ids)
             session_started_ms = int(self._first_claude_launch_ms or self._session_started_ms)
         expected_count = (
             int(expected_session_count)
@@ -969,6 +1017,7 @@ const status = await exportSandboxEvidence({{
   agentHomes: {agent_homes_json},
   workspaceSlug: {workspace_slug!r},
   expectedSessionIds: {expected_sids_js},
+  watchEndIds: {watch_end_ids},
   expectedSessionCount: {expected_count_js},
   expectedLaunchIds: {expected_launch_ids_js},
   setupSessionIds: {setup_sids_js},
