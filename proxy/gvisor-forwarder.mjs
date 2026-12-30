@@ -202,9 +202,12 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
     .sort((a, b) => Number(a.event_id) - Number(b.event_id));
 
   for (const sourceEvent of ordered) {
-    let event=clock.measured && Number.isFinite(sourceEvent.received_ms) ? {...sourceEvent,
-      recorded_at_ms:Math.round(sourceEvent.received_ms-clock.offsetMs),
-      ...(Number.isFinite(sourceEvent.gap_from_ms)?{gap_from_ms:Math.round(sourceEvent.gap_from_ms-clock.offsetMs),gap_from_ms_source:sourceEvent.gap_from_ms}:{})} : sourceEvent;
+    const gapStart = sourceEvent.gap_from_ms;
+    let event = Number.isFinite(gapStart) ? { ...sourceEvent, gap_from_ms_source: gapStart } : sourceEvent;
+    if (clock.measured && Number.isFinite(sourceEvent.received_ms)) {
+      event = { ...event, recorded_at_ms: Math.round(sourceEvent.received_ms - clock.offsetMs),
+        ...(Number.isFinite(gapStart) && { gap_from_ms: Math.round(gapStart - clock.offsetMs) }) };
+    }
     const previousLive = new Map(tracker.live);
     const restoreLive = () => { tracker.live.clear(); for (const [pid,entry] of previousLive) tracker.live.set(pid,entry); };
     let failed = false;

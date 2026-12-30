@@ -68,6 +68,16 @@ test('source gaps at the boundary count and later gaps stay outside the watch', 
   assert.equal(read({ events: [marker, { ...gap, kind: 'collector_disconnected', received_ms: 1050 }] }).watch.endedAt, null);
 });
 
+test('a gap spanning the marker keeps its source start when the clock is unavailable', async () => {
+  const raw = { ...origin, kind: 'collection_gap', event_id: 5, received_ms: 1070,
+    gap_from_ms: 1050, dropped_delta: 1 };
+  const recorded = [];
+  await processEvents([raw], { sessionId, tracker: new SandboxTracker(), clock: { measured: false },
+    recordCapture: ({ raw }) => recorded.push(raw) });
+  assert.equal(recorded[0].gap_from_ms_source, 1050);
+  assert.equal(read({ events: [marker, ...recorded] }).watch.history, 'gaps_detected');
+});
+
 test('persisted marker and source watermarks survive another poll and clock change', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rt-adapter-watch-'));
   const db = openEvidenceStore(join(dir, 'evidence.db'));
