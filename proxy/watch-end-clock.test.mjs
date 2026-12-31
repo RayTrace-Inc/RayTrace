@@ -83,3 +83,13 @@ test('without a watch end to place, an unreadable clock is not retried or report
   const { reads, reasons } = await exportWith([false], []);
   assert.deepEqual([reads, reasons], [1, []]);
 }));
+
+test('a retry without watchEndIds still retries the clock and places a saved watch end', () => withSandbox(async ({ mark, exportWith }) => {
+  mark(ID, 40_000);
+  const failed = await exportWith([false]);
+  assert.deepEqual(failed.reasons, ['watch_end_clock_unavailable']);
+  const stillFailed = await exportWith([false], []);
+  assert.deepEqual([stillFailed.reads, stillFailed.reasons], [4, ['watch_end_clock_unavailable']]);
+  const placed = await exportWith([false, true], []);
+  assert.deepEqual([placed.reads, placed.complete, placed.reasons, placed.history, placed.after], [2, true, [], 'no_known_gaps', 40]);
+}));

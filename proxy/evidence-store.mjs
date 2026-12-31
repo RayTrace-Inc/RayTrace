@@ -806,7 +806,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         const rows = q("SELECT id,event_kind AS kind,payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('watch_ended','watch_end_placed')").all(containerId)
           .map((row) => ({ ...row, raw: JSON.parse(row.payload_json) }));
         const placed = new Set(rows.filter((row) => row.kind === 'watch_end_placed').map((row) => row.raw.source_connection_id));
-        const waiting = rows.filter((row) => row.kind === 'watch_ended' && !Number.isFinite(row.raw.recorded_at_ms) && !placed.has(row.id));
+        const waiting = rows.filter((row) => row.kind === 'watch_ended' && !Number.isFinite(row.raw.recorded_at_ms) && Number.isFinite(row.raw.received_ms) && !placed.has(row.id));
         if (!clock?.measured) return waiting.length;
         for (const { id, raw } of waiting) {
           recordEvent({ sandboxId: containerId, raw: {

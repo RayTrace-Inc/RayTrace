@@ -447,7 +447,8 @@ export async function exportSandboxEvidence({
     await fwd.discover();
     // A watch end needs the sandbox clock to be placed, and often this is the
     // only export before the sandbox is stopped: one failed read is retried.
-    for (let retry = 0; watchEndIds.length && retry < CLOCK_RETRIES && !fwd.clock().measured && !eventClock.expired(); retry += 1) {
+    const needsClock = watchEndIds.length > 0 || (db.placeWatchEnds?.(containerId, null) ?? 0) > 0;
+    for (let retry = 0; needsClock && retry < CLOCK_RETRIES && !fwd.clock().measured && !eventClock.expired(); retry += 1) {
       await eventClock.pause();
       await fwd.discover();
       eventClock.progressed();
@@ -484,7 +485,7 @@ export async function exportSandboxEvidence({
   const eventsElapsedMs = eventClock.elapsedMs();
   if (!events.complete) recordExportIssue(events.reason, events.detail);
   // Not a recording problem, so only the status says it: exporting again can still place the end.
-  if (watchEndIds.length && db.placeWatchEnds(containerId, fwd.clock())) incompleteReasons.push('watch_end_clock_unavailable');
+  if (db.placeWatchEnds?.(containerId, fwd.clock())) incompleteReasons.push('watch_end_clock_unavailable');
 
   // After the events: the engine draws facts from them, a moment later.
   const factClock = sourceClock(limits);
