@@ -32,7 +32,9 @@ function adapterWatch({ streams, checkpoints, events, finish, nextRunAt }) {
   for (const marker of markers) {
     if (seen.has(marker.watch_end_id)) continue;
     seen.add(marker.watch_end_id);
-    const end = marker.recorded_at_ms;
+    // Saved while the clock was unreadable, its time was recorded beside it later.
+    const end = marker.recorded_at_ms ?? events.find(e => e.kind === 'watch_end_placed'
+      && e.watch_end_id === marker.watch_end_id && e.event_id === marker.event_id)?.recorded_at_ms;
     const rawEnd = marker.received_ms;
     if (!Number.isFinite(end) || !Number.isFinite(rawEnd) || end <= finish
       || (Number.isFinite(nextRunAt) && end >= nextRunAt)) continue;
@@ -133,7 +135,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.some(s=>!s.ended_ms) && latest?.source_instance_id) base.live='not_reporting';
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
-  const markers=scoped.filter(e=>e.kind==='watch_ended' ? false : e.kind==='sandbox_disk_full' ? diskFullDuring(e,scoped,from,to) : e.kind!=='sandbox_disk_freed' && inWindow(e,from,to));
+  const markers=scoped.filter(e=>e.kind==='watch_ended'||e.kind==='watch_end_placed' ? false : e.kind==='sandbox_disk_full' ? diskFullDuring(e,scoped,from,to) : e.kind!=='sandbox_disk_freed' && inWindow(e,from,to));
   base.issues=markers.map(describeIssue);
   if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
   else {

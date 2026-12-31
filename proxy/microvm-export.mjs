@@ -12,6 +12,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const EVIDENCE_FACT_KINDS = ['network', 'dns']; // what evidence.db keeps; runtime.db has every kind
 const FACT_KINDS = [...EVIDENCE_FACT_KINDS, 'file', 'summary', 'identity', 'package'];
 const SAME_PAGE_LIMIT = 3;
+const CLOCK_RETRIES = 3;
 // For progress that cannot be used again: what the caller can still do.
 const RECOVER = 'what the VM holds is in the downloaded runtime.db; a fresh sandbox starts clean';
 
@@ -444,6 +445,14 @@ export async function exportSandboxEvidence({
     state: reason === null ? 'complete' : seen.boundary === null || !seen.recorded ? 'unknown' : 'incomplete' });
   const drainEvents = async () => {
     await fwd.discover();
+    // A watch end needs the sandbox clock to be placed, and often this is the
+    // only export before the sandbox is stopped: one failed read is retried.
+    const needsClock = watchEndIds.length > 0 || (db.placeWatchEnds?.(containerId, null) ?? 0) > 0;
+    for (let retry = 0; needsClock && retry < CLOCK_RETRIES && !fwd.clock().measured && !eventClock.expired(); retry += 1) {
+      await eventClock.pause();
+      await fwd.discover();
+      eventClock.progressed();
+    }
     for (;;) {
       const at = `cursor=${saved.cursor}, boundary=${seen.boundary ?? 'unknown'}`;
       if (eventClock.expired()) return eventsEnd('events_deadline_exceeded', at);
@@ -475,6 +484,8 @@ export async function exportSandboxEvidence({
   finally { fwd.stop(); }
   const eventsElapsedMs = eventClock.elapsedMs();
   if (!events.complete) recordExportIssue(events.reason, events.detail);
+  // Not a recording problem, so only the status says it: exporting again can still place the end.
+  if (db.placeWatchEnds?.(containerId, fwd.clock())) incompleteReasons.push('watch_end_clock_unavailable');
 
   // After the events: the engine draws facts from them, a moment later.
   const factClock = sourceClock(limits);

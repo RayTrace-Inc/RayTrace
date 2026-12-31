@@ -216,7 +216,9 @@ export async function processEvents(events, { sessionId, tracker, ingest, finish
       const args = event.argv;
       if (args?.length === 3 && args[0] === '/bin/true' && args[1] === 'raytrace-watch-end'
         && /^(?:\/usr)?\/bin\/true$/.test(event.executable) && watchEndIds?.has(args[2])) {
-        if (clock.measured && Number.isFinite(event.received_ms)) {
+        // Kept as the watch end even without a measured clock: it then has no
+        // recorded_at_ms, and a later export can still give it one.
+        if (Number.isFinite(event.received_ms)) {
           event = { ...event, kind: 'watch_ended', watch_end_id: args[2] };
         }
         continue;
