@@ -117,6 +117,10 @@ except IncompleteEvidenceError as error:
 Calling it again continues both sources from their saved cursors, and stores nothing twice. A fact page and
 its cursor are saved together.
 
+`watch_end_clock_unavailable` in `incomplete_reasons` means the sandbox clock could not be read, so the end
+from `rt.end_watch()` has no time yet. Everything read is saved. Call `pull_evidence_db()` again while the
+sandbox is running: the same end is then given its time.
+
 A reset or an unusable cursor does not clear by retrying:
 
 - `events_source_reset`, `facts_source_reset`: the VM's `runtime.db` was replaced.

@@ -798,6 +798,25 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
     recordCaptureEvent({containerId, projectId, raw}) {
       return transaction(() => recordEvent({sandboxId: ensureSandbox(containerId, projectId), raw}));
     },
+    /** Gives each watch end saved while the sandbox clock was unreadable its time on
+     * our clock, as a `watch_end_placed` event beside it: events are append-only, and
+     * the first one stays. Returns how many watch ends still have no time. */
+    placeWatchEnds(containerId, clock) {
+      return transaction(() => {
+        const rows = q("SELECT id,event_kind AS kind,payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('watch_ended','watch_end_placed')").all(containerId)
+          .map((row) => ({ ...row, raw: JSON.parse(row.payload_json) }));
+        const placed = new Set(rows.filter((row) => row.kind === 'watch_end_placed').map((row) => row.raw.source_connection_id));
+        const waiting = rows.filter((row) => row.kind === 'watch_ended' && !Number.isFinite(row.raw.recorded_at_ms) && !placed.has(row.id));
+        if (!clock?.measured) return waiting.length;
+        for (const { id, raw } of waiting) {
+          recordEvent({ sandboxId: containerId, raw: {
+            kind: 'watch_end_placed', source_instance_id: 'watch-end-clock', source_connection_id: id, event_id: raw.event_id,
+            watch_end_id: raw.watch_end_id, recorded_at_ms: Math.round(raw.received_ms - clock.offsetMs),
+          } });
+        }
+        return 0;
+      });
+    },
     /** A Claude session's `final_reply_missing` reports not yet followed by a recovery. */
     missingReplies(sandboxId, agentSessionId) {
       const events=q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('final_reply_missing','final_reply_recovered')").all(sandboxId)
@@ -818,7 +837,7 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       for(const box of boxes) {
         streams.push(...q('SELECT body_json FROM runtime_capture_streams WHERE sandbox_id=?').all(box).map(r=>JSON.parse(r.body_json)));
         checkpoints.push(...q("SELECT body_json,cursor FROM runtime_capture_checkpoints WHERE sandbox_id=? AND source_id NOT LIKE 'facts:%'").all(box).map(r=>({...JSON.parse(r.body_json),cursor:r.cursor,container_id:box})));
-        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','sandbox_out_of_memory','sandbox_disk_full','sandbox_disk_freed','hook_state_reset','final_reply_missing','final_reply_recovered','watch_ended')").all(box).map(r=>JSON.parse(r.payload_json)));
+        events.push(...q("SELECT payload_json FROM runtime_events WHERE sandbox_id=? AND event_kind IN ('collection_gap','collection_error','collector_disconnected','sandbox_out_of_memory','sandbox_disk_full','sandbox_disk_freed','hook_state_reset','final_reply_missing','final_reply_recovered','watch_ended','watch_end_placed')").all(box).map(r=>JSON.parse(r.payload_json)));
       }
       // Query persisted turns even when the export selects just one trace.
       const nextRunAt = throughWatchEnd && SANDBOX_ID_RE.test(lookupId) && Number.isFinite(until) && Number.isFinite(since)
