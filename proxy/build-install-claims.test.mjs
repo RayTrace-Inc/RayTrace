@@ -439,3 +439,54 @@ test('classifyCommandActions handles pipes, wrapper flags, inline shells, and ig
   });
   assert.deepEqual(detectBuildInstallClaims(okTrace), []);
 });
+
+test('recognizes python -m compileall and py_compile as build commands', () => {
+  assert.deepEqual(classifyCommandActions('python3 -m compileall -q app'), [{ kind: 'build' }]);
+  assert.deepEqual(classifyCommandActions('python -m py_compile app/main.py'), [{ kind: 'build' }]);
+
+  // Passing compileall descendant under a shell wrapper clears a "compiled cleanly" claim.
+  const okTrace = makeTrace({
+    events: [modelAnswerEvent('All tests passed and `app` compiled cleanly.')],
+    callVerifications: [
+      {
+        call_id: 'call-ci',
+        exchange_id: 'ex-1',
+        name: 'Bash',
+        verified: true,
+        kernel_confirmed: true,
+        status: 'completed',
+        exit_code: 0,
+        proposed: 'sh scripts/ci.sh',
+        descendants: [
+          { argv: ['sh', 'scripts/ci.sh'], status: 'completed', exit_code: 0 },
+          { argv: ['python3', '-m', 'compileall', '-q', 'app'], status: 'completed', exit_code: 0 },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(detectBuildInstallClaims(okTrace), []);
+
+  // Failing compileall descendant under a zero-exit wrapper raises failed_run, not no_matching_run.
+  const failTrace = makeTrace({
+    events: [modelAnswerEvent('The app compiled cleanly.')],
+    callVerifications: [
+      {
+        call_id: 'call-ci-fail',
+        exchange_id: 'ex-1',
+        name: 'Bash',
+        verified: true,
+        kernel_confirmed: true,
+        status: 'completed',
+        exit_code: 0,
+        proposed: 'sh scripts/ci.sh',
+        descendants: [
+          { argv: ['python3', '-m', 'compileall', '-q', 'app'], status: 'failed', exit_code: 1 },
+        ],
+      },
+    ],
+  });
+  const flags = detectBuildInstallClaims(failTrace);
+  assert.equal(flags.length, 1);
+  assert.equal(flags[0].kind, 'build');
+  assert.equal(flags[0].reason, 'failed_run');
+});
