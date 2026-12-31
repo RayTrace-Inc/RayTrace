@@ -195,21 +195,32 @@ export class SandboxTracker {
  * @param {{offsetMs: number, marginMs: number}} [deps.clock] - VM->proxy clock mapping
  * @returns {Promise<{forwarded: number, matched: number, finished: number, descendants: number, unattributed: number, failedExecs: number, lost: number}>}
  */
-export async function processEvents(events, { sessionId, tracker, ingest, finish, descend = () => {}, finishByProcess = () => false, lose = () => 0, recordCapture = async () => {}, clock = UNMEASURED_CLOCK }) {
+export async function processEvents(events, { sessionId, tracker, ingest, finish, descend = () => {}, finishByProcess = () => false, lose = () => 0, recordCapture = async () => {}, watchEndIds, clock = UNMEASURED_CLOCK }) {
   const counts = { forwarded: 0, matched: 0, finished: 0, descendants: 0, unattributed: 0, failedExecs: 0, lost: 0 };
   const ordered = (Array.isArray(events) ? events : [])
     .filter((event) => Number.isFinite(Number(event?.event_id)) && Number(event.event_id) > tracker.cursor)
     .sort((a, b) => Number(a.event_id) - Number(b.event_id));
 
   for (const sourceEvent of ordered) {
-    const event=clock.measured && Number.isFinite(sourceEvent.received_ms) ? {...sourceEvent,
-      recorded_at_ms:Math.round(sourceEvent.received_ms-clock.offsetMs),
-      ...(Number.isFinite(sourceEvent.gap_from_ms)?{gap_from_ms:Math.round(sourceEvent.gap_from_ms-clock.offsetMs)}:{})} : sourceEvent;
+    const gapStart = sourceEvent.gap_from_ms;
+    let event = Number.isFinite(gapStart) ? { ...sourceEvent, gap_from_ms_source: gapStart } : sourceEvent;
+    if (clock.measured && Number.isFinite(sourceEvent.received_ms)) {
+      event = { ...event, recorded_at_ms: Math.round(sourceEvent.received_ms - clock.offsetMs),
+        ...(Number.isFinite(gapStart) && { gap_from_ms: Math.round(gapStart - clock.offsetMs) }) };
+    }
     const previousLive = new Map(tracker.live);
     const restoreLive = () => { tracker.live.clear(); for (const [pid,entry] of previousLive) tracker.live.set(pid,entry); };
     let failed = false;
     try {
     if (event.kind === 'exec_succeeded') {
+      const args = event.argv;
+      if (args?.length === 3 && args[0] === '/bin/true' && args[1] === 'raytrace-watch-end'
+        && /^(?:\/usr)?\/bin\/true$/.test(event.executable) && watchEndIds?.has(args[2])) {
+        if (clock.measured && Number.isFinite(event.received_ms)) {
+          event = { ...event, kind: 'watch_ended', watch_end_id: args[2] };
+        }
+        continue;
+      }
       const exec = toExecutionEvent(event, clock);
       if (!exec) continue;
       // Same pid already carrying a matched command: bash exec()ing its last
@@ -324,6 +335,7 @@ export function startGvisorForwarder({
   finishByProcess,
   lose,
   recordCapture,
+  watchEndIds,
   loadCheckpoint = async () => 0,
   saveProgress = async () => {},
   onPoll = null,
@@ -465,8 +477,10 @@ export function startGvisorForwarder({
       }
       if(sourceId==='legacy' && page?.coverage?.source_instance_id) coverage=page.coverage;
       coverage={...coverage,checked_at_ms:Date.now(),clock_measured:clock.measured,
+        source_heartbeat_ms:coverage.heartbeat_ms,
         heartbeat_ms:clock.measured && coverage.heartbeat_ms ? Math.round(coverage.heartbeat_ms-clock.offsetMs) : null,
         streams:(coverage.streams??[]).map(stream=>({...stream,clock_measured:clock.measured,
+          source_started_ms:stream.started_ms,source_ended_ms:stream.ended_ms,source_heartbeat_ms:stream.heartbeat_ms,
           started_ms:Math.round(stream.started_ms-clock.offsetMs),
           ended_ms:stream.ended_ms==null?null:Math.round(stream.ended_ms-clock.offsetMs),
           heartbeat_ms:Math.round(stream.heartbeat_ms-clock.offsetMs)}))};
@@ -477,12 +491,15 @@ export function startGvisorForwarder({
         const counts = await processEvents(page?.events, { sessionId, tracker, ingest, finish, descend,
           ...(typeof finishByProcess === 'function' ? { finishByProcess } : {}),
           ...(typeof lose === 'function' ? { lose } : {}),
-          ...(typeof recordCapture === 'function' ? {recordCapture} : {}), clock });
+          ...(typeof recordCapture === 'function' ? {recordCapture} : {}), watchEndIds, clock });
         // Exhausted selected events: acknowledge excluded source rows too,
         // otherwise a non-process event would keep us catching up forever.
         if(!page.next_after) {
           tracker.cursor=Math.max(tracker.cursor,Number(page.coverage?.latest??coverage.latest)||0);
           if(clock.measured)coverage.forwarded_through_ms=coverage.heartbeat_ms;
+          if (sourceId === page.coverage?.source_instance_id) {
+            coverage.source_forwarded_through_ms = coverage.source_heartbeat_ms;
+          }
         }
         await saveProgress({containerId,projectId:sessionId,sourceId,cursor:tracker.cursor,coverage});
         if (counts.matched || counts.finished || counts.descendants || counts.unattributed || counts.failedExecs || counts.lost) {
