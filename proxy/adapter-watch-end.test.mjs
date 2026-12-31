@@ -75,7 +75,36 @@ test('a gap spanning the marker keeps its source start when the clock is unavail
   await processEvents([raw], { sessionId, tracker: new SandboxTracker(), clock: { measured: false },
     recordCapture: ({ raw }) => recorded.push(raw) });
   assert.equal(recorded[0].gap_from_ms_source, 1050);
-  assert.equal(read({ events: [marker, ...recorded] }).watch.history, 'gaps_detected');
+  assert.deepEqual(read({ events: [marker, ...recorded] }).watch, { endedAt: 1000, history: 'gaps_detected',
+    issues: [{ reason: 'collection_gap', eventId: 5, at: null, dropped: 1 }] });
+});
+
+test('hook and export problems during the watch are listed as when the next run ends it', () => {
+  const problem = (kind, source_instance_id, extra) => ({ container_id, kind, source_instance_id,
+    source_connection_id: 'other', event_id: 1, recorded_at_ms: 900, reason: 'why', ...extra });
+  const hook = { detail: 'why', serverOffset: 7 };
+  for (const [event, extra] of [
+    [problem('collection_error', 'microvm-export'), {}],
+    [problem('hook_state_reset', 'claude-hook', { server_offset: 7 }), hook],
+    [problem('final_reply_missing', 'claude-hook-stop', { server_offset: 7, agent_session_id: 's' }), hook],
+  ]) {
+    const watch = at => read({ events: [marker, { ...event, recorded_at_ms: at }] }).watch;
+    const expected = { endedAt: 1000, history: 'gaps_detected',
+      issues: [{ reason: event.kind, eventId: 1, at: 900, dropped: null, ...extra }] };
+    assert.deepEqual(watch(900), expected, event.kind);
+    assert.deepEqual(read({ events: [event], nextRunAt: 1000 }).watch, expected, event.kind);
+    // The finish belongs to the run, and the marker's own time to the watch.
+    assert.equal(watch(800).history, 'no_known_gaps', event.kind);
+    assert.equal(watch(1000).history, 'gaps_detected', event.kind);
+    assert.equal(watch(1001).history, 'no_known_gaps', event.kind);
+  }
+});
+
+test('a missing reply that arrived after all is not a problem in the watch', () => {
+  const missing = { container_id, kind: 'final_reply_missing', source_instance_id: 'claude-hook-stop',
+    source_connection_id: 's', event_id: 7, recorded_at_ms: 900, server_offset: 7, agent_session_id: 's' };
+  const recovered = { ...missing, kind: 'final_reply_recovered', source_instance_id: 'claude-hook-recovered', recorded_at_ms: 950 };
+  assert.equal(read({ events: [marker, missing, recovered] }).watch.history, 'no_known_gaps');
 });
 
 test('persisted marker and source watermarks survive another poll and clock change', () => {

@@ -18,6 +18,11 @@ function diskFullDuring(e, events, from, to) {
     && o.source_connection_id===e.source_connection_id && o.source_instance_id===e.source_instance_id && o.recorded_at_ms>=e.recorded_at_ms).map(o=>o.recorded_at_ms));
   return Number.isFinite(e.recorded_at_ms) && e.recorded_at_ms<=to && over>=from;
 }
+/** An event as listed in `issues`, the same however the watch ended. */
+function describeIssue(e) {
+  const lost=e.kind==='collector_disconnected' && e.lost_processes>0;
+  return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms??null,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='sandbox_out_of_memory'?{memoryLimitBytes:e.memory_limit_bytes??null,exhausted:e.exhausted??null}:{}),...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};
+}
 // For an adapter marker, timestamps from its collector are comparable even
 // if later exports use a different offset to translate that collector's clock.
 function adapterWatch({ streams, checkpoints, events, finish, nextRunAt }) {
@@ -40,12 +45,12 @@ function adapterWatch({ streams, checkpoints, events, finish, nextRunAt }) {
       && e.source_connection_id === marker.source_connection_id && e.source_instance_id === marker.source_instance_id;
     if (events.some(e => onStream(e) && e.kind === 'collector_disconnected' && e.received_ms <= rawEnd)) continue;
 
-    const gaps = events.filter(e => onStream(e) && GAP_KINDS.includes(e.kind)
-      && Number.isFinite(e.received_ms) && e.received_ms > rawFinish
-      && (e.gap_from_ms_source ?? e.received_ms) <= rawEnd);
-    if (gaps.length) return { endedAt: end, history: 'gaps_detected', issues: gaps.map(e => ({
-      reason: e.kind, eventId: e.event_id, at: e.recorded_at_ms, dropped: e.dropped_delta ?? null,
-    })) };
+    // Hooks and the export report problems of their own, outside the recorder's
+    // stream and without its raw time: those are placed by when they were saved.
+    const gaps = events.filter(e => GAP_KINDS.includes(e.kind) && (onStream(e)
+      ? Number.isFinite(e.received_ms) && e.received_ms > rawFinish && (e.gap_from_ms_source ?? e.received_ms) <= rawEnd
+      : inWindow(e, finish + 1, end)));
+    if (gaps.length) return { endedAt: end, history: 'gaps_detected', issues: gaps.map(describeIssue) };
 
     // A restart or overlapping stream is ambiguous. The marker itself is
     // still useful, but only one continuous stream can establish clean coverage.
@@ -129,10 +134,7 @@ export function captureHealth({sessionId,streams=[],checkpoints=[],events=[],sin
   else if(streams.length && streams.every(s=>s.ended_ms)) base.live='ended';
   if(!Number.isFinite(from)||!Number.isFinite(to)||to<from) return base;
   const markers=scoped.filter(e=>e.kind==='watch_ended' ? false : e.kind==='sandbox_disk_full' ? diskFullDuring(e,scoped,from,to) : e.kind!=='sandbox_disk_freed' && inWindow(e,from,to));
-  base.issues=markers.map(e=>{
-    const lost=e.kind==='collector_disconnected' && e.lost_processes>0;
-    return {reason:lost?'process_exit_lost':e.kind,eventId:e.event_id,at:e.recorded_at_ms,dropped:e.kind==='collection_gap'?e.dropped_delta:null,...(lost?{lostProcesses:e.lost_processes}:{}),...(e.kind==='sandbox_out_of_memory'?{memoryLimitBytes:e.memory_limit_bytes??null,exhausted:e.exhausted??null}:{}),...(e.kind==='hook_state_reset'||e.kind==='final_reply_missing'?{detail:e.reason??null,serverOffset:e.server_offset??null}:{})};
-  });
+  base.issues=markers.map(describeIssue);
   if(markers.some(e=>GAP_KINDS.includes(e.kind))) base.history='gaps_detected';
   else {
     const covering=streams.filter(s=>s.clock_measured && s.started_ms<=from && Math.min(s.ended_ms??Infinity,s.heartbeat_ms)>=to);
