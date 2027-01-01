@@ -38,6 +38,24 @@ class _EnvTransport:
 
 
 class TestMicroVMStartupAndEnv(unittest.TestCase):
+    def test_cold_upload_stages_repo_before_collector_starts(self) -> None:
+        tr = _EnvTransport()
+        sb = RayTraceSandbox(tr)
+        sb._bootstrap_runtime = lambda: tr.events.append(("bootstrap", ""))  # type: ignore[method-assign]
+        sb._start_collector = lambda: tr.events.append(("collector", ""))  # type: ignore[method-assign]
+        sb._start_container = lambda: tr.events.append(("container", ""))  # type: ignore[method-assign]
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "calculator.py").write_text("x = 1\n")
+            sb.upload_repo(root)
+
+        stages = [kind if kind != "run_host" or "tar -xzf" not in detail else "extract"
+                  for kind, detail in tr.events]
+        self.assertLess(stages.index("bootstrap"), stages.index("extract"))
+        self.assertLess(stages.index("extract"), stages.index("collector"))
+        self.assertLess(stages.index("collector"), stages.index("container"))
+        self.assertEqual(stages.count("bootstrap"), 1)
+        self.assertTrue(sb._bootstrapped)
+
     def test_builtin_exec_forwards_command_as_one_argument(self) -> None:
         tr = _EnvTransport()
         sb = RayTraceSandbox(tr)
