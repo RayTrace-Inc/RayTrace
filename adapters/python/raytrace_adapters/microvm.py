@@ -220,18 +220,19 @@ class RayTraceSandbox:
         with self._setup_lock:
             if self._bootstrapped:
                 return self
-            collector_attempted = False
-            try:
-                self._bootstrap_runtime()
-                collector_attempted = True
-                self._start_collector()
-                self._start_container()
-            except Exception:
-                if collector_attempted:
-                    self._cleanup_partial_start()
-                raise
-            self._bootstrapped = True
-            return self
+            self._bootstrap_runtime()
+            return self._start_prepared_runtime()
+
+    def _start_prepared_runtime(self) -> "RayTraceSandbox":
+        """Start recording after runtime setup; caller holds _setup_lock."""
+        try:
+            self._start_collector()
+            self._start_container()
+        except Exception:
+            self._cleanup_partial_start()
+            raise
+        self._bootstrapped = True
+        return self
 
     def _bootstrap_runtime(self) -> None:
         script = f"""
@@ -495,9 +496,11 @@ PY
         )
 
     def upload_repo(self, local_dir: Path | str) -> str:
-        """Upload a local directory/git repo into `/workspace` (outside gVisor) and return HEAD sha if git."""
-        if not self._bootstrapped:
-            self.start()
+        """Upload a repo into `/workspace` and return HEAD sha if git.
+
+        With auto_start=False, stage it before starting the recorder so the
+        repo is the initial file baseline rather than a recorded agent change.
+        """
         root = Path(local_dir).resolve()
         if not root.is_dir():
             raise ValueError(f"upload_repo path is not a directory: {root}")
@@ -508,20 +511,26 @@ PY
                 if any(part in ("__pycache__", "node_modules", ".venv") for part in rel.parts):
                     continue
                 tf.add(item, arcname=str(rel), recursive=False)
-        archive_path = f"/tmp/raytrace-repo-{self.session_id}.tar.gz"
-        self.transport.write_bytes(archive_path, buf.getvalue())
-        extract_cmd = (
-            f"set -e; rm -rf {shlex.quote(self.host_workspace)}/* {shlex.quote(self.host_workspace)}/.[!.]* 2>/dev/null || true; "
-            f"tar -xzf {shlex.quote(archive_path)} -C {shlex.quote(self.host_workspace)}; "
-            f"rm -f {shlex.quote(archive_path)}; "
-            f"chown -R 1000:1000 {shlex.quote(self.host_workspace)} {shlex.quote(self.host_home)}; "
-            f"git config --system --add safe.directory {shlex.quote(self.host_workspace)} 2>/dev/null || true; "
-            f"git -C {shlex.quote(self.host_workspace)} rev-parse HEAD 2>/dev/null || true"
-        )
-        res = self.transport.run_host(extract_cmd, as_root=True, timeout=120)
-        if res.exit_code != 0:
-            raise RuntimeError(f"upload_repo failed: {res.stderr}")
-        return res.stdout.strip()
+        with self._setup_lock:
+            cold_start = not self._bootstrapped
+            if cold_start:
+                self._bootstrap_runtime()
+            archive_path = f"/tmp/raytrace-repo-{self.session_id}.tar.gz"
+            self.transport.write_bytes(archive_path, buf.getvalue())
+            extract_cmd = (
+                f"set -e; rm -rf {shlex.quote(self.host_workspace)}/* {shlex.quote(self.host_workspace)}/.[!.]* 2>/dev/null || true; "
+                f"tar -xzf {shlex.quote(archive_path)} -C {shlex.quote(self.host_workspace)}; "
+                f"rm -f {shlex.quote(archive_path)}; "
+                f"chown -R 1000:1000 {shlex.quote(self.host_workspace)} {shlex.quote(self.host_home)}; "
+                f"git config --system --add safe.directory {shlex.quote(self.host_workspace)} 2>/dev/null || true; "
+                f"git -C {shlex.quote(self.host_workspace)} rev-parse HEAD 2>/dev/null || true"
+            )
+            res = self.transport.run_host(extract_cmd, as_root=True, timeout=120)
+            if res.exit_code != 0:
+                raise RuntimeError(f"upload_repo failed: {res.stderr}")
+            if cold_start:
+                self._start_prepared_runtime()
+            return res.stdout.strip()
 
     def git_diff(self) -> dict[str, Any]:
         """Compute independent git status and unified diff from outside gVisor."""
