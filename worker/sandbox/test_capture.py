@@ -60,6 +60,24 @@ class RawCalls(unittest.TestCase):
         self.assertEqual(box.raw[0]['who']['pid'], 41)
 
 
+class EmptyProjectWatch(unittest.TestCase):
+    def test_project_root_is_watched_before_the_first_file_appears(self):
+        recorder = engine.Engine(':memory:', arch='aarch64', watch=False)
+        watcher = mock.Mock()
+        watcher.add.return_value = 7
+        recorder.inotify = watcher
+        box = engine.Sandbox('c' * 64)
+        box.workspace = '/workspace'
+        box.project = True
+        box.guarded = {}
+
+        recorder.arm(box)
+
+        watcher.add.assert_called_once_with('/workspace', '')
+        self.assertEqual(box.watches, {'': 7})
+        self.assertEqual(recorder.watched[7], (box, ''))
+
+
 class WhoChangedIt(unittest.TestCase):
     """engine.look(): a change goes to the process that made it, not to
     whoever opened that name before."""

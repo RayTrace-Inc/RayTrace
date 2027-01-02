@@ -808,6 +808,10 @@ class Engine(threading.Thread):
         if not self.inotify:
             return
         wanted = {posixpath.dirname(path) for path in box.guarded}
+        if box.project:
+            # An empty project still needs a root watch. A short-lived file
+            # can be gone before its first open event reaches cover().
+            wanted.add('')
         for folder in [folder for folder in box.watches if folder not in wanted]:
             self.unwatch(box, folder)
         for folder in wanted - box.watches.keys():
