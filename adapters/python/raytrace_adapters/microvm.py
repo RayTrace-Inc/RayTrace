@@ -135,6 +135,22 @@ def _check_runtime_copy(status: dict[str, Any], stdout: str) -> None:
         status["incomplete_reasons"] = [*(status.get("incomplete_reasons") or []), *problems]
 
 
+def _detach_stdio(command: str) -> str:
+    """Run a VM command on files instead of the provider's pipes, then replay its output and exit code.
+
+    A background process the command leaves behind inherits its stdout and stderr. On pipes that
+    holds the provider's stream open until the timeout, long after the command itself has exited.
+    The sizes are read first so a process that is still writing cannot prolong the replay.
+    """
+    return f"""d=$(mktemp -d /tmp/raytrace-run.XXXXXX) || exit 125
+trap 'rm -rf -- "$d"' EXIT
+{command} </dev/null >"$d/out" 2>"$d/err"
+rc=$?
+head -c "$(wc -c <"$d/out")" "$d/out"
+head -c "$(wc -c <"$d/err")" "$d/err" >&2
+exit $rc"""
+
+
 class RayTraceSandbox:
     """Provider-agnostic L2 guest-kernel recorded sandbox wrapper."""
 
@@ -423,7 +439,7 @@ PY
     def _exec(
         self, command: str, *, call_id: str | None, env: dict[str, str] | None,
         user: str | None, timeout: int, session_only: bool, cwd: str | None = None,
-        launch_id: str | None = None,
+        launch_id: str | None = None, detach_stdio: bool = False,
     ) -> ExecResult:
         if not self._bootstrapped:
             self.start()
@@ -467,6 +483,8 @@ PY
             f"{shlex.quote(self.container_id)} "
             f"{launcher}/bin/sh -c {shlex.quote(command)}"
         )
+        if detach_stdio:
+            runsc_cmd = _detach_stdio(runsc_cmd)
         res = self.transport.run_host(runsc_cmd, as_root=True, timeout=timeout)
         return ExecResult(
             call_id=cid,
@@ -1244,6 +1262,7 @@ PY
                 user="1000:1000",
                 timeout=timeout,
                 launch_id=launch_id,
+                detach_stdio=True,
             )
         except Exception:
             if launch_rec is not None:
