@@ -166,7 +166,7 @@ def main() -> None:
             print("\n[E2B] Creating sandbox for real Claude Code repo test...", flush=True)
             sbx = Sandbox.create(timeout=600)
             try:
-                rt = wrap_e2b(sbx, watched_paths=["calculator.py", "config.env.example"], strip_sudo=True)
+                rt = wrap_e2b(sbx, watched_paths=["calculator.py", "config.env.example"], strip_sudo=True, auto_start=False)
                 run_claude_repo_test(rt, repo_dir, claude_env, model)
                 rt.stop()
             finally:
@@ -181,7 +181,7 @@ def main() -> None:
             img = modal.Image.debian_slim().apt_install("curl", "git", "ca-certificates")
             sbx = modal.Sandbox.create(app=app, image=img, runtime="vm", timeout=600)
             try:
-                rt = wrap_modal(sbx, watched_paths=["calculator.py", "config.env.example"])
+                rt = wrap_modal(sbx, watched_paths=["calculator.py", "config.env.example"], auto_start=False)
                 run_claude_repo_test(rt, repo_dir, claude_env, model)
                 rt.stop()
             finally:

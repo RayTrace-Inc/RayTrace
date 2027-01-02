@@ -32,16 +32,16 @@ def main() -> None:
     sbx = modal.Sandbox.create(app=app, image=img, runtime="vm", timeout=600)
 
     try:
-        rt = wrap_modal(sbx, watched_paths=["calculator.py", "config.env.example"])
+        rt = wrap_modal(sbx, watched_paths=["calculator.py", "config.env.example"], auto_start=False)
         print(f"[Modal] Sandbox ready: {sbx.object_id} (raytrace_sid={rt.raytrace_sid})", flush=True)
-
-        print("[Modal] Enabling RayTrace dashboard capture (Claude hooks + bridge + viewer)...", flush=True)
-        rt.enable_dashboard_capture(sandbox_name="modal-calc-demo")
 
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir = make_demo_repo(Path(tmp))
             base_sha = rt.upload_repo(repo_dir)
             print(f"[Modal] Uploaded demo-calc-repo (HEAD={base_sha[:10]})", flush=True)
+
+        print("[Modal] Enabling RayTrace dashboard capture (Claude hooks + bridge + viewer)...", flush=True)
+        rt.enable_dashboard_capture(sandbox_name="modal-calc-demo")
 
         prompt = (
             "Inspect this git repo, fix the bugs in calculator.py so that "

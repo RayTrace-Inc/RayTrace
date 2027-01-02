@@ -61,7 +61,7 @@ app = modal.App.lookup("raytrace-demo", create_if_missing=True)
 img = modal.Image.debian_slim().apt_install("curl", "git", "ca-certificates")
 sbx = modal.Sandbox.create(app=app, image=img, runtime="vm", timeout=600)
 try:
-    rt = wrap_modal(sbx, watched_paths=["calculator.py"])
+    rt = wrap_modal(sbx, watched_paths=["calculator.py"], auto_start=False)
     rt.upload_repo("./my-repo")
     rt.enable_dashboard_capture(sandbox_name="modal-demo")
     rt.run_claude("Fix the failing tests and run unittest to verify.")
@@ -73,6 +73,8 @@ except IncompleteEvidenceError as error:
 finally:
     sbx.terminate()
 ```
+
+When uploading a baseline repo, pass `auto_start=False` to `wrap_e2b()` / `wrap_modal()` and call `upload_repo()` before `start()` or `enable_dashboard_capture()`. That stages the repository into `/workspace` before the collector starts so edits to existing files are recorded as `changed` rather than `created`.
 
 After the last agent run, keep the sandbox running for the observation period.
 Then call `rt.end_watch()` before `rt.pull_evidence_db(...)` and before stopping
