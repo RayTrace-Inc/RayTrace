@@ -17,19 +17,21 @@ import { commandMarker } from './gvisor-forwarder.mjs';
 const COMMAND_TOOLS = /^(bash|powershell|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_shell_command|run_terminal_cmd|run_command|execute_command|terminal)$/i;
 const runsCommands = (candidate) => !candidate.tool_name || COMMAND_TOOLS.test(candidate.tool_name);
 
+/** What a later process is checked against. `event_id` is the stored event's. */
+const markerRoot = (raw, eventId) => ({ method: 'marker', stream: sourceStreamId(raw.container_id, raw),
+  sequence: Number(raw.event_id), session: raw.markers?.RAYTRACE_SESSION ?? null,
+  event_id: eventId, in_environment: Boolean(raw.markers?.RAYTRACE_CALL_ID) });
+
 // A fork without exec leaves no parent row. An environment marker can
 // still corroborate a later process in the same stream. Never promote it
 // to a second exact launch or reuse a command string as child evidence.
-function markerMethod(candidate, raw, claimed) {
+function markerMethod(candidate, raw, claimed, eventId) {
   if (!candidate) return null;
   const root = candidate.root ?? claimed.get(candidate.call_id);
   if (root === null) return 'inherited'; // Legacy stores without stream metadata.
   if (!root) {
     // Remember the same boundaries for subsequent events in this batch.
-    claimed.set(candidate.call_id, raw?.container_id && raw.event_id != null
-      ? { method: 'marker', stream: sourceStreamId(raw.container_id, raw),
-          sequence: Number(raw.event_id), session: raw.markers?.RAYTRACE_SESSION ?? null }
-      : null);
+    claimed.set(candidate.call_id, raw?.container_id && raw.event_id != null ? markerRoot(raw, eventId) : null);
     return 'marker';
   }
   if (root.method !== 'marker' || raw?.markers?.RAYTRACE_CALL_ID !== candidate.external_call_id
@@ -37,6 +39,19 @@ function markerMethod(candidate, raw, claimed) {
       || sourceStreamId(raw.container_id, raw) !== root.stream
       || !(Number(raw.event_id) > root.sequence)) return null;
   return 'inherited';
+}
+
+/** The call's current root, when `raw` ran before it and should be the root
+ * instead: a call recorded late can be tied first to a helper its shell
+ * started. Only a root that got the call id from its environment can be
+ * replaced. The shell that exported the id is where the id begins. */
+function laterRoot(candidate, raw, claimed) {
+  const root = candidate.root ?? claimed.get(candidate.call_id);
+  return root?.method === 'marker' && root.in_environment && root.event_id
+    && raw?.container_id && raw.event_id != null
+    && (raw.markers?.RAYTRACE_SESSION ?? null) === root.session
+    && sourceStreamId(raw.container_id, raw) === root.stream
+    && Number(raw.event_id) < root.sequence ? root : null;
 }
 
 /**
@@ -80,7 +95,7 @@ export async function ingestExecutions(db, events, { sessionId = null } = {}) {
     const eventId = recorded.get(event.id)?.eventId;
     const candidate = byExternalId.get(event.call_marker);
     if (!eventId) continue;
-    const method = markerMethod(candidate, event.raw, claimedByMarker);
+    const method = markerMethod(candidate, event.raw, claimedByMarker, eventId);
     if (!method) continue;
     const markedCall = candidate.call_id;
     await db.attribute({
@@ -120,7 +135,8 @@ export async function ingestExecutions(db, events, { sessionId = null } = {}) {
  * has usually seen the process before the call it belongs to exists. Once
  * the call is recorded, the same rules apply as at exec time: the call id the
  * process carries (checked against this session's own calls — superseding any
- * earlier weak text match), else a process started by one already tied to a
+ * earlier weak text match, and becoming the call's root if it ran before a
+ * root that only inherited the id), else a process started by one already tied to a
  * call inherits it, else the text match.
  */
 export async function attributeLateProcesses(db, sessionId, log = console.log) {
@@ -148,7 +164,15 @@ export async function attributeLateProcesses(db, sessionId, log = console.log) {
     const parentCall = proc.parent_call_id ?? callOfProcess.get(proc.parent_process_id);
     let call = null; let method = null;
     if (marked) {
-      method = markerMethod(marked, proc.raw, claimed);
+      const replaced = db.replaceMarkerRoot ? laterRoot(marked, proc.raw, claimed) : null;
+      if (replaced) {
+        if (!await db.replaceMarkerRoot({ toolCallId: marked.call_id, eventId: proc.event_id, previousEventId: replaced.event_id })) continue;
+        marked.root = markerRoot(proc.raw, proc.event_id);
+        callOfProcess.set(proc.process_id, marked.call_id);
+        tied += 1;
+        continue;
+      }
+      method = markerMethod(marked, proc.raw, claimed, proc.event_id);
       if (!method) continue;
       call = marked.call_id;
     } else if (parentCall) { call = parentCall; method = 'inherited'; }
