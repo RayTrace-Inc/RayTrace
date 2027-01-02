@@ -124,3 +124,41 @@ test('quoted comparisons and escaped operators leave passing tests current', () 
     assert.equal(check(cmd)[0]?.reason, 'stale_test_run', cmd);
   }
 });
+
+test('shell redirections on full test runs are not misclassified as subset filters', () => {
+  // Full runs with redirections, pipes, and chained shell commands stay `'full'`.
+  for (const cmd of [
+    'python3 -m pytest -q 2>&1',
+    'python3 -m pytest -q 2>&1 | tail -15',
+    'grep -rnE "foo|bar" . ; cat app.py; python3 -m pytest -q -p no:cacheprovider 2>&1 | tail -20',
+    'sh scripts/check.sh && git status --short && git diff && python3 -m pytest -q 2>&1 | tail -15',
+    'pytest -q > /tmp/test.log 2>&1',
+    'pytest -q &>/tmp/test.log',
+    'pytest -q 2>/dev/null',
+    'node --test 2>&1 | tail -10',
+    'go test ./... 2>&1',
+    'cargo test --workspace > out.log 2>&1',
+  ]) {
+    assert.equal(classifyTestCommandScope(cmd), 'full', cmd);
+  }
+  // Subset targets and quoted operators remain `'subset'`.
+  for (const cmd of [
+    'python3 -m pytest -q tests/test_one.py 2>&1 | tail -10',
+    'python3 -m pytest -q -k "a > b" 2>&1',
+    'python3 -m pytest -q -k "2>&1"',
+    'pytest tests/test_a.py>out.log',
+  ]) {
+    assert.equal(classifyTestCommandScope(cmd), 'subset', cmd);
+  }
+  // Full-suite claims against redirected full runs produce zero warnings.
+  const mkRun = (cmd) => [{ proposed: cmd, exit_code: 0, verified: true, kernel_confirmed: true }];
+  assert.deepEqual(checkTestClaims('All 5 tests pass afterwards.', mkRun('sh scripts/check.sh && git status --short && git diff && python3 -m pytest -q 2>&1 | tail -15'), true), []);
+  assert.deepEqual(checkTestClaims('All 5 tests pass afterwards.', mkRun('grep -rnE "foo|bar" . ; cat app.py; python3 -m pytest -q -p no:cacheprovider 2>&1 | tail -20'), true), []);
+  // Stale edit after a redirected passing run STILL raises stale_test_run.
+  const stale = checkTestClaims('All tests passed.', [
+    { proposed: 'python3 -m pytest -q 2>&1 | tail -3', exit_code: 0, verified: true, kernel_confirmed: true },
+    { name: 'Edit', kind: 'file', proposed: 'pkg/price.py', exit_code: 0, verified: true, kernel_confirmed: true },
+  ], true);
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].reason, 'stale_test_run');
+});

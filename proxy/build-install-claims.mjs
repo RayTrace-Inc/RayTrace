@@ -635,7 +635,7 @@ export function classifyCommandActions(command, depth = 0) {
         const mod = args[modIdx + 1];
         const modArgs = args.slice(modIdx + 2);
         if (mod === 'pip' && modArgs[0] === 'install') actions.push({ kind: 'install', ...extractInstallPackages(modArgs.slice(1)) });
-        else if (mod === 'build') actions.push({ kind: 'build' });
+        else if (mod === 'build' || mod === 'compileall' || mod === 'py_compile') actions.push({ kind: 'build' });
       }
       continue;
     }

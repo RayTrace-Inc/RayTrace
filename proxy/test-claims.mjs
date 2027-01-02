@@ -682,11 +682,79 @@ function unwrapRunnerSegment(words, depth = 0) {
   return { runner: prog, args };
 }
 
+function tokenizeSegmentWithoutRedirections(segment) {
+  const tokens = [];
+  let current = '';
+  let hasToken = false;
+  let quote = null;
+  let skipRedirectTarget = false;
+  const flush = () => {
+    if (!hasToken) return;
+    if (skipRedirectTarget) skipRedirectTarget = false;
+    else tokens.push(current);
+    current = '';
+    hasToken = false;
+  };
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < segment.length && (segment[i + 1] === '"' || segment[i + 1] === '\\')) {
+        current += segment[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < segment.length) {
+      current += segment[i + 1];
+      i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    const rest = segment.slice(i);
+    // Drop unquoted fd duplications like `2>&1`, `>&2`, `2>&-` without treating them as test targets.
+    const fdDup = /^>&(?:\d+|-)/.exec(rest);
+    if (fdDup && (!hasToken || /^\d+$/.test(current))) {
+      current = '';
+      hasToken = false;
+      i += fdDup[0].length - 1;
+      continue;
+    }
+    // Drop unquoted redirections and their target words (`> log`, `2>err`, `&>out`, `<in`, `<<<str`).
+    const redir = /^(?:>>?\|?|<>?|<<<)/.exec(rest);
+    if (redir) {
+      const fdPrefix = hasToken && (/^\d+$/.test(current) || current === '&');
+      if (hasToken && !fdPrefix) flush();
+      else { current = ''; hasToken = false; }
+      i += redir[0].length - 1;
+      skipRedirectTarget = true;
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  flush();
+  return tokens;
+}
+
 function unwrapRunnerCommand(command, depth = 0) {
   const trimmed = command.replace(/\\\r?\n/g, '').trim();
   const segments = splitShellSegments(trimmed);
   for (const segment of segments) {
-    const words = tokenizeShellWords(segment.text);
+    const words = tokenizeSegmentWithoutRedirections(segment.text);
     if (!words.length) continue;
     if (segments.length === 1 && words.length === 1 && trimmed[0] === trimmed.at(-1)
         && (trimmed[0] === '"' || trimmed[0] === "'") && /\s/.test(words[0])) {
