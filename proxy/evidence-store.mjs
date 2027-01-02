@@ -895,6 +895,25 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       return true;
     },
 
+    /** Makes an earlier process the call's exact root. The previous root stays
+     * tied to the call as `inherited`. False when it is no longer the root. */
+    replaceMarkerRoot({ toolCallId, eventId, previousEventId }) {
+      const replaced = transaction(() => {
+        const { changes } = q(`UPDATE runtime_attributions SET status = 'rejected'
+          WHERE tool_call_id = ? AND event_id = ? AND status = 'accepted' AND method = 'marker'`).run(toolCallId, previousEventId);
+        if (!Number(changes)) return false;
+        const insert = (event, method, confidence, score) => insertAttribution.run(randomUUID(), toolCallId, event, method, confidence,
+          JSON.stringify({ method, score, window_start_ms: null, window_end_ms: null }), ATTRIBUTOR_VERSION, Date.now(), score, null, null);
+        insert(previousEventId, 'inherited', 'corroborated', null);
+        insert(eventId, 'marker', 'exact', 1);
+        return true;
+      });
+      if (!replaced) return false;
+      checkReported({ toolCallId });
+      indexGuarded(() => indexCall(toolCallId));
+      return true;
+    },
+
     /** A process exited. Found by pid + start time within its sandbox, so an
      * exit still closes its process after a proxy restart. A process with no
      * row (one that forked but never exec'd) is not recorded. */
@@ -976,7 +995,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
       const list = Array.isArray(externalCallIds) ? [...new Set(externalCallIds.filter((id) => typeof id === 'string' && id))] : null;
       if (list && !list.length) return [];
       let sql = `SELECT c.id, c.external_call_id, c.tool_name, e.started_at_ms,
-          a.method, root.stream_id, root.stream_sequence,
+          a.method, a.event_id AS root_event_id, root.stream_id, root.stream_sequence,
+          json_extract(root.payload_json, '$.markers.RAYTRACE_CALL_ID') AS root_environment_call_id,
           json_extract(root.payload_json, '$.markers.RAYTRACE_SESSION') AS runtime_session
         FROM agent_tool_calls c
         JOIN agent_exchanges e ON e.id = c.exchange_id
@@ -1000,7 +1020,8 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
         call_id: row.id, external_call_id: row.external_call_id, tool_name: row.tool_name,
         timestamp: row.started_at_ms, window_start: row.started_at_ms, window_end: null,
         ...(row.method ? { root: { method: row.method, stream: row.stream_id,
-          sequence: row.stream_sequence, session: row.runtime_session } } : {}),
+          sequence: row.stream_sequence, session: row.runtime_session,
+          event_id: row.root_event_id, in_environment: Boolean(row.root_environment_call_id) } } : {}),
       }));
     },
 
